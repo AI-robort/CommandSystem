@@ -7,7 +7,9 @@ import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
-import org.blackhuhu.commandsystem.api.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectCodecImpl;
 
@@ -17,6 +19,7 @@ import java.util.function.Supplier;
 public final class AutoRegistryHandler {
     private static final DataObjectTypeRegister DATA_TYPES = new DataObjectTypeRegister();
     private static final BackendMethodRegister BACKENDS = new BackendMethodRegister();
+    private static final DatabaseMethodRegister DATABASES = new DatabaseMethodRegister();
 
     private AutoRegistryHandler() {
     }
@@ -34,11 +37,18 @@ public final class AutoRegistryHandler {
         return BACKENDS.create(side, objects, source, database);
     }
 
+    /** 每个运行时只向本端主表装配一次。服务端账号共用声明，不重新扫描。 */
+    public static void installDatabase(Side side, DatabaseRegistryImpl registry) {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        DATABASES.install(side, registry);
+    }
+
     /** 由 {@link AutoRegistry#init()} 手动装配。只登记独立注册项，桥接方法由所属实例绑定。 */
     public static void registerAll() {
         // 双端通用规则（包括单人游戏的内置服务端）
         AutoRegistry.registerVersionedHandler(RegisterDataCodec.class, DATA_TYPES);
         AutoRegistry.registerVersionedHandler(BackendMethod.class, BACKENDS);
+        AutoRegistry.registerVersionedHandler(RegisterDatabase.class, DATABASES);
 
         if (FMLEnvironment.dist == Dist.CLIENT) {
             // 仅客户端规则

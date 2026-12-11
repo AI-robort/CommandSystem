@@ -1,5 +1,7 @@
 package org.blackhuhu.commandsystem.api.database;
 
+import org.blackhuhu.commandsystem.api.module.Module;
+import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.lang.annotation.ElementType;
@@ -8,16 +10,33 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 客户端库和服务端库共用的类级注册入口。自动注册按逻辑端及模块键选择
- * {@link org.blackhuhu.commandsystem.api.util.version.Version} 胜出类，
- * 仅导出该类的 {@link DataGetter} 声明。单人游戏也分别装配两个逻辑端。
+ * 注册一个实现 {@link Module} 的数据存储类。类自行定义存储结构和业务接口，
+ * 可以持有任意 Java 对象。模块内部通过 {@link Module#get} 传入注册键和业务接口类型，
+ * 取得已初始化的存储实例，直接调用该接口的方法。参数与返回值由业务接口自行定义。
+ *
+ * <p>例如代码页库可以提供接收文件名、直接返回代码页对象的 load 方法。
+ * 对外提供快照的下属方法标注 {@link DataGetter}，可按需接收 {@link DirtyMarkTransfer}。
+ * 未声明任何数据获取方法的存储类也可独立注册和按接口取用。
+ *
+ * <p>自动注册按逻辑端及模块键选择 {@link org.blackhuhu.commandsystem.api.util.version.Version}
+ * 胜出类。注册桥只向本端 {@link DatabaseRegistry} 主表登记一次。
+ * {@link ModuleHandle} 的归属和创建时机如下。
+ * <ul>
+ *     <li>客户端每个注册键一份，供本客户端的界面和本地方法共用。</li>
+ *     <li>服务端仅为账号实际访问的注册键创建句柄。同一账号复用，不同账号独立。</li>
+ * </ul>
+ * 单人游戏的客户端和内置服务端也相互独立。需要隔离的状态应保存在实例字段中。
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
 public @interface RegisterDatabase {
-    /** 数据模块注册键，用于所属注册表的 has 和 get。 */
+    /** 存储实例的注册键，供所属数据库的 has 和 get 使用，与数据获取键分开。 */
     String key();
 
-    /** 数据库归属端，只接受 {@link Side#CLIENT} 或 {@link Side#SERVER}。跨端读取的权威实现归属服务端。 */
+    /**
+     * {@link Side#CLIENT} 只装配客户端，{@link Side#SERVER} 只装配服务端。
+     * {@link Side#COMMON} 将同一个存储类分别装配在两端，双方独立持有数据，不自动同步。
+     * 具体读取方法的可见范围由 {@link DataGetter#side()} 决定。
+     */
     Side side();
 }

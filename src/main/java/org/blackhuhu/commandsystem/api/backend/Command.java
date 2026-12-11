@@ -13,7 +13,8 @@ import java.lang.annotation.Target;
  * {@link BackendRegistry#execute(String)} 将业务快照放在结果的 {@code data} 字段中，
  * 统一填写 {@code code} 和 {@code message}。无需业务数据时返回空快照。
  * 服务端方法可在业务参数前声明由宿主绑定的 ServerDatabaseRegistry。
- * 玩家更改控制包时，由后端方法建立新账户、生成数据表并交给服务端数据库保存。
+ * 玩家更改控制包时，后端方法将服务端分配的账号 UUID 和会话确认的玩家 UUID
+ * 一起写入账号快照，交给服务端数据库保存。切换已有绑定时由后端调用 bindAccount。
  * 注入参数及目标账户由服务端确定，不能从网络或业务字段反序列化。
  */
 @Retention(RetentionPolicy.RUNTIME)
