@@ -23,10 +23,14 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.blackhuhu.commandsystem.Commandsystem;
+import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
+import org.blackhuhu.commandsystem.api.backend.lua.LuaKernel;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebRuntime;
+import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.ClientLuaSave;
 import org.blackhuhu.commandsystem.subsystem.database.server.AccountSavedData;
 import org.blackhuhu.commandsystem.subsystem.database.server.DatabaseSession;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
@@ -72,7 +76,9 @@ public final class DatabaseNetwork {
 
     @SubscribeEvent
     public static void start(ServerStartingEvent event) {
-        SERVERS.computeIfAbsent(event.getServer(), ServerRuntime::new);
+        var runtime = SERVERS.computeIfAbsent(event.getServer(), ServerRuntime::new);
+        // 先发布本次运行时，读档重跑的业务方法才能查到同一张服务端表。
+        runtime.database.replayLua();
     }
 
     @SubscribeEvent
@@ -132,10 +138,41 @@ public final class DatabaseNetwork {
         if (runtime.channel.listener == listener) runtime.channel.receive(payload, runtime.database::receive);
     }
 
+    /** 本端只装配一份核心。Lua 指令按帧注入账号，不能把主表作为缺省玩家绑定。 */
+    private record LuaRuntime(BackendRegistry backend, LuaKernel kernel) implements AutoCloseable {
+        static LuaRuntime start(Side side, DataObjectCodec objects, DatabaseRegistryImpl database) {
+            var backend = AutoRegistryHandler.createBackend(side, objects, () -> side,
+                    () -> { throw new SecurityException("当前调用没有绑定服务端账号"); });
+            backend.init(objects.builder().build());
+            var kernel = backend.get(LuaKernel.KEY, LuaKernel.class)
+                    .orElseThrow(() -> new IllegalStateException("未登记 Lua 核心 " + side));
+            try {
+                database.attachLua(kernel, objects);
+                return new LuaRuntime(backend, kernel);
+            } catch (RuntimeException failure) {
+                kernel.close();
+                throw failure;
+            }
+        }
+
+        void tick() {
+            kernel.executor().tick();
+        }
+
+        @Override public void close() {
+            try {
+                kernel.close();
+            } finally {
+                backend.saveOnRelease();
+            }
+        }
+    }
+
     private static final class ServerRuntime {
         final DataObjectCodec objects = AutoRegistryHandler.createDataObjects();
         final ServerDatabaseRegistryImpl database;
         final FileWebRuntime files;
+        final LuaRuntime lua;
         final Map<ICommonPacketListener, ServerPeer> peers = new IdentityHashMap<>();
 
         ServerRuntime(MinecraftServer server) {
@@ -144,7 +181,13 @@ public final class DatabaseNetwork {
             files = new FileWebRuntime(FMLPaths.CONFIGDIR.get().resolve("command_system"),
                     server::getResourceManager, AutoRegistryHandler.createWebNodeFactories(Side.SERVER));
             database.attachFileWeb(files);
-            database.init(objects.builder().build());
+            try {
+                database.init(objects.builder().build());
+                lua = LuaRuntime.start(Side.SERVER, objects, database);
+            } catch (RuntimeException failure) {
+                database.close();
+                throw failure;
+            }
         }
 
         void connect(ServerPlayer player) {
@@ -158,6 +201,7 @@ public final class DatabaseNetwork {
 
         void tick() {
             files.tick();
+            lua.tick();
             var iterator = peers.values().iterator();
             while (iterator.hasNext()) {
                 ServerPeer peer = iterator.next();
@@ -180,9 +224,14 @@ public final class DatabaseNetwork {
         }
 
         void close() {
-            peers.values().forEach(ServerPeer::close);
-            peers.clear();
-            database.close();
+            // ServerStoppedEvent 位于世界最后一次保存之后，不要再用取消后的空帧清单覆盖存档。
+            try {
+                lua.close();
+            } finally {
+                peers.values().forEach(ServerPeer::close);
+                peers.clear();
+                database.close();
+            }
         }
     }
 
@@ -197,6 +246,8 @@ public final class DatabaseNetwork {
         final DataObjectCodec objects = AutoRegistryHandler.createDataObjects();
         final ClientDatabaseRegistryImpl database;
         final FileWebRuntime files;
+        final LuaRuntime lua;
+        final ClientLuaSave save = new ClientLuaSave(FMLPaths.GAMEDIR.get().resolve("commandsystem/client-lua.dat"), objects);
         volatile DatabaseChannel channel;
 
         ClientRuntime() {
@@ -210,7 +261,13 @@ public final class DatabaseNetwork {
                     () -> net.minecraft.client.Minecraft.getInstance().getResourceManager(),
                     AutoRegistryHandler.createWebNodeFactories(Side.CLIENT));
             database.attachFileWeb(files);
-            database.init(objects.builder().build());
+            try {
+                database.init(objects.builder().build());
+                lua = LuaRuntime.start(Side.CLIENT, objects, database);
+            } catch (RuntimeException failure) {
+                database.close();
+                throw failure;
+            }
         }
 
         void connect(ICommonPacketListener listener) {
@@ -226,6 +283,16 @@ public final class DatabaseNetwork {
             old.close();
             database.disconnect();
         }
+
+        void close() {
+            save.save(database);
+            try {
+                lua.close();
+            } finally {
+                disconnect(null);
+                database.close();
+            }
+        }
     }
 
     /** 隔离物理客户端事件类型，独立服务端只加载外层的通用处理器。 */
@@ -235,7 +302,11 @@ public final class DatabaseNetwork {
 
         @SubscribeEvent
         public static void setup(FMLClientSetupEvent event) {
-            event.enqueueWork(() -> { client = new ClientRuntime(); });
+            event.enqueueWork(() -> {
+                var runtime = new ClientRuntime();
+                client = runtime;
+                runtime.save.load(runtime.database);
+            });
         }
 
         @SubscribeEvent
@@ -268,16 +339,14 @@ public final class DatabaseNetwork {
             }
             runtime.database.tick();
             runtime.files.tick();
+            runtime.lua.tick();
         }
 
         @SubscribeEvent
         public static void stop(GameShuttingDownEvent event) {
             ClientRuntime runtime = client;
             client = null;
-            if (runtime != null) {
-                runtime.disconnect(null);
-                runtime.database.close();
-            }
+            if (runtime != null) runtime.close();
         }
     }
 }

@@ -2,9 +2,12 @@ package org.blackhuhu.commandsystem.subsystem.backend.command;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
+import org.blackhuhu.commandsystem.api.backend.lua.LuaKernel;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaKernelImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.lang.invoke.MethodHandle;
@@ -78,10 +81,18 @@ public final class BackendRegistryImpl implements BackendRegistry {
     private volatile DataObject initData;
     private final DataObjectCodec objects;
     private final CommandResults results;
+    private final Side side;
+    private volatile ModuleHandle<?> boundKernel;
     private final Supplier<Side> source;
     private final Supplier<ServerDatabaseRegistry> database;
 
     public BackendRegistryImpl(DataObjectCodec objects, Supplier<Side> source, Supplier<ServerDatabaseRegistry> database) {
+        this(Side.COMMON, objects, source, database);
+    }
+
+    public BackendRegistryImpl(Side side, DataObjectCodec objects, Supplier<Side> source,
+                               Supplier<ServerDatabaseRegistry> database) {
+        this.side = Objects.requireNonNull(side);
         this.objects = Objects.requireNonNull(objects);
         this.results = new CommandResults(objects);
         this.source = Objects.requireNonNull(source);
@@ -148,14 +159,37 @@ public final class BackendRegistryImpl implements BackendRegistry {
 
     @Override
     public CompletionStage<DataObject> execute(String input) {
+        return execute(input, source, database);
+    }
+
+    /** 核心按端共享。每次从当前帧取得受限账号入口，不能借用其他调用的绑定或回退到主表。 */
+    private CompletionStage<DataObject> executeLua(Side local, DatabaseRegistry scope, String input) {
+        if (local == Side.SERVER) {
+            if (!(scope instanceof ServerDatabaseRegistry bound)) return results.reject(Code.FORBIDDEN);
+            try {
+                bound.account();
+            } catch (SecurityException denied) {
+                return results.reject(Code.FORBIDDEN);
+            }
+            return execute(input, () -> local, () -> bound);
+        }
+        if (scope == null || scope instanceof ServerDatabaseRegistry) return results.reject(Code.FORBIDDEN);
+        return execute(input, () -> local, () -> { throw new SecurityException("客户端不能注入服务端数据库"); });
+    }
+
+    private CompletionStage<DataObject> execute(String input, Supplier<Side> caller,
+                                                Supplier<ServerDatabaseRegistry> binding) {
         try {
-            return dispatch(input);
+            return dispatch(input, caller, binding);
+        } catch (SecurityException denied) {
+            return results.reject(Code.FORBIDDEN);
         } catch (RuntimeException failure) {
             return CompletableFuture.completedFuture(results.failure(Code.INTERNAL, "后端分发", failure));
         }
     }
 
-    private CompletionStage<DataObject> dispatch(String input) {
+    private CompletionStage<DataObject> dispatch(String input, Supplier<Side> caller,
+                                                 Supplier<ServerDatabaseRegistry> binding) {
         if (initData == null) return results.reject(Code.UNAVAILABLE);
         if (input == null || input.isBlank()) return results.reject(Code.SYNTAX);
         var parser = new CommandInput(objects);
@@ -182,7 +216,7 @@ public final class BackendRegistryImpl implements BackendRegistry {
         } catch (IllegalArgumentException invalid) {
             return results.reject(Code.INVALID_ARGUMENT);
         }
-        return target.invoke(owner, bound, source, database, results);
+        return target.invoke(owner, bound, caller, binding, results);
     }
 
     @Override
@@ -195,6 +229,21 @@ public final class BackendRegistryImpl implements BackendRegistry {
         ModuleHandle<?> handle = lookup(key, type, required);
         if (handle == null) return Optional.empty();
         try {
+            if (handle.type() == LuaKernelImpl.class) {
+                synchronized (handle) {
+                    var kernel = (LuaKernelImpl) handle.get();
+                    if (boundKernel == handle) return Optional.of(type.cast(kernel));
+                    try {
+                        Side local = side == Side.COMMON ? source.get() : side;
+                        kernel.bind(local, objects, (scope, input) -> executeLua(local, scope, input));
+                        boundKernel = handle;
+                        return Optional.of(type.cast(kernel));
+                    } catch (RuntimeException failure) {
+                        handle.release();
+                        throw new IllegalStateException("Lua 核心装配失败", failure);
+                    }
+                }
+            }
             return Optional.of(type.cast(handle.get()));
         } catch (IllegalStateException failure) {
             throw new IllegalStateException("后端模块加载失败 " + key, failure);
@@ -220,13 +269,16 @@ public final class BackendRegistryImpl implements BackendRegistry {
 
     @Override
     public void saveOnRelease() {
-        modules.values().forEach(ModuleHandle::release);
+        modules.keySet().forEach(this::release);
     }
 
     @Override
     public boolean release(String key) {
         checkKey(key);
         ModuleHandle<?> handle = modules.get(key);
+        // 数据库和既有代码页在整个运行期持有该核心，由本端关闭流程统一停止执行器。
+        if (handle != null && (handle == boundKernel
+                || LuaKernel.KEY.equals(key) && LuaKernel.class.isAssignableFrom(handle.type()))) return false;
         return handle != null && handle.release();
     }
 }

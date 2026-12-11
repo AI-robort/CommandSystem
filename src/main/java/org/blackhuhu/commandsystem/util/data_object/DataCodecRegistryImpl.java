@@ -126,6 +126,13 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry<LuaValue> 
         return structural(type) || lua.containsKey(type);
     }
 
+    /** 宿主签名校验只查已发布的类型索引，不为探测类型而构造样例值或转换器。 */
+    public boolean supportsLuaBinding(Class<?> javaType) {
+        codec();
+        DataType type = inferred.get(javaType);
+        return type != null && hasLua(type);
+    }
+
     @Override public Optional<DataType> inferJavaType(Object value) {
         codec();
         if (value == null) return Optional.empty();

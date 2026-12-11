@@ -1,13 +1,18 @@
 package org.blackhuhu.commandsystem.subsystem.database;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.backend.lua.LuaKernel;
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.file_web.FileWeb;
+import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebImpl;
 import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebRuntime;
+import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaCodeLibraryImpl;
 
 import java.util.HashMap;
 import java.util.List;
@@ -18,16 +23,19 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /** 本端只登记一份类型和未绑定的读取函数。每个实际存储范围独立持有已访问的句柄。 */
 public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     private record Getter(String module, boolean watch, DataGetter.Watch<Module, CompletionStage<DataObject>> call) {}
+    private record LuaRuntime(LuaKernel kernel, DataObjectCodec objects) {}
 
     private static final class Catalog {
         final Map<String, Class<? extends Module>> types = new ConcurrentHashMap<>();
         final Map<String, Getter> getters = new ConcurrentHashMap<>();
         final Set<String> common = ConcurrentHashMap.newKeySet();
         volatile FileWebRuntime fileWeb;
+        volatile LuaRuntime lua;
         volatile boolean closed;
     }
 
@@ -62,6 +70,23 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         checkOwner();
         if (catalog.fileWeb != null) throw new IllegalStateException("文件网已装配");
         catalog.fileWeb = Objects.requireNonNull(runtime);
+    }
+
+    /** 只装配本端共享的后端。此时不创建账号存储、代码库或脚本。 */
+    public final synchronized void attachLua(LuaKernel kernel, DataObjectCodec objects) {
+        checkOwner();
+        if (catalog.lua != null) throw new IllegalStateException("Lua 后端已装配");
+        catalog.lua = new LuaRuntime(Objects.requireNonNull(kernel), Objects.requireNonNull(objects));
+    }
+
+    protected void bindLua(LuaCodeLibraryImpl library, LuaKernel kernel, FileWeb files, DataObjectCodec objects) {
+        library.bind(kernel, this, files, objects, () -> {});
+    }
+
+    /** 只保存当前存储中已加载的库。未加载或已空闲释放时返回 null。 */
+    public final LuaCodeLibrary.Snapshot luaSnapshot() {
+        Storage existing = storage(false);
+        return existing == null ? null : existing.luaSnapshot();
     }
 
     protected final void checkAccess() {
@@ -172,13 +197,25 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         if (!has(key, type, required)) return Optional.empty();
         Module instance;
         try {
-            instance = slot(key).get();
+            var slot = slot(key);
+            var bind = luaBinder(slot);
+            instance = bind == null ? slot.get() : slot.getLua(bind);
             if (instance instanceof FileWebImpl files) files.bind(catalog.fileWeb);
         } catch (IllegalStateException failure) {
             throw new IllegalStateException("存储加载失败 " + key, failure);
         }
         checkAccess();
         return Optional.of(type.cast(instance));
+    }
+
+    private Consumer<LuaCodeLibraryImpl> luaBinder(StorageSlot slot) {
+        if (slot.handle.type() != LuaCodeLibraryImpl.class) return null;
+        LuaRuntime lua = catalog.lua;
+        if (lua == null) throw new IllegalStateException("数据库尚未装配 Lua 后端");
+        // 在取得代码库句柄锁之前解析依赖，避免与主表刷新时的加锁顺序相反。
+        FileWeb files = get(FileWeb.KEY, FileWeb.class).orElseThrow(
+                () -> new IllegalStateException("数据库尚未登记文件网"));
+        return library -> bindLua(library, lua.kernel, files, lua.objects);
     }
 
     private StorageSlot slot(String key) {
@@ -200,7 +237,8 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
             if (getter == null) throw new IllegalArgumentException("未知读取键 " + key);
             if (dirty != null && !getter.watch) throw new UnsupportedOperationException("不支持监听 " + key);
             if (getter.call == null) return request(key, args, dirty);
-            return slot(getter.module).read(key, args, dirty, getter.call, this::valid);
+            var slot = slot(getter.module);
+            return slot.read(key, args, dirty, getter.call, this::valid, luaBinder(slot));
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }
@@ -281,6 +319,15 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
                 slot = slots.get(key);
             }
             return slot != null && slot.release();
+        }
+
+        /** 保存不能触发尚未访问的代码库或文件网的实例化。 */
+        public LuaCodeLibrary.Snapshot luaSnapshot() {
+            StorageSlot slot;
+            synchronized (this) {
+                slot = slots.get(LuaCodeLibrary.KEY);
+            }
+            return slot == null ? null : slot.luaSnapshot();
         }
 
         public void save() {

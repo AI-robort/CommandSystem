@@ -4,8 +4,10 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaCodeLibraryImpl;
 
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
@@ -14,6 +16,7 @@ import java.util.Objects;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** 一份存储的句柄和持续监听。查询以参数内容区分，快照的修订号不参与去重。 */
 final class StorageSlot {
@@ -45,12 +48,47 @@ final class StorageSlot {
         }
     }
 
+    /** 绑定和首次读档成功后才让另一个查询或存档看到新库。 */
+    Module getLua(Consumer<LuaCodeLibraryImpl> bind) {
+        synchronized (handle) {
+            if (closing) throw new IllegalStateException("存储已关闭");
+            if (loaded != null) return loaded;
+            var library = (LuaCodeLibraryImpl) handle.get();
+            try {
+                bind.accept(library);
+                return loaded = library;
+            } catch (RuntimeException failure) {
+                // 由 read 首次装载时句柄仍被 invoke 占用，失败的实例不能发布，下次仍须绑定。
+                if (handle.release()) library.close();
+                throw failure;
+            }
+        }
+    }
+
+    LuaCodeLibrary.Snapshot luaSnapshot() {
+        while (true) {
+            Module current;
+            synchronized (handle) {
+                current = loaded;
+            }
+            if (!(current instanceof LuaCodeLibraryImpl library)) return null;
+            // 执行中的 Lua 方法可能再次查询数据库，不能持有句柄锁等待脚本让出执行权。
+            try {
+                return library.snapshot();
+            } catch (IllegalStateException failure) {
+                if (loaded == library) throw failure;
+                // 取得引用后空闲库刚被释放，重新检查是否已有新库。
+            }
+        }
+    }
+
     CompletionStage<DataObject> read(String key, DataObject args, DirtyMarkTransfer target,
                                     DataGetter.Watch<Module, CompletionStage<DataObject>> getter,
-                                    BooleanSupplier valid) {
+                                    BooleanSupplier valid, Consumer<LuaCodeLibraryImpl> bind) {
         var result = handle.invoke(module -> {
-            loaded = module;
             check(valid);
+            if (bind != null) getLua(bind);
+            else loaded = module;
             if (target == null) return getter.read(module, args, null).thenApply(data -> checked(data, valid));
 
             Query query = new Query(key, args.values());
@@ -115,12 +153,33 @@ final class StorageSlot {
     }
 
     boolean release() {
+        Module current;
         synchronized (handle) {
-            if (!closing && listening()) return false;
-            if (!handle.release()) return false;
-            loaded = null;
-            return true;
+            current = loaded;
+            if (!(current instanceof LuaCodeLibraryImpl)) return releaseHandle();
         }
+        var library = (LuaCodeLibraryImpl) current;
+        if (!closing && library.busy()) return false;
+        try {
+            return library.boundary(() -> {
+                if (!closing && library.busy()) return false;
+                synchronized (handle) {
+                    if (loaded != library || !releaseHandle()) return false;
+                }
+                library.close();
+                return true;
+            });
+        } catch (IllegalStateException failure) {
+            if (loaded != library) return false;
+            throw failure;
+        }
+    }
+
+    private boolean releaseHandle() {
+        if (!closing && listening()) return false;
+        if (!handle.release()) return false;
+        loaded = null;
+        return true;
     }
 
     void save() {

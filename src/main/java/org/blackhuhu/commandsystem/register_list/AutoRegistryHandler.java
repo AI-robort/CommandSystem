@@ -5,6 +5,7 @@ import net.neoforged.fml.loading.FMLEnvironment;
 import org.blackhuhu.commandsystem.api.AutoRegistry;
 import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
+import org.blackhuhu.commandsystem.api.backend.lua.LuaApiHost;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
@@ -58,6 +59,7 @@ public final class AutoRegistryHandler {
         // 双端通用规则（包括单人游戏的内置服务端）
         AutoRegistry.registerVersionedHandler(RegisterDataCodec.class, DATA_TYPES);
         AutoRegistry.registerVersionedHandler(BackendMethod.class, BACKENDS);
+        AutoRegistry.registerVersionedHandler(LuaApiHost.class, LuaApiHostRegister.INSTANCE);
         AutoRegistry.registerVersionedHandler(RegisterDatabase.class, DATABASES);
         AutoRegistry.registerVersionedHandler(RegisterWebNodeFactory.class, WEB_NODE_FACTORIES);
 

@@ -67,7 +67,9 @@ def previousDatabaseCheck = backendCommandCheck
     webNodeFactoryRegisterCheck: 'api.WebNodeFactoryRegisterCheck',
     luaFileCheck: 'api.LuaFileCheck',
     fileSourcesCheck: 'subsystem.database.file_web.FileSourcesCheck',
-    fileWebCheck: 'api.FileWebCheck'
+    fileWebCheck: 'api.FileWebCheck',
+    luaHostCheck: 'subsystem.backend.lua.LuaHostCheck',
+    luaRuntimeCheck: 'launcher.ProbeLoader'
 ].each { taskName, entry ->
     def previous = previousDatabaseCheck
     def verification = tasks.register(taskName, JavaExec) {
@@ -75,6 +77,11 @@ def previousDatabaseCheck = backendCommandCheck
         workingDir = layout.buildDirectory.get().asFile
         classpath = sourceSets.test.runtimeClasspath
         mainClass = "org.blackhuhu.commandsystem.${entry}"
+        if (taskName == 'luaRuntimeCheck') {
+            // 只在独立检查中提供 Mixin 服务，游戏内使用 NeoForge 的启动器。
+            classpath = files('src/test/mixin') + classpath
+            mainClass = entry
+        }
         mustRunAfter previous, versionCheck, dataObjectCheck, moduleHandleCheck, backendCommandCheck
     }
     tasks.named('check') { dependsOn verification }
@@ -159,10 +166,29 @@ neoForge {
 sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 
+// 普通库会在 Mixin 之前由父加载器加载。开发环境和发行包都要把 Cobalt 放进 GAME 层。
+def cobaltVersion = '0.9.9'
+def cobaltSource = configurations.create('cobaltSource') {
+    canBeConsumed = false
+    transitive = false
+}
+dependencies.add(cobaltSource.name, "cc.tweaked:cobalt:${cobaltVersion}")
+def cobaltGameLibrary = tasks.register('cobaltGameLibrary', Jar) {
+    archiveFileName = "cobalt-${cobaltVersion}.jar"
+    destinationDirectory = layout.buildDirectory.dir('gameLibraries')
+    from(zipTree(cobaltSource.singleFile)) {
+        // 注入后的类需要访问模组里的线程上下文，使用自动模块保留原模块名。
+        exclude 'META-INF/MANIFEST.MF', 'module-info.class'
+    }
+    manifest.attributes('FMLModType': 'GAMELIBRARY', 'Automatic-Module-Name': 'cc.tweaked.cobalt',
+            'Implementation-Version': cobaltVersion)
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
 dependencies {
-    implementation 'cc.tweaked:cobalt:0.9.9'
-    jarJar 'cc.tweaked:cobalt:0.9.9'
-    additionalRuntimeClasspath 'cc.tweaked:cobalt:0.9.9'
+    implementation files(cobaltGameLibrary)
+    jarJar files(cobaltGameLibrary)
 
     // Example mod dependency with JEI
     // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime

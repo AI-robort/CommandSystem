@@ -49,7 +49,7 @@ public final class BackendMethodRegister implements AutoRegistry.VersionedRegist
                                   Supplier<ServerDatabaseRegistry> database) {
         if (Objects.requireNonNull(side) == Side.COMMON) throw new IllegalArgumentException("需要具体的运行端");
         var declarations = side == Side.CLIENT ? client : server;
-        var registry = new BackendRegistryImpl(objects, source, database);
+        var registry = new BackendRegistryImpl(side, objects, source, database);
         declarations.entries.forEach((key, entry) -> {
             try {
                 Class<? extends Module> type = Class.forName(entry.member(), false,
