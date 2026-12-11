@@ -6,6 +6,8 @@ import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebImpl;
+import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebRuntime;
 
 import java.util.HashMap;
 import java.util.List;
@@ -25,6 +27,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         final Map<String, Class<? extends Module>> types = new ConcurrentHashMap<>();
         final Map<String, Getter> getters = new ConcurrentHashMap<>();
         final Set<String> common = ConcurrentHashMap.newKeySet();
+        volatile FileWebRuntime fileWeb;
         volatile boolean closed;
     }
 
@@ -52,6 +55,13 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
     protected boolean valid() {
         return !catalog.closed;
+    }
+
+    /** 由宿主为主表装配一次。各账号仍按原流程懒加载自己的入口。 */
+    public final synchronized void attachFileWeb(FileWebRuntime runtime) {
+        checkOwner();
+        if (catalog.fileWeb != null) throw new IllegalStateException("文件网已装配");
+        catalog.fileWeb = Objects.requireNonNull(runtime);
     }
 
     protected final void checkAccess() {
@@ -163,6 +173,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         Module instance;
         try {
             instance = slot(key).get();
+            if (instance instanceof FileWebImpl files) files.bind(catalog.fileWeb);
         } catch (IllegalStateException failure) {
             throw new IllegalStateException("存储加载失败 " + key, failure);
         }
@@ -219,11 +230,20 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         if (!owner) throw new SecurityException("账号入口不能关闭主表");
         if (catalog.closed) return;
         catalog.closed = true;
-        if (local != null) local.close();
+        try {
+            closeStorages();
+        } finally {
+            if (catalog.fileWeb != null) catalog.fileWeb.close();
+        }
+    }
+
+    /** 先让本端存储完成保存和释放，最后再关闭它们共用的文件网。 */
+    protected void closeStorages() {
+        local.close();
     }
 
     /** 客户端保存登记的句柄。服务端只在首次命中具体键时创建账号自己的句柄。 */

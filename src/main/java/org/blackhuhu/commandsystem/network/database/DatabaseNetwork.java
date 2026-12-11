@@ -4,14 +4,18 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.common.extensions.ICommonPacketListener;
 import net.neoforged.neoforge.event.GameShuttingDownEvent;
+import net.neoforged.neoforge.event.OnDatapackSyncEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -22,6 +26,7 @@ import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebRuntime;
 import org.blackhuhu.commandsystem.subsystem.database.server.AccountSavedData;
 import org.blackhuhu.commandsystem.subsystem.database.server.DatabaseSession;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
@@ -101,6 +106,14 @@ public final class DatabaseNetwork {
         if (runtime != null) runtime.tick();
     }
 
+    @SubscribeEvent
+    public static void reload(OnDatapackSyncEvent event) {
+        // 仅在服务端替换资源管理器后刷新，玩家登录时不重复解析。
+        if (event.getPlayer() != null) return;
+        ServerRuntime runtime = SERVERS.get(event.getPlayerList().getServer());
+        if (runtime != null) runtime.files.reloadResources();
+    }
+
     private static void receiveServer(DatabasePayload payload, IPayloadContext context) {
         if (!(context.player() instanceof ServerPlayer player) || player.connection != context.listener()) return;
         ServerRuntime runtime = SERVERS.get(player.server);
@@ -122,11 +135,15 @@ public final class DatabaseNetwork {
     private static final class ServerRuntime {
         final DataObjectCodec objects = AutoRegistryHandler.createDataObjects();
         final ServerDatabaseRegistryImpl database;
+        final FileWebRuntime files;
         final Map<ICommonPacketListener, ServerPeer> peers = new IdentityHashMap<>();
 
         ServerRuntime(MinecraftServer server) {
             database = AccountSavedData.open(server.overworld(), objects);
             AutoRegistryHandler.installDatabase(Side.SERVER, database);
+            files = new FileWebRuntime(FMLPaths.CONFIGDIR.get().resolve("command_system"),
+                    server::getResourceManager, AutoRegistryHandler.createWebNodeFactories(Side.SERVER));
+            database.attachFileWeb(files);
             database.init(objects.builder().build());
         }
 
@@ -140,6 +157,7 @@ public final class DatabaseNetwork {
         }
 
         void tick() {
+            files.tick();
             var iterator = peers.values().iterator();
             while (iterator.hasNext()) {
                 ServerPeer peer = iterator.next();
@@ -178,6 +196,7 @@ public final class DatabaseNetwork {
     private static final class ClientRuntime {
         final DataObjectCodec objects = AutoRegistryHandler.createDataObjects();
         final ClientDatabaseRegistryImpl database;
+        final FileWebRuntime files;
         volatile DatabaseChannel channel;
 
         ClientRuntime() {
@@ -187,6 +206,10 @@ public final class DatabaseNetwork {
                 current.send(message);
             });
             AutoRegistryHandler.installDatabase(Side.CLIENT, database);
+            files = new FileWebRuntime(FMLPaths.CONFIGDIR.get().resolve("command_system"),
+                    () -> net.minecraft.client.Minecraft.getInstance().getResourceManager(),
+                    AutoRegistryHandler.createWebNodeFactories(Side.CLIENT));
+            database.attachFileWeb(files);
             database.init(objects.builder().build());
         }
 
@@ -216,6 +239,14 @@ public final class DatabaseNetwork {
         }
 
         @SubscribeEvent
+        public static void reload(RegisterClientReloadListenersEvent event) {
+            event.registerReloadListener((ResourceManagerReloadListener) manager -> {
+                ClientRuntime runtime = client;
+                if (runtime != null) runtime.files.reloadResources();
+            });
+        }
+
+        @SubscribeEvent
         public static void login(ClientPlayerNetworkEvent.LoggingIn event) {
             if (!(event.getConnection().getPacketListener() instanceof ICommonPacketListener listener)) return;
             client.connect(listener);
@@ -236,6 +267,7 @@ public final class DatabaseNetwork {
                 else channel.expire();
             }
             runtime.database.tick();
+            runtime.files.tick();
         }
 
         @SubscribeEvent

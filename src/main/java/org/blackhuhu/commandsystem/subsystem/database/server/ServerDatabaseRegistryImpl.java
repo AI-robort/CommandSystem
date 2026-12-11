@@ -229,10 +229,9 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     }
 
     @Override
-    public void close() {
+    protected void closeStorages() {
         List<Storage> existing;
         synchronized (accounts) {
-            super.close();
             existing = List.copyOf(accounts.stores.values());
             accounts.stores.clear();
             accounts.byPlayer.clear();

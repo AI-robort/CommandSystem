@@ -1,0 +1,39 @@
+package org.blackhuhu.commandsystem.api.database.file_web;
+
+import java.io.IOException;
+import java.util.List;
+
+/**
+ * 按后缀登记的节点工厂。工厂负责产生单个文件的候选数据，文件网负责读取、节点复用、
+ * 依赖装配和监听生命周期。普通工厂产生 {@link WebNode} 叶子节点。
+ * 工厂可由同端多个文件共用，不持有账号、运行中的脚本或某个文件的可变状态。
+ *
+ * @param <T> 节点快照中的数据类型
+ */
+public interface WebNodeFactory<T> {
+    /** 用于 {@link FileWeb#retainRoot(String, Class)} 的类型校验，无需预读文件。 */
+    Class<T> type();
+
+    /**
+     * 从本次读取的文件字节生成完整的候选数据。解析期间不改变已发布的快照或文件图。
+     *
+     * @param path 本文件的规范化身份路径，用于定位解析错误
+     * @param bytes 本次读取的文件内容
+     * @return 非空的解析结果。快照对数组做防御性复制，其他对象和数组中的对象元素应由工厂
+     *         提供不可变值，并按内容实现相等性判断，供重载时识别实际变化
+     * @throws IOException 文件内容无法解析
+     */
+    T parse(String path, byte[] bytes) throws IOException;
+
+    /**
+     * 支持 import 的工厂，产生 {@link ImportWebNode}。
+     * 文件网按每次解析结果装配依赖，工厂无需再次读文件或自行创建子节点。
+     */
+    interface WithImports<T> extends WebNodeFactory<T> {
+        /**
+         * 从本次 {@link #parse} 的结果提取直接引用的相对路径，按声明顺序返回。
+         * 无引用时返回空列表。文件网对同一声明路径去重，保留首次出现的顺序。
+         */
+        List<String> imports(T data);
+    }
+}
