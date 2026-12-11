@@ -1,0 +1,42 @@
+package org.blackhuhu.commandsystem.api.backend;
+
+import org.blackhuhu.commandsystem.util.Side;
+
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+/**
+ * {@link BackendMethod} 的公开指令，版本跟随所属类。调用端与执行端不同时生成转发桩。
+ * 指令方法接收 DataObject，返回业务快照 DataObject 或 CompletionStage&lt;DataObject&gt;。
+ * {@link BackendRegistry#execute(String)} 将业务快照放在结果的 {@code data} 字段中，
+ * 统一填写 {@code code} 和 {@code message}。无需业务数据时返回空快照。
+ * 服务端方法可在业务参数前声明由宿主绑定的 ServerDatabaseRegistry。
+ * 玩家更改控制包时，由后端方法建立新账户、生成数据表并交给服务端数据库保存。
+ * 注入参数及目标账户由服务端确定，不能从网络或业务字段反序列化。
+ */
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.METHOD)
+public @interface Command {
+    /**
+     * 完整指令模板，例如 {@code unit move [targets] {options} <speed:double>}。
+     * 固定词参与路径匹配。占位符名称作为参数快照的字段名，同一模板内必须唯一。
+     *
+     * <p>{@code [名称]} 接收 JSON 数组，{@code {名称}} 接收 JSON 对象。
+     * 括号只约束外层容器。列表按原顺序保留各元素的类型，可混合数字、字符串、
+     * 布尔值、列表和映射。映射使用字符串键，各字段的值也可具有不同类型。
+     * 空列表和空映射分别写作 {@code []} 和 {@code {}}。
+     *
+     * <p>{@code <名称:类型>} 可指定 {@code string}、{@code boolean}、{@code long}
+     * 或 {@code double}。原有的 {@code <名称:list>} 和 {@code <名称:object>} 分别等价于
+     * {@code [名称]} 和 {@code {名称}}。省略类型的 {@code <名称>} 沿用自动解析规则，
+     * 普通词按字符串传递，JSON 数组和对象分别转为列表和子对象。
+     *
+     * @see BackendRegistry#registerCommand
+     */
+    String template();
+
+    /** 允许发起调用的逻辑端，只接受 {@link Side#CLIENT} 或 {@link Side#SERVER}。 */
+    Side side();
+}

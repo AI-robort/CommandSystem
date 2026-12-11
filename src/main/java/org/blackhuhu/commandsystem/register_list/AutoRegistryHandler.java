@@ -3,12 +3,20 @@ package org.blackhuhu.commandsystem.register_list;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLEnvironment;
 import org.blackhuhu.commandsystem.api.AutoRegistry;
+import org.blackhuhu.commandsystem.api.backend.BackendMethod;
+import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
+import org.blackhuhu.commandsystem.api.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectCodecImpl;
+
+import java.util.function.Supplier;
 
 /** 集中登记注解与处理器的对应关系，扫描由构造事件统一触发。 */
 public final class AutoRegistryHandler {
     private static final DataObjectTypeRegister DATA_TYPES = new DataObjectTypeRegister();
+    private static final BackendMethodRegister BACKENDS = new BackendMethodRegister();
 
     private AutoRegistryHandler() {
     }
@@ -19,10 +27,18 @@ public final class AutoRegistryHandler {
         return DATA_TYPES.create();
     }
 
+    /** 每个逻辑端独立装配后端及指令森林。宿主在首次执行前调用 init，按每次调用提供来源和账户库。 */
+    public static BackendRegistry createBackend(Side side, DataObjectCodec objects, Supplier<Side> source,
+                                                Supplier<ServerDatabaseRegistry> database) {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return BACKENDS.create(side, objects, source, database);
+    }
+
     /** 由 {@link AutoRegistry#init()} 手动装配。只登记独立注册项，桥接方法由所属实例绑定。 */
     public static void registerAll() {
         // 双端通用规则（包括单人游戏的内置服务端）
         AutoRegistry.registerVersionedHandler(RegisterDataCodec.class, DATA_TYPES);
+        AutoRegistry.registerVersionedHandler(BackendMethod.class, BACKENDS);
 
         if (FMLEnvironment.dist == Dist.CLIENT) {
             // 仅客户端规则

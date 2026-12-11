@@ -1,0 +1,345 @@
+package org.blackhuhu.commandsystem.api;
+
+import net.neoforged.api.distmarker.Dist;
+import org.blackhuhu.commandsystem.api.backend.BackendMethod;
+import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
+import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
+import org.blackhuhu.commandsystem.api.backend.Command;
+import org.blackhuhu.commandsystem.api.module.Module;
+import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.util.Side;
+
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** 通过 FML 扫描、版本选择及真实注册桥调用后端，检查模板匹配与模块生命周期。 */
+public final class BackendCommandCheck {
+    private static final AtomicInteger created = new AtomicInteger();
+    private static final AtomicInteger initialized = new AtomicInteger();
+    private static final CompletableFuture<DataObject> pending = new CompletableFuture<>();
+
+    private static DataObject forward(DataObject empty, DataObject args) {
+        return empty.toBuilder().put("code", "SUCCESS").put("message", "")
+                .put("data", args.with("forwarded", true)).build();
+    }
+
+    private abstract static class Probe implements Module {
+        DataObject initial;
+        Probe() { created.incrementAndGet(); }
+        @Override public void init(DataObject data) {
+            initialized.incrementAndGet();
+            if (data.get("reject").isPresent()) throw new IllegalStateException("拒绝初始化");
+            initial = data;
+        }
+        @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
+        @Override public <T> Optional<T> get(String key, Class<T> type, Class<?>... required) { return Optional.empty(); }
+        @Override public void saveOnRelease() {}
+        @Override public boolean release(String key) { return false; }
+    }
+
+    @Version("1.0")
+    @BackendMethod(key = "work", side = Side.SERVER)
+    private static final class Old extends Probe {
+        @Command(template = "old <name>", side = Side.SERVER)
+        private DataObject old(DataObject args) { throw new AssertionError("旧指令被保留"); }
+    }
+
+    @Version("1.1")
+    @BackendMethod(key = "work", side = Side.SERVER)
+    private static final class Work extends Probe {
+        @Command(template = "unit set [items] {options}", side = Side.SERVER)
+        private DataObject set(DataObject args) {
+            check(initial != null, "先初始化再执行");
+            return args.with("initial", initial);
+        }
+
+        @Command(template = "unit set", side = Side.SERVER)
+        private DataObject shortPath(DataObject args) { return args.with("short", true); }
+
+        @Command(template = "unit fixed info", side = Side.SERVER)
+        private DataObject fixed(DataObject args) { return args.with("literal", true); }
+
+        @Command(template = "unit <id> info", side = Side.SERVER)
+        private DataObject info(DataObject args) { return args; }
+
+        @Command(template = "unit <name> remove", side = Side.SERVER)
+        private DataObject remove(DataObject args) { return args; }
+
+        @Command(template = "unit configure <name:string> <id:long> <enabled:boolean> <scale:double>", side = Side.SERVER)
+        private DataObject configure(DataObject args) { return args; }
+
+        @Command(template = "camera set <x:double> <y:double> <z:double>", side = Side.CLIENT)
+        private DataObject position(DataObject args) { return args; }
+
+        @Command(template = "work wait", side = Side.SERVER)
+        private CompletionStage<DataObject> waitForResult(DataObject args) { return pending; }
+
+        @Command(template = "work fail", side = Side.SERVER)
+        private DataObject fail(DataObject args) { throw new IllegalArgumentException("内部故障详情"); }
+
+        @Command(template = "work async-fail", side = Side.SERVER)
+        private CompletionStage<DataObject> failLater(DataObject args) {
+            return CompletableFuture.failedFuture(new IllegalStateException("内部故障详情"));
+        }
+
+        @Command(template = "work null", side = Side.SERVER)
+        private DataObject missingResult(DataObject args) { return null; }
+
+        @Command(template = "work echo <code> <message> <data>", side = Side.SERVER)
+        private DataObject echo(DataObject args) { return args; }
+    }
+
+    private static final class Replacement extends Probe {
+        final CompletableFuture<DataObject> result = new CompletableFuture<>();
+
+        private DataObject echo(DataObject args) { return args.with("initial", initial); }
+        private CompletionStage<DataObject> waitForResult(DataObject args) { return result; }
+    }
+
+    public static void main(String[] args) throws Exception {
+        var register = new BackendMethodRegister();
+        AutoRegistry.scan(VersionRegistrationCheck.read(Old.class, Work.class), Dist.DEDICATED_SERVER,
+                "example", Map.of(BackendMethod.class.getName(), register));
+        var codec = DataObjectTypeRegister.builtins().create();
+        var empty = codec.builder().build();
+        var caller = new AtomicReference<>(Side.SERVER);
+        var backend = register.create(Side.SERVER, codec, caller::get, () -> { throw new AssertionError("多余注入"); });
+        check(backend.has("work", Module.class) && !backend.release("work"), "登记后应能查到类型");
+        var signature = MethodType.methodType(DataObject.class, DataObject.class);
+        var info = MethodHandles.lookup().findVirtual(Work.class, "info", signature);
+        var obsolete = MethodHandles.lookup().findVirtual(Old.class, "old", signature);
+        var forward = MethodHandles.lookup().findStatic(BackendCommandCheck.class, "forward",
+                signature.insertParameterTypes(0, DataObject.class)).bindTo(empty);
+        backend.registerCommand("remote <key>", "remote", forward);
+        backend.registerCommand("unit stale info", "missing", info);
+        backend.registerCommand("unit obsolete info", "work", obsolete);
+        backend.registerCommand("discard <value:long>", "work", info);
+        check(backend.unregisterCommand("  discard   <value:long> "), "初始化前应能撤销登记");
+        reject(backend, "unit set", Code.UNAVAILABLE);
+        reject(backend, "unit set [", Code.UNAVAILABLE);
+        backend.init(empty);
+        var forwarded = run(backend, "remote demo");
+        check(forwarded.getBoolean("forwarded") && forwarded.getString("key").equals("demo"),
+                "转发入口无需本端模块实例");
+        disabled(backend, "discard 1");
+        disabled(backend, "discard invalid-long");
+        for (String invalid : List.of("", "   ", "unit set [", "unit set []{}")) {
+            reject(backend, invalid, Code.SYNTAX);
+        }
+        for (String unknown : List.of("old test", "unit set [1, 2]", "unit set [] {} trailing")) {
+            reject(backend, unknown, Code.UNKNOWN_COMMAND);
+        }
+        for (String invalid : List.of("unit set [1] {\"k\":1,\"k\":2}", "unit set [1} {}", "unit set {} {}", "unit set [] []",
+                "unit configure x 1.5 true 2", "unit configure x 1 yes 2", "unit configure x 1 true NaN",
+                "unit configure x 9223372036854775808 true 2")) {
+            reject(backend, invalid, Code.INVALID_ARGUMENT);
+        }
+        reject(backend, "camera set 3 4 5", Code.FORBIDDEN);
+        var remoteError = backend.execute("discard 1");
+        backend.registerCommand("remote failed", "remote", MethodHandles.dropArguments(
+                MethodHandles.constant(CompletionStage.class, remoteError), 0, DataObject.class));
+        var relayed = reject(backend, "remote failed", Code.COMMAND_DISABLED);
+        check(relayed == remoteError.toCompletableFuture().join(), "转发应原样传递远端失败回执");
+        var decoded = codec.decode(codec.encode(relayed));
+        check(decoded.getString("code").equals("COMMAND_DISABLED") && decoded.get("data").orElseThrow().isNull(),
+                "错误码和显式空值在传输后保留");
+        var invalidReply = relayed.with("data", empty.with("private", true));
+        backend.registerCommand("remote invalid", "remote", MethodHandles.dropArguments(
+                MethodHandles.constant(DataObject.class, invalidReply), 0, DataObject.class));
+        reject(backend, "remote invalid", Code.EXECUTION_FAILED);
+
+        var brokenContext = register.create(Side.SERVER, codec, () -> {
+            throw new IllegalStateException("内部上下文详情");
+        }, () -> { throw new AssertionError("多余注入"); });
+        brokenContext.init(empty);
+        var internal = reject(brokenContext, "unit set", Code.INTERNAL);
+        check(internal.getString("message").equals("指令系统内部错误"), "内部故障只公开通用消息");
+        check(created.get() == 0 && initialized.get() == 0, "失败的匹配、参数绑定和调用端检查须在构造前完成");
+
+        var first = run(backend, "unit set [1, \"two words\", null] {\"path\":[1, 2], \"meta\":{\"name\":\"a } b\", \"ok\":true}}");
+        check(first.getObject("initial").values().isEmpty(), "无显式初始化时使用空快照");
+        var items = first.getList("items");
+        check(codec.registry().toJava(items.get(0), Long.class) == 1L
+                && codec.registry().toJava(items.get(1), String.class).equals("two words")
+                && items.get(2).isNull(), "混合列表的类型和顺序");
+        check(first.getList("options.path").size() == 2 && first.getString("options.meta.name").equals("a } b")
+                && first.getBoolean("options.meta.ok"), "映射、子映射和嵌套列表");
+        check(created.get() == 1 && initialized.get() == 1, "首次指令应直接完成构造和初始化");
+        var response = reply(backend.execute("work echo FORBIDDEN hello 42"), Code.SUCCESS);
+        var echo = codec.decode(codec.encode(response)).getObject("data");
+        check(echo.getString("code").equals("FORBIDDEN") && echo.getString("message").equals("hello")
+                && echo.getString("data").equals("42"), "业务字段与回执字段同名时仍是成功结果");
+        for (String input : List.of("work fail", "work async-fail", "work null")) {
+            var failure = reject(backend, input, Code.EXECUTION_FAILED);
+            check(failure.getString("message").equals("指令执行失败"), "同步和异步错误都不应暴露内部详情");
+        }
+
+        var typed = run(backend, "unit configure \"two words\" 9007199254740993 true -2.5");
+        check(typed.getString("name").equals("two words") && typed.getLong("id") == 9007199254740993L
+                && typed.getBoolean("enabled") && typed.getDouble("scale") == -2.5, "具名参数按声明类型绑定");
+        check(run(backend, "unit set").getBoolean("short"), "前缀本身可执行");
+        check(run(backend, "unit fixed info").getBoolean("literal"), "固定词优先");
+        check(run(backend, "unit fixed remove").getString("name").equals("fixed"), "固定词失败回退");
+        check(run(backend, "unit 42 info").getString("id").equals("42"), "共享路径的参数名按终点绑定");
+        check(run(backend, "unit stale info").getString("id").equals("stale"), "缺少模块的固定路径不能遮挡有效参数分支");
+        check(run(backend, "unit obsolete info").getString("id").equals("obsolete"), "旧类的方法不能挂到新类的句柄上");
+        caller.set(Side.CLIENT);
+        check(run(backend, "camera set 3 4 5").getDouble("y") == 4, "不同根词与来源端");
+        caller.set(Side.SERVER);
+        check(created.get() == 1 && initialized.get() == 1, "同模块的所有指令共享一个实例");
+
+        checkRegistrations(backend, info);
+        try {
+            backend.init(empty.with("reject", true));
+            throw new AssertionError("在线刷新失败应报告给上级");
+        } catch (IllegalStateException expected) {
+            check(run(backend, "unit 42 info").getLong("newId") == 42, "刷新失败不应回退已替换的入口");
+            check(run(backend, "unit fixed info").getBoolean("literal"), "刷新失败应继续使用原有的指令森林");
+        }
+        var waiting = backend.execute("work wait");
+        check(backend.unregisterCommand("work wait"), "允许注销在途指令");
+        disabled(backend, "work wait");
+        check(!backend.release("work"), "在途指令占用模块");
+        pending.complete(empty);
+        check(success(waiting) == empty && backend.release("work"), "异步结束后可释放");
+        backend.init(empty.with("reject", true));
+        reject(backend, "unit set [] {}", Code.UNAVAILABLE);
+        backend.init(empty.with("round", 2));
+        var restored = run(backend, "unit set [] {}");
+        check(restored.getInt("initial.round") == 2 && created.get() == 3 && initialized.get() == 4,
+                "释放后按新快照重建，初始化失败后可重试");
+        check(run(backend, "unit 42 info").getLong("newId") == 42, "刷新后保留重新登记的参数名和类型");
+        disabled(backend, "unit set");
+        disabled(backend, "work wait");
+        disabled(backend, "discard 1");
+        checkModuleKeys(backend, info);
+        checkReplacement(backend, info, forward, empty);
+        System.out.println("BackendCommandCheck passed");
+    }
+
+    private static void checkModuleKeys(BackendRegistry backend, MethodHandle method) {
+        check(backend.release("work"), "检查按键绑定前释放原实例");
+        backend.registerCommand("copy <id:long>", "copy", method);
+        reject(backend, "copy 7", Code.UNKNOWN_COMMAND);
+        backend.registerBackendMethod("copy", new ModuleHandle<>(Work.class));
+        check(run(backend, "copy 7").getLong("id") == 7, "补齐模块后立即可用");
+        check(!backend.release("work") && backend.release("copy"), "同类的两个模块只加载指令指定的键");
+    }
+
+    private static void checkReplacement(BackendRegistry backend, MethodHandle info, MethodHandle forward,
+                                         DataObject empty) throws Exception {
+        backend.registerCommand("route <name>", "remote", forward);
+        backend.registerCommand("route gone", "copy", info);
+        backend.registerCommand("route gone more", "remote", forward);
+        backend.registerCommand("route shared", "copy", info);
+        check(backend.unregisterCommand("route shared"), "注销固定词入口");
+        disabled(backend, "route shared");
+        backend.registerCommand("route shared", "remote", forward);
+        backend.registerCommand("route args [items] {options}", "copy", info);
+        check(backend.unregisterCommand("route args <items:list> <options:object>"), "容器简写与显式类型等价");
+
+        int before = created.get();
+        var replacement = new ModuleHandle<>(Replacement.class);
+        backend.registerBackendMethod("copy", replacement);
+        disabled(backend, "copy 7");
+        disabled(backend, "route gone");
+        check(!backend.unregisterCommand("route gone"), "旧模块的入口已经失效");
+        check(run(backend, "route gone more").getBoolean("forwarded"), "禁用前缀不影响其他模块的下级指令");
+        check(run(backend, "route shared").getBoolean("forwarded"), "换版不能禁用已转给其他键的路径");
+        check(run(backend, "route other").getString("name").equals("other"), "失效的固定词只保留自己的路径");
+        check(created.get() == before, "替换和命中失效入口都不应构造模块");
+
+        var lookup = MethodHandles.lookup();
+        var echo = lookup.findVirtual(Replacement.class, "echo", MethodType.methodType(DataObject.class, DataObject.class));
+        backend.registerCommand("copy <name:string>", "copy", echo);
+        var copied = run(backend, "copy hello");
+        check(copied.getString("name").equals("hello") && copied.getInt("initial.round") == 2,
+                "同路径换版应采用新方法及参数，并继承最近一次初始化快照");
+        check(created.get() == before + 1, "新模块首次调用只构造一次");
+        check(!backend.unregisterCommand("copy <id:long>"), "旧模板不能注销新入口");
+        backend.init(empty);
+        disabled(backend, "route gone");
+
+        var wait = lookup.findVirtual(Replacement.class, "waitForResult",
+                MethodType.methodType(CompletionStage.class, DataObject.class));
+        backend.registerCommand("route wait", "copy", wait);
+        var waiting = backend.execute("route wait");
+        var result = replacement.get().result;
+        backend.registerBackendMethod("copy", new ModuleHandle<>(Work.class));
+        disabled(backend, "route wait");
+        disabled(backend, "copy hello");
+        backend.registerCommand("route wait", "copy", info);
+        check(run(backend, "route wait").values().isEmpty(), "新调用应直接命中新模块");
+        result.complete(empty);
+        check(success(waiting) == empty, "换版前开始的调用可以正常结束");
+    }
+
+    private static void checkRegistrations(BackendRegistry backend, MethodHandle method) {
+        for (String invalid : List.of("unit <other:long> info", "same <arg> <arg:long>", "bad <arg", "bad <arg:unknown>")) {
+            try {
+                backend.registerCommand(invalid, "work", method);
+                throw new AssertionError("接受了非法或冲突模板 " + invalid);
+            } catch (IllegalArgumentException expected) {
+                check(run(backend, "unit 42 info").getString("id").equals("42"), "冲突不能破坏原路径");
+            }
+        }
+
+        check(!backend.unregisterCommand("unit <other> info") && !backend.unregisterCommand("unit <id:long> info"),
+                "注销必须核对原参数名和参数类型");
+        check(backend.unregisterCommand("  unit   <id>  info ") && !backend.unregisterCommand("unit <id> info"),
+                "注销忽略多余空白，重复注销返回 false");
+        disabled(backend, "unit 42 info");
+        check(run(backend, "unit 42 remove").getString("name").equals("42"), "保留共享参数节点的另一分支");
+        check(backend.unregisterCommand("unit set"), "注销作为前缀的命令");
+        disabled(backend, "unit set");
+        check(run(backend, "unit set [] {}").getList("items").isEmpty(), "保留更长路径");
+        backend.registerCommand("unit <newId:long> info", "work", method);
+        check(run(backend, "unit 42 info").getLong("newId") == 42, "覆盖失效入口后立即采用新参数");
+    }
+
+    private static DataObject run(BackendRegistry backend, String input) {
+        return success(backend.execute(input));
+    }
+
+    private static DataObject success(CompletionStage<DataObject> stage) {
+        var result = reply(stage, Code.SUCCESS);
+        check(result.getString("message").isEmpty(), "成功消息应为空");
+        return result.getObject("data");
+    }
+
+    private static void disabled(BackendRegistry backend, String input) {
+        var failure = reject(backend, input, Code.COMMAND_DISABLED);
+        check("指令已失效".equals(failure.getString("message")), "应明确报告失效指令 " + input);
+    }
+
+    private static DataObject reject(BackendRegistry backend, String input, Code expected) {
+        var result = reply(backend.execute(input), expected);
+        check(!result.getString("message").isBlank(), "缺少错误说明 " + input);
+        check(result.get("data").orElseThrow().isNull(), "失败结果不能包含业务数据 " + input);
+        return result;
+    }
+
+    private static DataObject reply(CompletionStage<DataObject> stage, Code expected) {
+        var result = stage.toCompletableFuture().join();
+        check(result.values().keySet().equals(Set.of("code", "message", "data")), "指令回执应恰有三个字段");
+        String code = result.getString("code");
+        check(code.equals(expected.name()), "期待 " + expected + "，实际 " + code);
+        return result;
+    }
+
+    private static void check(boolean passed, String message) {
+        if (!passed) throw new AssertionError(message);
+    }
+}

@@ -40,6 +40,24 @@ def dataObjectCheck = tasks.register('dataObjectCheck', JavaExec) {
 }
 tasks.named('check') { dependsOn dataObjectCheck }
 
+def moduleHandleCheck = tasks.register('moduleHandleCheck', JavaExec) {
+    group = 'verification'
+    workingDir = layout.buildDirectory.get().asFile
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.blackhuhu.commandsystem.api.module.ModuleHandleCheck'
+    mustRunAfter versionCheck, dataObjectCheck
+}
+tasks.named('check') { dependsOn moduleHandleCheck }
+
+def backendCommandCheck = tasks.register('backendCommandCheck', JavaExec) {
+    group = 'verification'
+    workingDir = layout.buildDirectory.get().asFile
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.blackhuhu.commandsystem.api.BackendCommandCheck'
+    mustRunAfter versionCheck, dataObjectCheck, moduleHandleCheck
+}
+tasks.named('check') { dependsOn backendCommandCheck }
+
 neoForge {
     // Specify the version of NeoForge to use.
     version = project.neo_version

@@ -1,0 +1,232 @@
+package org.blackhuhu.commandsystem.subsystem.backend.command;
+
+import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.util.Side;
+
+import java.lang.invoke.MethodHandle;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+
+/** 一个逻辑端、一次运行时的后端模块表和指令森林。宿主按调用上下文提供来源端和数据库绑定。 */
+public final class BackendRegistryImpl implements BackendRegistry {
+    // 输入分词时跳过空词，空串可唯一表示参数分支。
+    private static final String PARAMETER = "";
+    private static final Pattern PLACEHOLDER = Pattern.compile("<([^<>:]+)(?::([^<>:]+))?>");
+
+    private record Template(List<String> path, List<CommandInput.Parameter> parameters) {
+        static Template parse(String template) {
+            if (template.isBlank()) throw new IllegalArgumentException("指令模板不能为空");
+            String[] words = template.strip().split("\\p{javaWhitespace}+");
+            var parameters = new ArrayList<CommandInput.Parameter>();
+            var names = new HashSet<String>();
+            for (int i = 0; i < words.length; i++) {
+                String word = words[i];
+                if (word.startsWith("[") && word.endsWith("]")) {
+                    word = "<" + word.substring(1, word.length() - 1) + ":list>";
+                } else if (word.startsWith("{") && word.endsWith("}")) {
+                    word = "<" + word.substring(1, word.length() - 1) + ":object>";
+                }
+                if (!word.contains("<") && !word.contains(">")) continue;
+                var match = PLACEHOLDER.matcher(word);
+                if (!match.matches()) throw new IllegalArgumentException("无效占位符 " + word);
+                String name = match.group(1);
+                if (!names.add(name)) throw new IllegalArgumentException("重复参数 " + name);
+                parameters.add(new CommandInput.Parameter(i, name, Objects.requireNonNullElse(match.group(2), "")));
+                words[i] = PARAMETER;
+            }
+            return new Template(List.of(words), List.copyOf(parameters));
+        }
+    }
+
+    private final class Node {
+        final Map<String, Node> children = new HashMap<>();
+        CommandTarget target;
+
+        CommandTarget find(List<String> words, int index) {
+            if (index == words.size()) {
+                return target != null && target.matches(modules.get(target.moduleKey())) ? target : null;
+            }
+            Node literal = children.get(words.get(index));
+            if (literal != null) {
+                CommandTarget match = literal.find(words, index + 1);
+                if (match != null) return match;
+            }
+            Node parameter = children.get(PARAMETER);
+            return parameter == null ? null : parameter.find(words, index + 1);
+        }
+    }
+
+    private final Map<String, ModuleHandle<?>> modules = new ConcurrentHashMap<>();
+    // root 锁保护树和按模块键索引的有效终点。替换时只访问该键的终点，不遍历整片森林。
+    private final Node root = new Node();
+    private final Map<String, Set<Node>> moduleCommands = new HashMap<>();
+    private volatile DataObject initData;
+    private final DataObjectCodec objects;
+    private final CommandResults results;
+    private final Supplier<Side> source;
+    private final Supplier<ServerDatabaseRegistry> database;
+
+    public BackendRegistryImpl(DataObjectCodec objects, Supplier<Side> source, Supplier<ServerDatabaseRegistry> database) {
+        this.objects = Objects.requireNonNull(objects);
+        this.results = new CommandResults(objects);
+        this.source = Objects.requireNonNull(source);
+        this.database = Objects.requireNonNull(database);
+    }
+
+    @Override
+    public synchronized void registerBackendMethod(String key, ModuleHandle<?> handle) {
+        checkKey(key);
+        Objects.requireNonNull(handle, "handle");
+        if (initData != null) handle.init(initData);
+        synchronized (root) {
+            if (modules.put(key, handle) == null) return;
+            Set<Node> previous = moduleCommands.remove(key);
+            if (previous != null) {
+                for (Node node : previous) node.target = node.target.disabled();
+            }
+        }
+    }
+
+    @Override
+    public void registerCommand(String template, String moduleKey, MethodHandle method) {
+        checkKey(moduleKey);
+        Template parsed = Template.parse(template);
+        var target = CommandTarget.resolve(moduleKey, parsed.parameters(), method);
+        synchronized (root) {
+            Node node = root;
+            for (String word : parsed.path()) {
+                node = node.children.computeIfAbsent(word, ignored -> new Node());
+            }
+            if (node.target != null && node.target.enabled()) {
+                throw new IllegalArgumentException("指令路径冲突 " + template);
+            }
+            node.target = target;
+            moduleCommands.computeIfAbsent(moduleKey, ignored -> new HashSet<>()).add(node);
+        }
+    }
+
+    @Override
+    public boolean unregisterCommand(String template) {
+        Template parsed = Template.parse(template);
+        synchronized (root) {
+            Node node = root;
+            for (String word : parsed.path()) {
+                node = node.children.get(word);
+                if (node == null) return false;
+            }
+            CommandTarget target = node.target;
+            if (target == null || !target.enabled() || !target.parameters().equals(parsed.parameters())) return false;
+            node.target = target.disabled();
+            Set<Node> commands = moduleCommands.get(target.moduleKey());
+            commands.remove(node);
+            if (commands.isEmpty()) moduleCommands.remove(target.moduleKey());
+            return true;
+        }
+    }
+
+    @Override
+    public synchronized void init(DataObject data) {
+        Objects.requireNonNull(data, "data");
+        modules.values().forEach(handle -> handle.init(data));
+        initData = data;
+    }
+
+    @Override
+    public CompletionStage<DataObject> execute(String input) {
+        try {
+            return dispatch(input);
+        } catch (RuntimeException failure) {
+            return CompletableFuture.completedFuture(results.failure(Code.INTERNAL, "后端分发", failure));
+        }
+    }
+
+    private CompletionStage<DataObject> dispatch(String input) {
+        if (initData == null) return results.reject(Code.UNAVAILABLE);
+        if (input == null || input.isBlank()) return results.reject(Code.SYNTAX);
+        var parser = new CommandInput(objects);
+        List<String> words;
+        try {
+            words = parser.split(input);
+        } catch (IllegalArgumentException invalid) {
+            return results.reject(Code.SYNTAX);
+        }
+
+        CommandTarget target;
+        ModuleHandle<?> owner;
+        synchronized (root) {
+            target = root.find(words, 0);
+            // 同时取出入口和所属句柄，避免换版后把旧方法绑定到新模块上。
+            owner = target == null ? null : modules.get(target.moduleKey());
+        }
+        if (target == null) return results.reject(Code.UNKNOWN_COMMAND);
+        if (!target.enabled()) return results.reject(Code.COMMAND_DISABLED);
+
+        DataObject bound;
+        try {
+            bound = parser.bind(target.parameters(), words);
+        } catch (IllegalArgumentException invalid) {
+            return results.reject(Code.INVALID_ARGUMENT);
+        }
+        return target.invoke(owner, bound, source, database, results);
+    }
+
+    @Override
+    public boolean has(String key, Class<?> type, Class<?>... required) {
+        return lookup(key, type, required) != null;
+    }
+
+    @Override
+    public <T> Optional<T> get(String key, Class<T> type, Class<?>... required) {
+        ModuleHandle<?> handle = lookup(key, type, required);
+        if (handle == null) return Optional.empty();
+        try {
+            return Optional.of(type.cast(handle.get()));
+        } catch (IllegalStateException failure) {
+            throw new IllegalStateException("后端模块加载失败 " + key, failure);
+        }
+    }
+
+    private ModuleHandle<?> lookup(String key, Class<?> type, Class<?>[] required) {
+        checkKey(key);
+        ModuleHandle<?> handle = modules.get(key);
+        boolean matches = matches(handle, type);
+        for (Class<?> extra : required) matches &= matches(handle, extra);
+        return matches ? handle : null;
+    }
+
+    private static boolean matches(ModuleHandle<?> handle, Class<?> type) {
+        if (!type.isInterface()) throw new IllegalArgumentException("查询类型必须为接口 " + type);
+        return handle != null && type.isAssignableFrom(handle.type());
+    }
+
+    private static void checkKey(String key) {
+        if (key.isBlank()) throw new IllegalArgumentException("后端模块键不能为空");
+    }
+
+    @Override
+    public void saveOnRelease() {
+        modules.values().forEach(ModuleHandle::release);
+    }
+
+    @Override
+    public boolean release(String key) {
+        checkKey(key);
+        ModuleHandle<?> handle = modules.get(key);
+        return handle != null && handle.release();
+    }
+}
