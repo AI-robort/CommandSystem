@@ -2,13 +2,10 @@ package org.blackhuhu.commandsystem.subsystem.backend.command;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
-import org.blackhuhu.commandsystem.api.backend.lua.LuaKernel;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
-import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
-import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaKernelImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.lang.invoke.MethodHandle;
@@ -83,7 +80,6 @@ public final class BackendRegistryImpl implements BackendRegistry {
     private final DataObjectCodec objects;
     private final CommandResults results;
     private final Side side;
-    private volatile ModuleHandle<?> boundKernel;
     private final Supplier<Side> source;
     private final Supplier<ServerDatabaseRegistry> database;
 
@@ -166,28 +162,9 @@ public final class BackendRegistryImpl implements BackendRegistry {
     /** 由客户端宿主绑定到单个 GuiVM。来源只跟随本次调用，不写入参数快照或共享模块。 */
     public CompletionStage<DataObject> executeFromGui(RenderContext context, String input) {
         if (context == null || side == Side.SERVER) return results.reject(Code.FORBIDDEN);
-        return executeClient(input, context);
-    }
-
-    private CompletionStage<DataObject> executeClient(String input, RenderContext context) {
         return execute(input, () -> Side.CLIENT, () -> {
             throw new SecurityException("客户端不能注入服务端数据库");
         }, context);
-    }
-
-    /** 核心按端共享。每次从当前帧取得受限账号入口，不能借用其他调用的绑定或回退到主表。 */
-    private CompletionStage<DataObject> executeLua(Side local, DatabaseRegistry scope, String input) {
-        if (local == Side.SERVER) {
-            if (!(scope instanceof ServerDatabaseRegistry bound)) return results.reject(Code.FORBIDDEN);
-            try {
-                bound.account();
-            } catch (SecurityException denied) {
-                return results.reject(Code.FORBIDDEN);
-            }
-            return execute(input, () -> local, () -> bound, null);
-        }
-        if (scope == null || scope instanceof ServerDatabaseRegistry) return results.reject(Code.FORBIDDEN);
-        return executeClient(input, null);
     }
 
     private CompletionStage<DataObject> execute(String input, Supplier<Side> caller,
@@ -246,21 +223,6 @@ public final class BackendRegistryImpl implements BackendRegistry {
         ModuleHandle<?> handle = lookup(key, type, required);
         if (handle == null) return Optional.empty();
         try {
-            if (handle.type() == LuaKernelImpl.class) {
-                synchronized (handle) {
-                    var kernel = (LuaKernelImpl) handle.get();
-                    if (boundKernel == handle) return Optional.of(type.cast(kernel));
-                    try {
-                        Side local = side == Side.COMMON ? source.get() : side;
-                        kernel.bind(local, objects, (scope, input) -> executeLua(local, scope, input));
-                        boundKernel = handle;
-                        return Optional.of(type.cast(kernel));
-                    } catch (RuntimeException failure) {
-                        handle.release();
-                        throw new IllegalStateException("Lua 核心装配失败", failure);
-                    }
-                }
-            }
             return Optional.of(type.cast(handle.get()));
         } catch (IllegalStateException failure) {
             throw new IllegalStateException("后端模块加载失败 " + key, failure);
@@ -293,9 +255,6 @@ public final class BackendRegistryImpl implements BackendRegistry {
     public boolean release(String key) {
         checkKey(key);
         ModuleHandle<?> handle = modules.get(key);
-        // 数据库和既有代码页在整个运行期持有该核心，由本端关闭流程统一停止执行器。
-        if (handle != null && (handle == boundKernel
-                || LuaKernel.KEY.equals(key) && LuaKernel.class.isAssignableFrom(handle.type()))) return false;
         return handle != null && handle.release();
     }
 }

@@ -48,8 +48,6 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     private final Map<Long, Subscription> subscriptions = new HashMap<>();
     private long nextId;
     private volatile Tag tag;
-    private long packVersion;
-    private PackState pack;
     private boolean closed;
 
     public ClientDatabaseRegistryImpl(DataObjectCodec objects, Consumer<DataObject> send) {
@@ -61,13 +59,6 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     public Tag accountTag() {
         Tag current = tag;
         return current == null || current.account() == null ? null : current;
-    }
-
-    @Override
-    public synchronized PackSelection packSelection() {
-        if (closed || accountTag() == null) throw new SecurityException("客户端尚未绑定账号");
-        if (pack == null) throw new IllegalStateException("账号尚未选择控制包");
-        return pack.capture(() -> true);
     }
 
     @Override
@@ -109,50 +100,28 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
                 .put("key", request.key).put("args", request.args).build());
     }
 
-    public void receive(DataObject packet) {
-        DirtyListeners changes;
-        synchronized (this) {
-            if (closed) return;
-            String op = packet.getString("op");
-            Tag incoming = Tag.from(packet);
-            if (!"binding".equals(op)) {
-                if (incoming.equals(tag)) receiveResult(packet, op);
+    public synchronized void receive(DataObject packet) {
+        if (closed) return;
+        String op = packet.getString("op");
+        Tag incoming = Tag.from(packet);
+        if ("binding".equals(op)) {
+            if (tag != null && incoming.epoch() <= tag.epoch()) return;
+            boolean first = tag == null;
+            tag = incoming;
+            if (!first) {
+                reset("账号绑定已切换");
                 return;
             }
-            boolean first = tag == null;
-            boolean same = incoming.equals(tag);
-            if (!first && !same && incoming.epoch() <= tag.epoch()) return;
-            PackChoice choice = PackChoice.from(packet, incoming);
-            if (same && choice.version() <= packVersion) return;
-            // A → B → A 可以在两次收包之间完成。键相同而版本不同也要替换选包周期。
-            changes = replacePack(choice);
-            if (!same) {
-                tag = incoming;
-                if (first) transmitWaiting();
-                else reset("账号绑定已切换");
+            for (Request request : List.copyOf(requests.values())) {
+                try {
+                    transmit(request);
+                } catch (RuntimeException failure) {
+                    complete(request, null, failure);
+                }
             }
+            return;
         }
-        if (changes != null) changes.markDirty();
-    }
-
-    private DirtyListeners replacePack(PackChoice choice) {
-        var changes = pack == null ? null : pack.retire();
-        pack = choice.key() == null ? null : new PackState(choice.key());
-        packVersion = choice.version();
-        return changes;
-    }
-
-    private void transmitWaiting() {
-        for (Request request : List.copyOf(requests.values())) {
-            try {
-                transmit(request);
-            } catch (RuntimeException failure) {
-                complete(request, null, failure);
-            }
-        }
-    }
-
-    private void receiveResult(DataObject packet, String op) {
+        if (!incoming.equals(tag)) return;
         if ("dirty".equals(op)) {
             Subscription sub = subscriptions.get(packet.getLong("subscription"));
             if (sub != null) {
@@ -219,26 +188,18 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         waiting.forEach(request -> request.result.completeExceptionally(new CancellationException(reason)));
     }
 
-    /** 离开服务器时撤销选包及远端代理，保留与账号无关的客户端本地存储。 */
-    public void disconnect() {
-        disconnect(false);
-    }
-
-    private boolean disconnect(boolean closing) {
-        DirtyListeners changes;
-        synchronized (this) {
-            if (closed) return false;
-            closed = closing;
-            tag = null;
-            changes = replacePack(PackChoice.NONE);
-            reset(closing ? "数据库连接已关闭" : "数据库连接已断开");
-        }
-        if (changes != null) changes.markDirty();
-        return true;
+    /** 离开服务器时仅清理远端代理，保留客户端自己的模块和本地监听。 */
+    public synchronized void disconnect() {
+        tag = null;
+        reset("数据库连接已断开");
     }
 
     @Override
-    public void close() {
-        if (disconnect(true)) super.close();
+    public synchronized void close() {
+        if (closed) return;
+        closed = true;
+        tag = null;
+        reset("数据库连接已关闭");
+        super.close();
     }
 }

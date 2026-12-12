@@ -8,10 +8,6 @@ import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
-import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
-import org.squiddev.cobalt.Constants;
-import org.squiddev.cobalt.LuaTable;
-import org.squiddev.cobalt.LuaValue;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,7 +20,7 @@ import java.util.Set;
 import static org.blackhuhu.commandsystem.util.data_object.DataTypes.*;
 
 /** 单个逻辑端的编解码索引。装配阶段单线程写入，freeze 后并发只读。 */
-public final class DataCodecRegistryImpl implements DataCodecRegistry<LuaValue> {
+public final class DataCodecRegistryImpl implements DataCodecRegistry {
     public static final DataObjectCodec.Limits DEFAULT_LIMITS =
             new DataObjectCodec.Limits(16 << 20, 16_384, 1024, 8 << 20, 64, 100_000);
 
@@ -37,10 +33,8 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry<LuaValue> 
     }
 
     private final Map<DataType, JavaBinding> java = new HashMap<>();
-    private final Map<DataType, Lazy<? extends LuaDataCodec<LuaValue>>> lua = new HashMap<>();
     private final Set<DataType> defaults = new HashSet<>();
     private final Map<Class<?>, DataType> inferred = new HashMap<>();
-    private final LuaProjection projection = new LuaProjection(this);
     private DataObjectCodecImpl codec;
     private volatile boolean frozen;
 
@@ -80,18 +74,6 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry<LuaValue> 
         if (java.putIfAbsent(type, binding) != null) throw new IllegalArgumentException("重复的 Java 转换 " + type);
     }
 
-    @Override public void registerLua(DataType type, LuaDataCodec<LuaValue> codec) {
-        Objects.requireNonNull(codec);
-        registerLazyLua(type, Lazy.of(() -> codec));
-    }
-
-    public void registerLazyLua(DataType type, Lazy<? extends LuaDataCodec<LuaValue>> factory) {
-        writable(type);
-        if (lua.putIfAbsent(type, Objects.requireNonNull(factory)) != null) {
-            throw new IllegalArgumentException("重复的 Lua 转换 " + type);
-        }
-    }
-
     @Override public void setJavaDefault(DataType type) {
         writable(type);
         if (!java.containsKey(type)) throw new IllegalArgumentException("Java 转换尚未登记 " + type);
@@ -120,18 +102,6 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry<LuaValue> 
     @Override public boolean hasJava(DataType type) {
         codec();
         return structural(type) || java.containsKey(type);
-    }
-
-    @Override public boolean hasLua(DataType type) {
-        codec();
-        return structural(type) || lua.containsKey(type);
-    }
-
-    /** 宿主签名校验只查已发布的类型索引，不为探测类型而构造样例值或转换器。 */
-    public boolean supportsLuaBinding(Class<?> javaType) {
-        codec();
-        DataType type = inferred.get(javaType);
-        return type != null && hasLua(type);
     }
 
     @Override public Optional<DataType> inferJavaType(Object value) {
@@ -233,37 +203,5 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry<LuaValue> 
         if (!LIST.equals(value.type())) throw new IllegalArgumentException("需要列表，实际为 " + value.type());
         if (value instanceof DataValueImpl v && v.cached(codec) instanceof List<?> list) return (List<DataValue>) list;
         return codec.decodeList(value.bytes());
-    }
-
-    @Override public Optional<DataValue> fromLua(DataType type, LuaValue value) {
-        codec();
-        if (NULL.equals(type)) {
-            if (!value.isNil()) throw new IllegalArgumentException("需要 Lua nil");
-            return Optional.of(nullValue());
-        }
-        if (structural(type)) return Optional.of(projection.fromTable(type, value));
-        var binding = lua.get(type);
-        return binding == null ? Optional.empty() : Optional.of(raw(type, binding.get().encodeLua(value)));
-    }
-
-    @Override public Optional<LuaValue> toLua(DataValue value) {
-        codec();
-        DataType type = value.type();
-        if (NULL.equals(type)) return Optional.of(Constants.NIL);
-        if (OBJECT.equals(type)) return Optional.of(toLuaTable(object(value)));
-        if (LIST.equals(type)) return Optional.of(projection.list(list(value)));
-        var binding = lua.get(type);
-        if (binding == null) return Optional.empty();
-        LuaValue decoded = binding.get().decodeLua(value.bytes());
-        if (decoded == null) throw new IllegalArgumentException("Lua 转换器不能返回 Java null");
-        return Optional.of(decoded);
-    }
-
-    @Override public LuaValue toLuaTable(DataObject object) { codec(); return projection.table(object); }
-    @Override public LuaValue toLuaView(DataObject object) { codec(); return projection.view(object); }
-
-    /** 仅供运行帧写回私有表。原始字段只在此路径参与合并，不随宿主参数、返回值传出。 */
-    public DataValue mergeLuaTable(LuaTable table, Map<LuaTable, DataValue> sources) {
-        return projection.merge(table, sources);
     }
 }

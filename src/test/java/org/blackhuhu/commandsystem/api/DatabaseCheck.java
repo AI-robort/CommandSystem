@@ -24,8 +24,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
-import static org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry.CONTROL_PACK_KEY;
-
 /** 验证服务端账号隔离、惰性实例和经过对象编解码的双向订阅。无需启动游戏。 */
 public final class DatabaseCheck {
     private static final DataObjectCodec CODEC = DataObjectTypeRegister.builtins().create();
@@ -91,7 +89,7 @@ public final class DatabaseCheck {
         localReads();
         accounts();
         network();
-        packSelections();
+        accountBindings();
         duringFirstRead();
         unsubscribe();
         System.out.println("DatabaseCheck OK");
@@ -294,110 +292,29 @@ public final class DatabaseCheck {
         server.close();
     }
 
-    private static void packSelections() {
+    private static void accountBindings() {
         var server = new ServerDatabaseRegistryImpl();
         register(server);
-        server.exposeCommon("role.health");
-        server.exposeCommon("role.wait");
-        UUID player = UUID.randomUUID(), a = UUID.randomUUID(), b = UUID.randomUUID();
+        UUID player = UUID.randomUUID(), a = UUID.randomUUID();
         var link = new Link(server, player);
         var client = link.client;
         check(server.accountTag(player) == null && client.accountTag() == null, "无账号时不发布有效标签");
-        reject(SecurityException.class, client::packSelection);
-        var profile = account(player, a);
-        reject(IllegalArgumentException.class, () -> server.putAccount(a, profile.with(CONTROL_PACK_KEY, "  ")));
-        reject(IllegalArgumentException.class, () -> server.putAccount(a, profile.with(CONTROL_PACK_KEY, 7)));
-        reject(IllegalArgumentException.class, () -> server.putAccount(a, profile.toBuilder().putNull(CONTROL_PACK_KEY).build()));
-        check(server.account(a).isEmpty() && server.accountTag(player) == null, "选包校验失败不能写入索引或绑定");
-        server.putAccount(a, profile);
-        server.putAccount(b, account(player, b).with(CONTROL_PACK_KEY, "custom.second"));
+        server.putAccount(a, account(player, a));
         link.pump();
-        var bound = (ServerDatabaseRegistryImpl) server.forPlayer(player);
         var tag = client.accountTag();
         check(tag != null && tag.equals(server.accountTag(player)), "首个绑定应与服务端一致");
-        reject(IllegalStateException.class, client::packSelection);
-        reject(IllegalStateException.class, bound::packSelection);
-
-        var selected = profile.with(CONTROL_PACK_KEY, "custom.first");
-        server.putAccount(a, selected);
-        link.pump();
-        var local = client.packSelection();
-        var remote = bound.packSelection();
-        var localDirty = new DirtyMarkTransfer();
-        var remoteDirty = new DirtyMarkTransfer();
-        check(local.key().equals("custom.first") && remote.key().equals(local.key())
-                && local.watch(localDirty) && remote.watch(remoteDirty), "两端监听各自的选包周期");
-        server.putAccount(a, selected.with("level", 2));
-        server.putAccount(b, account(player, b).with(CONTROL_PACK_KEY, "custom.other"));
-        link.session.tick();
-        check(link.toClient.isEmpty() && !localDirty.isDirty() && !remoteDirty.isDirty()
-                && bound.packSelection().identity() == remote.identity() && client.packSelection().identity() == local.identity(),
-                "同包资料更新和非当前账号修改不得影响当前选择");
-
-        var health = new DirtyMarkTransfer();
-        link.read(health);
-        var pending = client.read("role.wait", EMPTY);
-        link.pump();
-        server.putAccount(a, selected.with(CONTROL_PACK_KEY, "custom.middle"));
-        link.session.tick();
-        byte[] late = link.toClient.remove();
-        server.putAccount(a, selected);
-        link.session.tick();
-        var newest = CODEC.decode(link.toClient.remove());
-        check(!remote.valid() && remoteDirty.markClean() && !remote.watch(null) && local.valid(),
-                "服务端撤销旧选择，客户端在收到更新前仍持有本地选择");
-        reject(SecurityException.class, remote::check);
-        client.receive(newest);
-        var next = client.packSelection();
-        check(!local.valid() && localDirty.markClean() && next.valid() && next.identity() != local.identity()
-                && next.key().equals(local.key()) && client.accountTag() == tag && server.accountTag(player).equals(tag),
-                "跳过中间版本切回同名包，旧读取仍失效且不切号");
-        client.receive(CODEC.decode(late));
-        client.receive(newest);
-        client.receive(newest.with("accountId", b).with("controlPackVersion", 999L));
-        check(next.valid() && next.identity() == client.packSelection().identity() && !localDirty.isDirty(),
-                "旧选包响应、重发或同一 epoch 的错误账号不能覆盖当前选择");
-        role(bound).changeHealth(62);
-        role(bound).pending.complete(EMPTY.with("ok", true));
-        link.pump();
-        check(health.markClean() && result(pending).getBoolean("ok"), "换包不能打断无关的订阅和在途请求");
-
-        var serverNext = bound.packSelection();
-        check(next.watch(localDirty) && serverNext.watch(remoteDirty), "换包后可重新监听");
-        server.bindAccount(player, b);
-        link.pump();
-        client.receive(newest.with("controlPackVersion", 999L));
-        check(!next.valid() && !serverNext.valid() && remoteDirty.markClean() && localDirty.markClean()
-                && client.accountTag() != tag && client.packSelection().key().equals("custom.other"),
-                "切号同时交付目标账号的包键，旧绑定的高版本消息也必须丢弃");
-        reject(SecurityException.class, bound::packSelection);
-        var previous = client.packSelection();
-        server.putAccount(b, account(player, b));
-        link.pump();
-        check(!previous.valid() && client.accountTag().account().equals(b), "取消选包保持原绑定");
-        reject(IllegalStateException.class, client::packSelection);
-
-        server.bindAccount(player, a);
-        link.pump();
-        var beforeDisconnect = client.packSelection();
-        var beforeTag = client.accountTag();
-        check(beforeDisconnect.watch(localDirty), "断连前监听");
         client.disconnect();
-        check(client.accountTag() == null && !beforeDisconnect.valid() && localDirty.markClean(),
-                "断连时撤销选择并置脏");
+        check(client.accountTag() == null, "断连时撤销绑定");
         link.session.receive(EMPTY.with("op", "hello"));
         link.pump();
-        check(client.accountTag() != beforeTag && client.accountTag().equals(beforeTag)
-                && client.packSelection().identity() != beforeDisconnect.identity(), "同账号重连不能复活旧授权");
-        var beforeClose = client.packSelection();
+        check(client.accountTag() != tag && client.accountTag().equals(tag), "同账号重连不能复活旧授权");
         client.close();
-        check(!beforeClose.valid() && client.accountTag() == null, "关闭客户端使选包失效");
+        check(client.accountTag() == null, "关闭客户端使绑定失效");
         link.session.close();
 
-        // 两个账号可以选中相同包且版本相同，发送换号消息失败时仍须重试。
         UUID other = UUID.randomUUID(), x = UUID.randomUUID(), y = UUID.randomUUID();
-        server.putAccount(x, account(other, x).with(CONTROL_PACK_KEY, "custom.final"));
-        server.putAccount(y, account(other, y).with(CONTROL_PACK_KEY, "custom.final"));
+        server.putAccount(x, account(other, x));
+        server.putAccount(y, account(other, y));
         var sent = new ArrayDeque<DataObject>();
         var attempts = new AtomicInteger();
         try (var retry = new DatabaseSession(server, other, CODEC, packet -> {
@@ -407,8 +324,10 @@ public final class DatabaseCheck {
             retry.tick();
             server.bindAccount(other, y);
             reject(IllegalStateException.class, retry::tick);
+            check(retry.announcedTag() == null, "换号通知发送失败时撤销旧绑定");
             retry.tick();
-            check(sent.size() == 2 && sent.getLast().get("accountId", UUID.class).equals(y),
+            check(retry.announcedTag().equals(server.accountTag(other))
+                    && sent.size() == 2 && sent.getLast().get("accountId", UUID.class).equals(y),
                     "未送出的绑定在下一次同步时重试");
         }
         server.close();

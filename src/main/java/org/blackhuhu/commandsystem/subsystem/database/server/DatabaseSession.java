@@ -43,7 +43,6 @@ public final class DatabaseSession implements AutoCloseable {
     private final Map<Long, Request> requests = new HashMap<>();
     private ServerDatabaseRegistryImpl.Binding binding;
     private Tag tag;
-    private PackChoice pack;
     private final AtomicBoolean connected = new AtomicBoolean(true);
 
     public DatabaseSession(ServerDatabaseRegistryImpl database, UUID player, DataObjectCodec objects,
@@ -55,23 +54,15 @@ public final class DatabaseSession implements AutoCloseable {
     }
 
     private boolean refreshBinding() {
-        var current = database.sessionState(player);
-        if (!current.binding().equals(binding)) {
-            reset();
-            binding = current.binding();
-            tag = new Tag(binding.account(), binding.epoch());
-        } else if (current.pack().equals(pack)) {
-            return false;
-        }
-        // 选包变化不改变账号绑定，普通 COMMON 请求和订阅继续使用原标签。
-        pack = current.pack();
-        try {
-            send.accept(pack.binding(objects, tag));
-        } catch (RuntimeException failure) {
-            // 下次 tick 重试，包括换号后两个账号恰好选包与版本均相同的情况。
-            pack = null;
-            throw failure;
-        }
+        var current = database.current(player);
+        if (current.equals(binding)) return false;
+        reset();
+        // 发送成功后才发布新绑定。发送失败时不向其他投影暴露旧绑定，下次 tick 重试。
+        tag = null;
+        var next = new Tag(current.account(), current.epoch());
+        send.accept(next.message(objects, "binding").build());
+        binding = current;
+        tag = next;
         return true;
     }
 
@@ -82,7 +73,7 @@ public final class DatabaseSession implements AutoCloseable {
         try {
             String op = packet.getString("op");
             if ("hello".equals(op)) {
-                if (!announced) send.accept(pack.binding(objects, tag));
+                if (!announced) send.accept(tag.message(objects, "binding").build());
                 return;
             }
             if (!tag.equals(Tag.from(packet))) return;
@@ -140,7 +131,7 @@ public final class DatabaseSession implements AutoCloseable {
 
     /** 同一连接的其他数据库投影只能跟随已经发给客户端的绑定。 */
     public Tag announcedTag() {
-        return connected.get() && pack != null && tag.account() != null ? tag : null;
+        return connected.get() && tag != null && tag.account() != null ? tag : null;
     }
 
     public void tick() {

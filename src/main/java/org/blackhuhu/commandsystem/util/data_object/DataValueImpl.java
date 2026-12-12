@@ -7,7 +7,7 @@ import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import java.util.Arrays;
 import java.util.function.Supplier;
 
-/** 字节与 Java 快照分别延迟发布。Lua 值只存在于调用帧中。 */
+/** 字节与 Java 快照分别延迟发布。 */
 final class DataValueImpl implements DataValue {
     private record Snapshot(Object owner, Object value) {}
 

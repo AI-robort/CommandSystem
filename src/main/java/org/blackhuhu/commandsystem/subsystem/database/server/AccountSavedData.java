@@ -8,20 +8,21 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
-import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaSaveCodec;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry.PLAYER_ID;
 
-/** 主世界保存账号资料、选中状态和各账号的 Lua 快照。版本 1 只有账号资料和选中状态。 */
+/** 主世界保存账号资料和选中状态。旧存档中其他模块写入的字段按账号原样保留。 */
 public final class AccountSavedData extends SavedData {
     private static final int FORMAT = 2;
     private static final String NAME = Commandsystem.MODID + "_accounts";
 
     private final DataObjectCodec objects;
+    private final Map<UUID, CompoundTag> extensions = new HashMap<>();
     private CompoundTag pending;
     private ServerDatabaseRegistryImpl database;
     private long savedRevision;
@@ -63,8 +64,9 @@ public final class AccountSavedData extends SavedData {
             if (target.account(id).isPresent()) throw new IllegalArgumentException("存档存在重复账号 " + id);
             var account = objects.decode(entry.getByteArray("snapshot"));
             target.putAccount(id, account);
-            if (format == FORMAT && entry.contains("lua")) {
-                target.restoreLua(id, LuaSaveCodec.decode(entry.getCompound("lua"), objects));
+            for (String key : entry.getAllKeys()) {
+                if ("id".equals(key) || "snapshot".equals(key) || "selected".equals(key)) continue;
+                extensions.computeIfAbsent(id, ignored -> new CompoundTag()).put(key, entry.get(key).copy());
             }
             UUID player = account.get(PLAYER_ID, UUID.class);
             players.add(player);
@@ -86,12 +88,11 @@ public final class AccountSavedData extends SavedData {
         var index = database().snapshot();
         var entries = new ListTag();
         index.accounts().forEach((id, account) -> {
-            var entry = new CompoundTag();
+            var extra = extensions.get(id);
+            var entry = extra == null ? new CompoundTag() : extra.copy();
             entry.putUUID("id", id);
             entry.putByteArray("snapshot", objects.encode(account));
             entry.putBoolean("selected", index.players().get(account.get(PLAYER_ID, UUID.class)) == account);
-            var lua = index.lua().get(id);
-            if (lua != null) entry.put("lua", LuaSaveCodec.encode(lua, objects));
             entries.add(entry);
         });
         tag.putInt("format", FORMAT);

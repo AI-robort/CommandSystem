@@ -23,26 +23,26 @@ public final class FileSourcesCheck {
         try {
             var files = new FileSources(root, () -> ResourceProvider.EMPTY);
             Path pack = Files.createDirectories(root.resolve("custom/demo"));
-            Path file = Files.writeString(pack.resolve("lib.lua"), "return 1");
-            String id = files.normalize("custom/demo/./lib.lua");
+            Path file = Files.writeString(pack.resolve("lib.txt"), "1");
+            String id = files.normalize("custom/demo/./lib.txt");
             check(id.equals(files.normalize(file.toString())));
-            check(id.equals(files.resolve(files.normalize("custom/demo/ui/main.lua"), "..\\lib.lua")));
+            check(id.equals(files.resolve(files.normalize("custom/demo/ui/main.txt"), "..\\lib.txt")));
             check(FileSources.watchedFile(id).equals(file.toRealPath()));
-            check(new String(files.read(id), UTF_8).equals("return 1"));
+            check(new String(files.read(id), UTF_8).equals("1"));
             Files.delete(file);
-            check(id.equals(files.normalize("custom/demo/lib.lua")));
+            check(id.equals(files.normalize("custom/demo/lib.txt")));
             expect(IOException.class, () -> files.read(id));
             expect(IllegalArgumentException.class, () -> files.normalize("  "));
-            expect(IllegalArgumentException.class, () -> files.resolve(id, "other:lib.lua"));
-            expect(SecurityException.class, () -> files.normalize("../lib.lua"));
-            expect(SecurityException.class, () -> files.resolve(id, "../demo2/lib.lua"));
-            expect(SecurityException.class, () -> files.resolve(files.normalize("builtin/a/a.lua"), "../b/b.lua"));
-            Path secret = Files.writeString(Files.createDirectories(root.resolve("cache/server")).resolve("private.lua"), "x");
-            expect(SecurityException.class, () -> files.normalize("cache/server/private.lua"));
-            expect(SecurityException.class, () -> files.normalize("ui/../CaChE/server/private.lua"));
-            expect(SecurityException.class, () -> files.normalize("zip:cache/server/items.zip!/private.lua"));
+            expect(IllegalArgumentException.class, () -> files.resolve(id, "other:lib.txt"));
+            expect(SecurityException.class, () -> files.normalize("../lib.txt"));
+            expect(SecurityException.class, () -> files.resolve(id, "../demo2/lib.txt"));
+            expect(SecurityException.class, () -> files.resolve(files.normalize("builtin/a/a.txt"), "../b/b.txt"));
+            Path secret = Files.writeString(Files.createDirectories(root.resolve("cache/server")).resolve("private.txt"), "x");
+            expect(SecurityException.class, () -> files.normalize("cache/server/private.txt"));
+            expect(SecurityException.class, () -> files.normalize("ui/../CaChE/server/private.txt"));
+            expect(SecurityException.class, () -> files.normalize("zip:cache/server/items.zip!/private.txt"));
             expect(SecurityException.class, () -> files.read(secret.toString()));
-            expect(SecurityException.class, () -> files.resolve(files.normalize("ui/main.lua"), "../cache/server/private.lua"));
+            expect(SecurityException.class, () -> files.resolve(files.normalize("ui/main.txt"), "../cache/server/private.txt"));
             Path copy = Files.write(root.resolve("plain.dat"), new byte[]{12});
             byte[] value = files.read(files.normalize("plain.dat"));
             value[0] = 1;
@@ -52,40 +52,25 @@ public final class FileSourcesCheck {
 
             Path archive = root.resolve("custom/demo.zip");
             try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
-                output.putNextEntry(new ZipEntry("lib.lua"));
-                output.write("return 2".getBytes(UTF_8));
-                output.putNextEntry(new ZipEntry("large.lua"));
+                output.putNextEntry(new ZipEntry("lib.txt"));
+                output.write("2".getBytes(UTF_8));
+                output.putNextEntry(new ZipEntry("large.txt"));
                 output.write(new byte[4 * 1024 * 1024 + 1]);
             }
-            String zipped = files.normalize("zip:custom/demo.zip!/lib.lua");
-            check(zipped.equals(files.normalize("custom/demo.zip/lib.lua")));
-            check(zipped.equals(files.resolve(files.normalize("custom/demo.zip/ui/main.lua"), "../lib.lua")));
+            String zipped = files.normalize("zip:custom/demo.zip!/lib.txt");
+            check(zipped.equals(files.normalize("custom/demo.zip/lib.txt")));
+            check(zipped.equals(files.resolve(files.normalize("custom/demo.zip/ui/main.txt"), "../lib.txt")));
             check(FileSources.watchedFile(zipped).equals(archive.toRealPath()));
-            check(new String(files.read(zipped), UTF_8).equals("return 2"));
-            expect(IOException.class, () -> files.read(files.resolve(zipped, "large.lua")));
-            expect(SecurityException.class, () -> files.resolve(zipped, "../outside.lua"));
-            expect(SecurityException.class, () -> files.normalize("custom/demo.zip/../outside.lua"));
+            check(new String(files.read(zipped), UTF_8).equals("2"));
+            expect(IOException.class, () -> files.read(files.resolve(zipped, "large.txt")));
+            expect(SecurityException.class, () -> files.resolve(zipped, "../outside.txt"));
+            expect(SecurityException.class, () -> files.normalize("custom/demo.zip/../outside.txt"));
 
-            Path wrapped = root.resolve("custom/wrapped.zip");
-            try (var output = new ZipOutputStream(Files.newOutputStream(wrapped))) {
-                for (String name : new String[]{"pack/pack.json", "pack/ui/main.html", "pack/lib.lua", "outside.lua"}) {
-                    output.putNextEntry(new ZipEntry(name));
-                    output.write(name.getBytes(UTF_8));
-                }
-            }
-            String page = files.normalize("zip:custom/wrapped.zip!/pack/ui/main.html");
-            expect(SecurityException.class, () -> files.resolve(page, "../../outside.lua"));
-            check(new String(files.read(page), UTF_8).equals("pack/ui/main.html"));
-            expect(SecurityException.class, () -> files.resolve(page, "../../outside.lua"));
-            check(new String(files.read(files.resolve(page, "../lib.lua")), UTF_8).equals("pack/lib.lua"));
-            check(new String(files.read(files.normalize("custom/wrapped.zip/outside.lua")), UTF_8).equals("outside.lua"));
-            check(files.resolve(files.normalize("custom/demo.zip/ui/main.html"), "../lib.lua").equals(zipped));
-
-            String resource = files.normalize("Demo:ControlPacks/Test/ui/./main.lua");
-            check(resource.equals("demo:controlpacks/test/ui/main.lua"));
+            String resource = files.normalize("Demo:ControlPacks/Test/ui/./main.txt");
+            check(resource.equals("demo:controlpacks/test/ui/main.txt"));
             check(FileSources.watchedFile(resource) == null);
-            check(files.resolve(resource, "../lib.lua").equals("demo:controlpacks/test/lib.lua"));
-            expect(SecurityException.class, () -> files.resolve(resource, "../../other/lib.lua"));
+            check(files.resolve(resource, "../lib.txt").equals("demo:controlpacks/test/lib.txt"));
+            expect(SecurityException.class, () -> files.resolve(resource, "../../other/lib.txt"));
             expect(IOException.class, () -> files.read(resource));
             var scoped = new FileSources(root, () -> new ResourceProvider() {
                 @Override

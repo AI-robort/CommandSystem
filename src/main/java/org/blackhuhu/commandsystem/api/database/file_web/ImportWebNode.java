@@ -8,7 +8,7 @@ import java.util.Map;
  * 支持 import 的文件节点。是否支持依赖由后缀工厂决定，当前没有 import 时仍保留此类型。
  * 文件网维护父子关系。新增依赖全部加载成功后，文件数据和依赖映射一起发布。
  *
- * @param <T> 文件自身的解析结果，例如清理 import 后的 Lua 源码及别名表
+ * @param <T> 文件自身的解析结果
  */
 public interface ImportWebNode<T> extends WebNode<T> {
     /** 一次取得同一版本的文件数据和直接依赖。 */

@@ -6,15 +6,12 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
-import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.auto_register.data_object_type_register.BuiltinCodecs;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.util.data_object.*;
 import org.blackhuhu.commandsystem.util.data_object.transport.TransferCheck;
-import org.squiddev.cobalt.LuaValue;
-import org.squiddev.cobalt.ValueFactory;
 
 import java.util.Map;
 import java.util.UUID;
@@ -28,26 +25,17 @@ public final class DataObjectCheck {
     private record Token(int value) {}
 
     @Version("2.0") @RegisterDataCodec(id = "test:token")
-    private static class TokenCodec implements JavaDataCodec.Snapshotting<Token>, LuaDataCodec<LuaValue> {
+    private static class TokenCodec implements JavaDataCodec.Snapshotting<Token> {
         private TokenCodec() { constructs.incrementAndGet(); }
         public Class<Token> javaType() { return Token.class; }
         public Token copy(Token t) { return t; }
         public byte[] encodeJava(Token t) { encodes.incrementAndGet(); return new byte[]{(byte) t.value()}; }
         public Token decodeJava(byte[] b) { decodes.incrementAndGet(); return new Token(b[0]); }
-        public byte[] encodeLua(LuaValue v) { return new byte[]{(byte) v.toInteger()}; }
-        public LuaValue decodeLua(byte[] b) { return ValueFactory.valueOf(b[0]); }
     }
 
     @Version("1.0") @RegisterDataCodec(id = "test:token")
     private static final class Old extends TokenCodec {
         Old() { throw new AssertionError("落选实现不应构造"); }
-    }
-
-    @Version("3.0") @RegisterDataCodec(id = "test:token")
-    private static final class LuaOverride implements LuaDataCodec<LuaValue> {
-        private LuaOverride() {}
-        public byte[] encodeLua(LuaValue v) { return new byte[]{(byte) v.toInteger()}; }
-        public LuaValue decodeLua(byte[] b) { return ValueFactory.valueOf(b[0] + 100); }
     }
 
     public static void main(String[] args) throws Exception {
@@ -60,7 +48,7 @@ public final class DataObjectCheck {
         var codec = types.create();
         var registry = codec.registry();
         var type = new DataType("test:token", 1);
-        check(registry.hasJava(type) && registry.hasLua(type), "两侧索引");
+        check(registry.hasJava(type), "Java 类型索引");
         check(registry.inferJavaType(new Token(7)).orElseThrow().equals(type), "类型推断");
         check(constructs.get() == 0, "装配和类型推断必须保持懒加载");
         var source = codec.fromMap(Map.of("key", new Token(7)));
@@ -73,12 +61,10 @@ public final class DataObjectCheck {
         check(restored.get("key", Token.class).equals(new Token(7)), "还原 Java 快照");
         restored.get("key", Token.class);
         check(decodes.get() == 1, "解码快照复用");
-        check(registry.toLua(restored.get("key").orElseThrow()).orElseThrow().toInteger() == 7
-                && constructs.get() == 1, "双方共用同一端实例");
-        AutoRegistry.scan(VersionRegistrationCheck.read(LuaOverride.class), Dist.CLIENT, "lua_override", handlers);
+        check(constructs.get() == 1, "同一端复用实例");
         var other = types.create().registry();
-        check(other.toLua(other.fromJava(new Token(7))).orElseThrow().toInteger() == 107
-                && constructs.get() == 2, "另一端独立构造，单独覆盖 Lua 侧");
+        other.fromJava(new Token(7));
+        check(constructs.get() == 2, "另一端独立构造");
 
         for (var value : new Object[]{UUID.randomUUID(), new Vec3(1, 2.5, 3), new BlockPos(-1, 123, 2),
                 ResourceLocation.parse("test:icon")}) {
@@ -88,10 +74,9 @@ public final class DataObjectCheck {
         SnapshotCheck.run(codec);
         BinaryCheck.run(codec);
         TransferCheck.run(codec);
-        LuaProjectionCheck.run(codec);
         independentBindings(type);
         check(DataObjectTypeRegister.builtins().create().fromMap(Map.of("k", 1)).getInt("k") == 1, "独立装配");
-        System.out.println("DataObjectCheck passed: FML, lazy factories, snapshots, binary, JSON/NBT, transfer, Cobalt");
+        System.out.println("DataObjectCheck passed: FML, lazy factories, snapshots, binary, JSON/NBT, transfer");
     }
 
     private static void independentBindings(DataType type) {

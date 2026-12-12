@@ -10,7 +10,7 @@ import java.lang.annotation.Target;
 
 /**
  * 在 {@link WebNodeFactory} 实现类上声明支持的文件后缀，配合类级 {@link Version} 使用。
- * 例如 {@code @Version("1.0.0") @RegisterWebNodeFactory(suffix = "lua")}。
+ * 例如 {@code @Version("1.0.0") @RegisterWebNodeFactory(suffix = "txt")}。
  * 注册桥按逻辑端和规范化后缀选择胜出类。类须提供无参构造器，首次使用时才创建工厂。
  * 扫描期间不读文件、不建节点，创建账号时不重复登记。
  */

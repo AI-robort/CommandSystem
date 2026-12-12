@@ -1,5 +1,5 @@
 // Gradle 8.8 --offline --no-configuration-cache -I src/test/gradle/gui-client-check.gradle runGuiClientCheck
-// 追加 -PguiCheckJar 时从构建的模组 JAR 及其内嵌 Cobalt 加载。
+// 追加 -PguiCheckJar 时从构建的模组 JAR  加载。
 // 让 FML 扫描专用探针，普通测试类和玩家的游戏目录均不参与。
 allprojects {
     afterEvaluate {
@@ -11,9 +11,7 @@ allprojects {
             runtimeClasspath += sourceSets.main.runtimeClasspath
         }
         if (providers.gradleProperty('guiCheckJar').isPresent()) {
-            def extra = configurations.additionalRuntimeClasspath
-            extra.setExtendsFrom(extra.extendsFrom - [configurations.htmlParser])
-            probe.runtimeClasspath -= sourceSets.main.output + files(tasks.named('cobaltGameLibrary')) + configurations.htmlParser
+            probe.runtimeClasspath -= sourceSets.main.output
             probe.output.dir(tasks.named('jar'))
             neoForge.mods.named(project.mod_id) { modSourceSets.set([probe]) }
         } else {

@@ -10,15 +10,11 @@ import java.util.Optional;
  * 文件网是通过 {@code database.get(FileWeb.KEY, FileWeb.class)} 取得的本端数据库方法。
  * 实现类以 {@link RegisterDatabase} 登记在两端。同一服务端的所有账号入口共用一张静态文件网，
  * 同一文件只建一个节点、监听一次。客户端、内置服务端和不同服务器运行时彼此独立。
- * 单个账号入口的释放不能清空共享图。文件网不保存账号、Lua 代码页、闭包或 Ref。
+ * 单个账号入口的释放不能清空共享图。文件网不保存账号状态。
  *
  * <p>路径在本端允许读取的资源根内解析。以来源、包根和规范化路径确定文件身份。
  * import 相对于引用文件解析，不能越出所属包根。以下方法不作为跨端文件读取入口。
  * 路径为空白或格式非法时抛出 {@link IllegalArgumentException}，越界时抛出 {@link SecurityException}。
- *
- * <p>客户端通过 {@link org.blackhuhu.commandsystem.api.database.command_system.CommandSystemData#PREPARE}
- * 准备的 pack:// 逻辑键只用于 getNode 和 retainRoot。查询不接管临时持有。
- * 持有时若已过期或尚未准备则抛出 {@link IOException}，不会同步读盘或尝试其他来源。
  */
 public interface FileWeb extends Module {
     /** 数据库存储键。 */

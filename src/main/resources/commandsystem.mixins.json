@@ -4,9 +4,6 @@
   "package": "org.blackhuhu.commandsystem.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
-    "lua.LuaStateMixin",
-    "lua.LuaThreadMixin",
-    "lua.AccessMixin"
   ],
   "client": [
   ],
