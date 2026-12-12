@@ -13,12 +13,14 @@ import java.util.Optional;
  * 通过 {@link RegisterDatabase} 独立登记的数据库直属控制包来源。
  * 服务端从 {@link ServerDatabaseRegistry#account()} 取得选包，客户端只采用服务端确认的
  * 当前账号快照。模块保存该绑定的包键，账号快照更新时同步更新，切号或断连时清除旧绑定。
+ * 后端通过绑定的 {@link ServerDatabaseRegistry#selectControlPack} 修改当前选择。
  *
  * <p>{@code database.readFile("controlPack:pages/main.html", dirty)} 将包内路径
- * {@code pages/main.html} 和原标记交给本模块。调用方不能通过路径指定账号、包键或其他来源。
+ * {@code pages/main.html} 和原标记交给本模块。根为 {@code config/command_system/controlpacks/<当前包>/}。
+ * 调用方只能提供包内规范相对路径，不能指定账号、包键或其他来源。
  * 未绑定账号或未选包时读取和烘焙以 {@link IllegalStateException} 异常完成。
  *
- * <p>本实例首次就绪时，每个 {@link Bake} 方法各调用一次，只为当前选中的包准备数据。
+ * <p>本实例首次就绪时按 {@link Bake} 声明，仅为当前选中的包准备数据。
  * 尚未选包时，依赖选包的方法直接结束。控制包重资产使用 {@link Cache.PersistentSource}
  * 和 {@link Cache.PersistentBaker}，再次加载同一版本时优先复用本地成品。
  * 实例存活期间首次选包或换包，由实际加载请求补齐新包缺少的产物，不重跑整组方法。
@@ -30,7 +32,7 @@ import java.util.Optional;
  * <p>换包即使没有切号，也要使旧请求失效。旧请求不得向新绑定交付结果或写入其缓存，
  * 先切走再切回同一个包也不能恢复旧请求。
  */
-public interface ControlPack extends Module, FileSource {
+public interface ControlPack extends Module, FileSource.Indexed {
     /** 数据库注册键，也是控制包文件读取键的前缀。 */
     String KEY = "controlPack";
 

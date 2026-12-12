@@ -20,8 +20,9 @@ import java.lang.annotation.Target;
  * 跨层消息由处理方法检查目标层是否属于来源界面。缺少该层时停止投递。
  *
  * <p>服务端方法可在业务参数前声明由宿主绑定的 ServerDatabaseRegistry。
- * 玩家更改控制包时，后端方法将服务端分配的账号 UUID 和会话确认的玩家 UUID
- * 一起写入账号快照，交给服务端数据库保存。切换已有绑定时由后端调用 bindAccount。
+ * 切换控制包时，后端调用
+ * {@link org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry#selectControlPack}，
+ * 只传入包键。切换已有账号时由后端调用 bindAccount。
  * 注入参数及目标账户由服务端确定，不能从网络或业务字段反序列化。
  */
 @Retention(RetentionPolicy.RUNTIME)

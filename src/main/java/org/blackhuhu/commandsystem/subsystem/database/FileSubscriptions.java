@@ -78,6 +78,7 @@ final class FileSubscriptions {
     private final Map<DirtyMarkTransfer, Graph> graphs = new WeakHashMap<>();
 
     synchronized DatabaseRegistryImpl.FileGraph beginGraph(DirtyMarkTransfer dirty, BooleanSupplier valid) {
+        if (!valid.getAsBoolean()) throw new SecurityException("文件根已切换");
         Graph graph = new Graph(dirty, valid);
         graphs.put(dirty, graph);
         return graph;
@@ -117,6 +118,7 @@ final class FileSubscriptions {
 
     private synchronized Read begin(String key, String processor, DirtyMarkTransfer dirty,
                                     FileSource source, BooleanSupplier valid) {
+        if (!valid.getAsBoolean()) throw new SecurityException("文件读取绑定已失效");
         Map<String, Watch> group = groups.computeIfAbsent(dirty, ignored -> new HashMap<>());
         Watch watch = group.get(key);
         if (watch == null || !watch.valid.getAsBoolean()) {
@@ -189,9 +191,10 @@ final class FileSubscriptions {
         return false;
     }
 
-    void unwatch(String key, DirtyMarkTransfer dirty) {
+    void unwatch(String key, DirtyMarkTransfer dirty, BooleanSupplier valid) {
         Watch watch;
         synchronized (this) {
+            if (!valid.getAsBoolean()) return;
             Map<String, Watch> group = groups.get(dirty);
             if (group == null) {
                 graphs.remove(dirty);

@@ -21,6 +21,8 @@ import java.util.concurrent.CompletionStage;
  * <p>每个独立刷新的根由调用方分配并强持有一个 {@link DirtyMarkTransfer}。
  * 同一根的不同调用方也可以各用自己的标记。以对象身份区分标记，禁止用同一个标记
  * 同时持有不同根。所有需要标记的操作均在读取或修改状态前拒绝 null。
+ * 控制包切换时原包的入口和所有持有次数失效。调用方可以用同一标记重新持有新包的入口。
+ * 迟到的读取或归还不能触及新包。
  */
 public interface FileWeb extends Module {
     /** 数据库存储键。 */

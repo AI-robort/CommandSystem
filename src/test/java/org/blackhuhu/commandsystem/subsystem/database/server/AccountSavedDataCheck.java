@@ -4,6 +4,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.Tag;
+import org.blackhuhu.commandsystem.api.database.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 
 import java.io.ByteArrayInputStream;
@@ -28,6 +29,8 @@ public final class AccountSavedDataCheck {
         try (var old = new AccountSavedData(objects, legacy).database()) {
             check(old.forPlayer(player).account().getInt("level") == 21);
         }
+        first.forPlayer(player).selectControlPack("PackA");
+        check(data.isDirty());
         var bytes = new ByteArrayOutputStream();
         NbtIo.writeCompressed(data.save(new CompoundTag(), null), bytes);
         check(!data.isDirty());
@@ -42,9 +45,12 @@ public final class AccountSavedDataCheck {
         check(!loaded.isDirty());
         check(second.accountByPlayer(player).orElseThrow() == second.account(b).orElseThrow());
         check(second.forPlayer(player).account().getInt("level") == 21);
+        check(second.forPlayer(player).account().getString(ControlPack.ACCOUNT_FIELD).equals("PackA"));
+        check(second.forPlayer(player).fileRoot(ControlPack.KEY).available());
         check(second.account(a).orElseThrow().revision().equals(snapshot.revision()));
         second.bindAccount(player, a);
         check(loaded.isDirty() && second.forPlayer(player).account().getInt("level") == 9);
+        check(!second.forPlayer(player).fileRoot(ControlPack.KEY).available());
         var savedAgain = loaded.save(new CompoundTag(), null).getList("accounts", Tag.TAG_COMPOUND);
         check(savedAgain.size() == 2);
         for (int i = 0; i < savedAgain.size(); i++) {

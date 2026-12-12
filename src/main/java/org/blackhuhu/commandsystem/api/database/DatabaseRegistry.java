@@ -56,6 +56,16 @@ public interface DatabaseRegistry extends Module, FileSource {
     Cache cache();
 
     /**
+     * 获取当前绑定的内建文件根视图。参数是来源注册键 {@code command_system} 或 {@code controlPack}，
+     * 不能传路径或选包键。不加载文件正文，不提前构造存储。其他键抛出 {@link IllegalArgumentException}。
+     * 访问已失效绑定抛出 {@link SecurityException}。
+     *
+     * @param source 来源注册键
+     * @return 只读根视图，实际读取使用 {@link #readFile}
+     */
+    FileRoot fileRoot(String source);
+
+    /**
      * 按模块注册键查询本轮烘焙进度，例如 {@code bakeProgress("controlPack")}。
      * 初次加载或换包后按需补烘时，仅在确有未命中项需要计算且本轮尚未结束时返回进度。
      * 全部命中、尚未加载、绑定失效或本轮结束时

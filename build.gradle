@@ -70,6 +70,7 @@ def previousDatabaseCheck = backendCommandCheck
     webNodeFactoryRegisterCheck: 'api.WebNodeFactoryRegisterCheck',
     fileWatcherCheck: 'util.infrastructure.file_watch.FileWatcherCheck',
     fileSourcesCheck: 'subsystem.database.file_source.FileSourcesCheck',
+    fileRootCheck: 'api.FileRootCheck',
     fileWebCheck: 'api.FileWebCheck'
 ].each { taskName, entry ->
     def previous = previousDatabaseCheck

@@ -1,0 +1,31 @@
+package org.blackhuhu.commandsystem.api.database;
+
+import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+
+import java.util.List;
+import java.util.concurrent.CompletionStage;
+
+/**
+ * 数据库存储范围内的只读文件根视图。通过 {@link DatabaseRegistry#fileRoot} 取得。
+ * 不公开物理路径或切换权限。内容读取、烘焙和监听始终使用数据库的完整文件键。
+ *
+ * <p>同一绑定下的视图跟随选包。切换账号、断连或关闭后，旧视图失效。
+ * 控制包与普通配置分别拥有自己的根，选包变化不改变普通配置的根。
+ * 根切换使旧请求、文件身份和监听失效，并置脏受影响的标记。调用方负责重新读取和确认。
+ */
+public interface FileRoot {
+    /** 当前是否已绑定一个文件根。没有选包时为 false，不用于判断某个磁盘文件是否存在。 */
+    boolean available();
+
+    /**
+     * 当前根目录的不可变版本戳，同一包切走再切回也会改变。
+     * 目录内文件变更只改变各自的文件戳。跨启动缓存不能使用此戳作身份。
+     */
+    Stamp stamp();
+
+    /**
+     * 后台枚举当前授权范围的普通文件，返回排序后的规范相对键只读快照。
+     * 未选包或目录尚不存在时为空。枚举期间切换根或失去授权时异常完成。
+     */
+    CompletionStage<List<String>> files();
+}

@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.subsystem.database.server;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
 
 import java.util.HashMap;
@@ -42,6 +43,7 @@ public final class DatabaseSession implements AutoCloseable {
     private final Map<Long, Subscription> subscriptions = new HashMap<>();
     private final Map<Long, Request> requests = new HashMap<>();
     private ServerDatabaseRegistryImpl.Binding binding;
+    private ServerDatabaseRegistryImpl.Pack pack;
     private Tag tag;
     private final AtomicBoolean connected = new AtomicBoolean(true);
 
@@ -54,16 +56,28 @@ public final class DatabaseSession implements AutoCloseable {
     }
 
     private boolean refreshBinding() {
-        var current = database.current(player);
-        if (current.equals(binding)) return false;
-        reset();
-        // 发送成功后才发布新绑定。发送失败时不向其他投影暴露旧绑定，下次 tick 重试。
-        tag = null;
-        var next = new Tag(current.account(), current.epoch());
-        send.accept(next.message(objects, "binding").build());
+        var state = database.projection(player);
+        var current = state.binding();
+        boolean changed = !current.equals(binding);
+        if (!changed && state.pack().equals(pack)) return false;
+        if (changed) {
+            reset();
+            // 账号变化时先撤销旧授权。仅换包时保留业务订阅、在途请求和原账号标签。
+            tag = null;
+        }
+        var next = changed ? new Tag(current.account(), current.epoch()) : tag;
+        announce(next, state.pack());
+        // 发送成功才记为已同步，失败后由下次 tick 重试。
         binding = current;
+        pack = state.pack();
         tag = next;
         return true;
+    }
+
+    private void announce(Tag current, ServerDatabaseRegistryImpl.Pack selection) {
+        var packet = current.message(objects, "binding").put("packVersion", selection.version());
+        if (selection.key() != null) packet.put(ControlPack.ACCOUNT_FIELD, selection.key());
+        send.accept(packet.build());
     }
 
     public void receive(DataObject packet) {
@@ -73,7 +87,7 @@ public final class DatabaseSession implements AutoCloseable {
         try {
             String op = packet.getString("op");
             if ("hello".equals(op)) {
-                if (!announced) send.accept(tag.message(objects, "binding").build());
+                if (!announced) announce(tag, pack);
                 return;
             }
             if (!tag.equals(Tag.from(packet))) return;

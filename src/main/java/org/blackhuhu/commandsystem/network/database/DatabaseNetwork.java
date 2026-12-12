@@ -182,6 +182,7 @@ public final class DatabaseNetwork {
         }
 
         void tick() {
+            database.pollFileChanges();
             var iterator = peers.values().iterator();
             while (iterator.hasNext()) {
                 ServerPeer peer = iterator.next();

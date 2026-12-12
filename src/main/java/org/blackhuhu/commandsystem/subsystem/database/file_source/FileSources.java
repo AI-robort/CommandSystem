@@ -1,6 +1,10 @@
 package org.blackhuhu.commandsystem.subsystem.database.file_source;
 
 import com.google.common.hash.Hashing;
+import com.sun.jna.platform.win32.Kernel32;
+import com.sun.jna.platform.win32.WinBase;
+import com.sun.jna.platform.win32.WinDef;
+import com.sun.jna.platform.win32.WinNT;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceProvider;
 import org.blackhuhu.commandsystem.api.database.FileSource;
@@ -11,18 +15,24 @@ import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
@@ -31,13 +41,153 @@ import java.util.zip.ZipFile;
 final class FileSources {
     private static final int MAX_BYTES = 4 * 1024 * 1024;
     private static final Pattern ZIP_PATH = Pattern.compile("\\.zip/", Pattern.CASE_INSENSITIVE);
+    private static final Pattern DEVICE = Pattern.compile("(?i)CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|CLOCK\\$|(?:COM|LPT)[0-9¹²³]");
+    private static final Pattern PACK_NAME = Pattern.compile("[\\p{L}\\p{N}_-][\\p{L}\\p{M}\\p{N}_. -]*");
+    // 非空时使用本地文件根。base 固定在命令目录，root 限制为本次允许读取的实际目录。
+    private final Path base;
     private final Path root;
     private final Supplier<ResourceProvider> resources;
     private final Map<String, Entry> entries = new ConcurrentHashMap<>();
 
     FileSources(Path root, Supplier<ResourceProvider> resources) {
+        this.base = null;
         this.root = real(root.toAbsolutePath().normalize());
         this.resources = Objects.requireNonNull(resources);
+    }
+
+    private FileSources(Path base, String pack) {
+        this.base = base.toAbsolutePath().normalize();
+        this.root = pack == null ? this.base : this.base.resolve("controlpacks").resolve(pack);
+        this.resources = () -> ResourceProvider.EMPTY;
+    }
+
+    /** 包名仅来自本次授权绑定。创建入口不创建目录，也不把不存在的包退回命令目录。 */
+    static FileSources openRoot(Path base, String pack) {
+        if (pack != null && !validPack(pack)) throw new IllegalArgumentException("非法控制包键");
+        return new FileSources(base, pack);
+    }
+
+    static boolean validPack(String key) {
+        return validName(key) && PACK_NAME.matcher(key).matches();
+    }
+
+    private static boolean validName(String name) {
+        if (name == null || name.isBlank() || name.length() > 255 || !name.equals(name.strip())
+                || name.endsWith(".") || name.chars().anyMatch(c -> Character.isISOControl(c)
+                || "<>:\"/\\|?*".indexOf(c) >= 0)) return false;
+        int dot = name.indexOf('.');
+        String stem = dot < 0 ? name : name.substring(0, dot).stripTrailing();
+        return !DEVICE.matcher(stem).matches();
+    }
+
+    /** 监听可以早于文件创建。现存祖先须逐级核验，禁止目录连接、短文件名等别名越界。 */
+    Path watchPath(String internal) {
+        if (base == null) throw new IllegalStateException("需要本地文件根");
+        if (internal == null) throw new IllegalArgumentException("缺少文件键");
+        for (String segment : internal.split("/", -1)) {
+            if (!validName(segment)) throw new IllegalArgumentException("非法相对文件键 " + internal);
+        }
+        try {
+            return checkedLocal(root.resolve(internal), true);
+        } catch (IOException failure) {
+            throw new UncheckedIOException("无法核对监听路径", failure);
+        }
+    }
+
+    /** 不跟随链接，不读取正文或展开归档。私有子树在打开目录之前排除。 */
+    List<String> fileKeys() throws IOException {
+        if (base == null) throw new IllegalStateException("需要本地文件根");
+        var pending = new ArrayDeque<Path>();
+        var keys = new ArrayList<String>();
+        pending.add(root);
+        while (!pending.isEmpty()) {
+            Path folder = pending.removeFirst();
+            try {
+                checkedLocal(folder, false);
+                try (var children = Files.newDirectoryStream(folder)) {
+                    for (Path file : children) {
+                        if (!validName(file.getFileName().toString()) || privatePath(file)) continue;
+                        try {
+                            BasicFileAttributes attrs = localAttributes(file);
+                            if (attrs.isDirectory()) pending.add(file);
+                            else if (attrs.isRegularFile()) keys.add(root.relativize(file).toString().replace('\\', '/'));
+                        } catch (SecurityException | NoSuchFileException | AccessDeniedException ignored) {
+                            // 跳过链接、重解析点和刚刚消失的文件。
+                        }
+                    }
+                }
+            } catch (NoSuchFileException ignored) {
+                // 未安装的包和扫描中被移除的目录都不提供文件。
+            }
+        }
+        keys.sort(null);
+        return List.copyOf(keys);
+    }
+
+    private boolean privatePath(Path path) {
+        if (!root.equals(base) || root.equals(path)) return false;
+        String first = path.getName(root.getNameCount()).toString();
+        return first.equalsIgnoreCase("cache") || first.equalsIgnoreCase("controlpacks");
+    }
+
+    private static BasicFileAttributes localAttributes(Path path) throws IOException {
+        var attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        // Windows 目录连接可以同时是目录和重解析点。
+        if (attrs.isSymbolicLink() || attrs.isOther()) throw new SecurityException("禁止访问文件链接或特殊文件");
+        if (attrs.isRegularFile() && links(path) != 1) throw new SecurityException("禁止访问多重硬链接文件");
+        return attrs;
+    }
+
+    /** 硬链接不会改变真实路径，须单独检查。同一文件的其他名字可能位于私有目录。 */
+    private static int links(Path path) throws IOException {
+        if (path.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+            return (int) Files.getAttribute(path, "unix:nlink", LinkOption.NOFOLLOW_LINKS);
+        }
+        if (!path.getFileSystem().getSeparator().equals("\\")) throw new IOException("无法核验文件链接数");
+        Kernel32 kernel = Kernel32.INSTANCE;
+        var handle = kernel.CreateFile(path.toString(), WinNT.FILE_READ_ATTRIBUTES,
+                WinNT.FILE_SHARE_READ | WinNT.FILE_SHARE_WRITE | WinNT.FILE_SHARE_DELETE,
+                null, WinNT.OPEN_EXISTING, WinNT.FILE_FLAG_OPEN_REPARSE_POINT, null);
+        if (WinBase.INVALID_HANDLE_VALUE.equals(handle)) throw new AccessDeniedException(path.toString());
+        try {
+            var info = new WinBase.FILE_STANDARD_INFO();
+            if (!kernel.GetFileInformationByHandleEx(handle, WinBase.FileStandardInfo,
+                    info.getPointer(), new WinDef.DWORD(info.size()))) {
+                throw new IOException("无法核验文件链接数 " + kernel.GetLastError());
+            }
+            info.read();
+            return info.NumberOfLinks;
+        } finally {
+            kernel.CloseHandle(handle);
+        }
+    }
+
+    private Path checkedLocal(Path path, boolean allowMissing) throws IOException {
+        if (!path.startsWith(root) || !path.equals(path.normalize()) || privatePath(path)) {
+            throw new SecurityException("文件越出可读范围");
+        }
+        Path actual = base;
+        for (int depth = base.getNameCount(); depth <= path.getNameCount(); depth++) {
+            Path part = depth == base.getNameCount() ? base : actual.resolve(path.getName(depth - 1));
+            try {
+                BasicFileAttributes attrs = localAttributes(part);
+                if (depth < path.getNameCount() && !attrs.isDirectory()) {
+                    throw new IllegalArgumentException("不能进入普通文件内部");
+                }
+                if (allowMissing && depth == path.getNameCount() && !attrs.isRegularFile()) {
+                    throw new IllegalArgumentException("路径未指向普通文件");
+                }
+                actual = part.toRealPath();
+                if (!part.equals(actual) || privatePath(actual)) throw new SecurityException("不允许使用路径别名");
+                if (depth > base.getNameCount() && !part.getFileName().toString().equals(actual.getFileName().toString())) {
+                    throw new IllegalArgumentException("控制包键或文件键大小写与实际路径不符");
+                }
+            } catch (NoSuchFileException missing) {
+                if (allowMissing) return path;
+                throw missing;
+            }
+        }
+        return actual;
     }
 
     /** 同一来源的别名共用一个入口。这里只保存文件身份和判新信息，正文及成品归数据库缓存管理。 */
@@ -48,7 +198,7 @@ final class FileSources {
         Path file = watchedFile(canonical);
         String name = canonical;
         if (file != null) {
-            name = root.relativize(file).toString().replace('\\', '/');
+            name = (base == null ? root : base).relativize(file).toString().replace('\\', '/');
             if (name.isEmpty()) throw new IllegalArgumentException("缺少文件名");
             if (canonical.startsWith("zip:")) name = "zip:" + name + canonical.substring(canonical.indexOf("!/"));
         }
@@ -75,6 +225,7 @@ final class FileSources {
         private final String canonical;
         private final Path file;
         private final ProducerStamp clock = new ProducerStamp();
+        private final AtomicBoolean changed = new AtomicBoolean();
         private Identity identity = new Identity();
         private Metadata metadata;
         private Revision revision;
@@ -88,10 +239,14 @@ final class FileSources {
 
         @Override public String key() { return key; }
 
+        Path path() { return file; }
+
+        void forget() { entries.remove(key, this); }
+
         /** 文件监听或资源重载通知先使原戳失效，即使时间与大小完全没变。 */
-        synchronized void invalidate() {
-            revision = null;
-            fingerprint = null;
+        void invalidate() {
+            // 监听线程不等待后台的元数据查询或指纹复核。
+            changed.set(true);
         }
 
         @Override public synchronized Stamp stamp() throws IOException {
@@ -112,9 +267,10 @@ final class FileSources {
                     invalidate();
                 }
             }
-            if (revision == null) {
+            if (changed.getAndSet(false) || revision == null) {
                 clock.now();
                 revision = new Revision(clock.value());
+                fingerprint = null;
             }
             return revision;
         }
@@ -156,6 +312,7 @@ final class FileSources {
     }
 
     String normalize(String path) {
+        if (base != null) return watchPath(path).toString();
         String name = checked(path);
         if (name.startsWith("zip:")) {
             int split = name.indexOf("!/");
@@ -213,6 +370,7 @@ final class FileSources {
     }
 
     byte[] read(String canonical) throws IOException {
+        if (base != null && isResource(canonical)) throw new SecurityException("文件根不提供归档或资源标识读取");
         Path file = watchedFile(canonical);
         if (file == null) {
             ResourceProvider provider = resources.get();
@@ -230,7 +388,8 @@ final class FileSources {
 
     /** 检查版本和加载正文共用同一套路径校验，已发布的文件也可能被替换成链接。 */
     private Metadata metadata(Path file) throws IOException {
-        checkVisible(file);
+        if (base != null) checkedLocal(file, false);
+        else checkVisible(file);
         if (!file.equals(file.toRealPath())) throw new SecurityException("文件已越界或身份发生变化 " + file);
         var attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!attributes.isRegularFile()) throw new FileNotFoundException(file.toString());

@@ -4,6 +4,7 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.database.data_base_client.ClientDatabaseRegistry;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
@@ -51,6 +52,7 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     private long nextId;
     private volatile Tag tag;
     private Path serverCache;
+    private boolean disconnected;
     private boolean closed;
 
     public ClientDatabaseRegistryImpl(DataObjectCodec objects, Consumer<DataObject> send) {
@@ -61,7 +63,10 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     /** 建立连接时先隔离尚未选定账号的请求，绑定通知可能早于登录事件。 */
     public synchronized void connect(Path directory) {
         if (closed) throw new IllegalStateException("客户端数据库已关闭");
-        serverCache = Objects.requireNonNull(directory);
+        Objects.requireNonNull(directory);
+        if (tag != null || serverCache != null) disconnect();
+        disconnected = false;
+        serverCache = directory;
         resetLocalCache(serverCache.resolve("unbound"));
     }
 
@@ -73,7 +78,7 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
     @Override
     protected synchronized CompletionStage<DataObject> request(String key, DataObject args, DirtyMarkTransfer dirty) {
-        if (closed) throw new CancellationException("连接已关闭");
+        if (closed || disconnected) throw new CancellationException("连接已关闭");
         if (requests.size() >= MAX_PENDING) throw new IllegalStateException("在途数据请求过多");
         if (tag != null && tag.account() == null) throw new SecurityException("玩家尚未绑定账号");
         Subscription sub = null;
@@ -111,15 +116,25 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     }
 
     public synchronized void receive(DataObject packet) {
-        if (closed) return;
+        if (closed || disconnected) return;
         String op = packet.getString("op");
         Tag incoming = Tag.from(packet);
         if ("binding".equals(op)) {
-            if (tag != null && incoming.epoch() <= tag.epoch()) return;
             boolean first = tag == null;
-            tag = incoming;
+            boolean same = incoming.equals(tag);
+            if (!first && !same && incoming.epoch() <= tag.epoch()) return;
+            long version = packet.values().containsKey("packVersion") ? packet.getLong("packVersion") : 0;
+            if (version < 0) return;
+            String key = incoming.account() != null && packet.values().containsKey(ControlPack.ACCOUNT_FIELD)
+                    ? packet.getString(ControlPack.ACCOUNT_FIELD) : null;
+            if (same) {
+                storage(true).selectPack(key, version);
+                return;
+            }
             Path directory = serverCache == null ? DatabasePaths.localCache() : serverCache;
             resetLocalCache(directory.resolve(incoming.account() == null ? "unbound" : incoming.account().toString()));
+            storage(true).selectPack(key, version);
+            tag = incoming;
             if (!first) {
                 reset("账号绑定已切换");
                 return;
@@ -174,6 +189,7 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
     public synchronized void tick() {
         if (closed) return;
+        pollFileChanges();
         long now = System.nanoTime();
         for (Request request : List.copyOf(requests.values())) {
             if (request.result.isDone() || now - request.start >= TIMEOUT) {
@@ -203,10 +219,13 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     /** 离开服务器时清理远端代理并切回本地缓存，保留客户端自己的模块和业务读取监听。 */
     public synchronized void disconnect() {
         if (closed) return;
+        disconnected = true;
         boolean connected = tag != null || serverCache != null;
         tag = null;
         serverCache = null;
-        if (connected) resetLocalCache(DatabasePaths.localCache());
+        if (connected) {
+            resetLocalCache(DatabasePaths.localCache());
+        }
         reset("数据库连接已断开");
     }
 

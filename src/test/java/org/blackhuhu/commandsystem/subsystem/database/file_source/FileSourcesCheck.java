@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.subsystem.database.file_source;
 
+import com.sun.jna.platform.win32.Kernel32;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceProvider;
@@ -13,12 +14,14 @@ import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
@@ -104,12 +107,115 @@ public final class FileSourcesCheck {
             check(new String(scoped.read(resource), UTF_8).equals(resource));
             versions(root, files);
             invalidatedWhileReading(root, resource);
+            localRoots(root.resolve("local"));
             System.out.println("FileSourcesCheck passed");
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
             }
         }
+    }
+
+    private static void localRoots(Path base) throws Exception {
+        for (String pack : new String[]{null, "", " ", ".", "..", "../foo", "/foo", "a\\b", "a:b", "a/b",
+                "pack.", "test ", "NUL", "aux.txt", "com1.dat", "LPT¹", "CONIN$", "foo|bar", "CONTRO~1"}) {
+            check(!FileSources.validPack(pack));
+        }
+        check(FileSources.validPack("控制包_1.2-beta"));
+        expect(IllegalArgumentException.class, () -> FileSources.openRoot(base, ".."));
+        var ordinary = FileSources.openRoot(base, null);
+        var pack = FileSources.openRoot(base, "控制包");
+        check(ordinary.fileKeys().isEmpty() && pack.fileKeys().isEmpty() && Files.notExists(base));
+        Path packs = base.resolve("controlpacks");
+        Path page = packs.resolve("控制包/ui/page.txt");
+        check(pack.watchPath("ui/page.txt").equals(page) && Files.notExists(packs));
+        expect(IOException.class, () -> pack.source("pack:ui/page.txt").stamp());
+        Path secret = Files.writeString(Files.createDirectories(base.resolve("cache")).resolve("private.txt"), "hidden");
+        Files.createDirectories(page.getParent());
+        Files.writeString(page, "same");
+        Files.writeString(Files.createDirectories(packs.resolve("other/ui")).resolve("page.txt"), "same");
+        Files.writeString(Files.createDirectories(base.resolve("ui")).resolve("x.txt"), "data");
+        Files.writeString(base.resolve("a.zip"), "opaque");
+        for (String path : new String[]{"", ".", "..", "ui//x.txt", "./ui/x.txt", "ui/../ui/x.txt", "/x",
+                "C:/x", "C:x", "ui\\x.txt", "ui/x.txt/", "ui/x.txt:stream", "ui/AUX", "cache./x",
+                "zip:a.zip!/x", "a.zip/file", "demo:resource", secret.toAbsolutePath().toString()}) {
+            expect(IllegalArgumentException.class, () -> ordinary.watchPath(path));
+            expect(IllegalArgumentException.class, () -> ordinary.source("local:" + path));
+        }
+        for (String path : new String[]{"Cache/private.txt", "cache", "controlpacks/other/ui/page.txt", "CONTROLpacks"}) {
+            expect(SecurityException.class, () -> ordinary.watchPath(path));
+            expect(SecurityException.class, () -> ordinary.source("local:" + path));
+        }
+        expect(SecurityException.class, () -> ordinary.read(secret.toString()));
+        expect(SecurityException.class, () -> ordinary.read("zip:" + base.resolve("a.zip") + "!/x"));
+        expect(SecurityException.class, () -> ordinary.read("demo:resource"));
+        check(ordinary.fileKeys().equals(List.of("a.zip", "ui/x.txt")));
+        if (base.getFileSystem().getSeparator().equals("\\")) {
+            if (Files.exists(base.resolve("ui/X.txt"))) {
+                expect(IllegalArgumentException.class, () -> ordinary.watchPath("ui/X.txt"));
+            }
+            char[] buffer = new char[1024];
+            int length = Kernel32.INSTANCE.GetShortPathName(packs.toString(), buffer, buffer.length);
+            if (length > 0 && length < buffer.length) {
+                String alias = Path.of(new String(buffer, 0, length)).getFileName().toString();
+                expect(SecurityException.class, () -> ordinary.watchPath(alias + "/other/ui/page.txt"));
+            }
+        }
+        check(pack.fileKeys().equals(List.of("ui/page.txt")) && pack.watchPath("ui/page.txt").equals(page));
+        var a = pack.source("pack:ui/page.txt");
+        var b = FileSources.openRoot(base, "other").source("pack:ui/page.txt");
+        check(!a.key().equals(b.key()));
+        if (Files.exists(packs.resolve("OTHER"))) {
+            expect(IllegalArgumentException.class, () -> FileSources.openRoot(base, "OTHER").watchPath("ui/page.txt"));
+        }
+        try (var cache = new CacheImpl(base.resolve("cache/products"))) {
+            var recipe = new Recipe();
+            baked(cache, a, recipe, "same", 1);
+            baked(cache, b, recipe, "same", 2);
+        }
+        localLinks(base, ordinary, secret);
+    }
+
+    private static void localLinks(Path base, FileSources files, Path secret) throws IOException {
+        Path link = base.resolve("ui/other.txt");
+        Files.writeString(link, "old");
+        var previous = files.source("local:ui/other.txt");
+        previous.stamp();
+        Files.delete(link);
+        try {
+            Files.createLink(link, secret);
+        } catch (UnsupportedOperationException | FileSystemException unsupported) {
+            System.out.println("跳过硬链接创建检查 " + unsupported.getMessage());
+        }
+        if (Files.exists(link)) {
+            expect(SecurityException.class, previous::stamp);
+            expect(SecurityException.class, () -> files.watchPath("ui/other.txt"));
+            expect(SecurityException.class, () -> files.source("local:ui/other.txt"));
+            check(!files.fileKeys().contains("ui/other.txt"));
+            Files.delete(link);
+        }
+
+        Path alias = base.resolve("shortcut");
+        try {
+            Files.createSymbolicLink(alias, secret.getParent());
+        } catch (UnsupportedOperationException | FileSystemException unsupported) {
+            System.out.println("跳过符号链接创建检查 " + unsupported.getMessage());
+            return;
+        }
+        expect(SecurityException.class, () -> files.watchPath("shortcut/private.txt"));
+        check(!files.fileKeys().contains("shortcut/private.txt"));
+        Path pack = Files.createDirectory(base.resolve("controlpacks/temp"));
+        Path file = Files.writeString(pack.resolve("private.txt"), "ok");
+        var selected = FileSources.openRoot(base, "temp");
+        var entry = selected.source("pack:private.txt");
+        Stamp before = entry.stamp();
+        Files.delete(file);
+        Files.delete(pack);
+        Files.createSymbolicLink(pack, secret.getParent());
+        expect(SecurityException.class, entry::stamp);
+        expect(SecurityException.class, () -> entry.fingerprint(before));
+        expect(SecurityException.class, selected::fileKeys);
+        expect(SecurityException.class, () -> selected.watchPath("private.txt"));
     }
 
     private static final class Recipe implements Cache.PersistentBaker<FileSource.Snapshot, String>, JavaDataCodec<String> {

@@ -20,7 +20,7 @@ import java.util.function.BooleanSupplier;
 @RegisterDatabase(key = FileWeb.KEY, side = Side.COMMON)
 public final class FileWebImpl implements FileWebReader {
     private final FileWebRuntime web;
-    final DatabaseRegistryImpl database;
+    final DatabaseRegistryImpl.FileSession database;
     final BooleanSupplier valid;
     final Object scope;
 
@@ -34,9 +34,9 @@ public final class FileWebImpl implements FileWebReader {
 
     private FileWebImpl(FileWebRuntime web, DatabaseRegistryImpl database) {
         this.web = web;
-        this.database = database;
-        valid = database.fileBinding();
-        scope = database.fileScope();
+        this.database = database.new FileSession();
+        valid = this.database.valid;
+        scope = this.database.scope;
         checkAccess();
     }
 

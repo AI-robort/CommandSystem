@@ -5,11 +5,14 @@ import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.Command;
+import org.blackhuhu.commandsystem.api.database.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.lang.invoke.MethodHandle;
@@ -19,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -59,6 +63,12 @@ public final class BackendCommandCheck {
     @Version("1.1")
     @BackendMethod(key = "work", side = Side.SERVER)
     private static final class Work extends Probe {
+        @Command(template = "pack select <key:string>", side = Side.SERVER)
+        private DataObject select(ServerDatabaseRegistry database, DataObject args) {
+            database.selectControlPack(args.getString("key"));
+            return args;
+        }
+
         @Command(template = "unit set [items] {options}", side = Side.SERVER)
         private DataObject set(DataObject args) {
             check(initial != null, "先初始化再执行");
@@ -226,6 +236,15 @@ public final class BackendCommandCheck {
         disabled(backend, "discard 1");
         checkModuleKeys(backend, info);
         checkReplacement(backend, info, forward, empty);
+        try (var server = new ServerDatabaseRegistryImpl()) {
+            UUID player = UUID.randomUUID(), account = UUID.randomUUID();
+            server.putAccount(account, empty.with("playerId", player).with("accountId", account));
+            var commands = register.create(Side.SERVER, codec, () -> Side.SERVER, () -> server.forPlayer(player));
+            commands.init(empty);
+            run(commands, "pack select Demo");
+            check(server.account(account).orElseThrow().getString(ControlPack.ACCOUNT_FIELD).equals("Demo"),
+                    "后端只传包键，宿主绑定决定修改哪个账号");
+        }
         System.out.println("BackendCommandCheck passed");
     }
 

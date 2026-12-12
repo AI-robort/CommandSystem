@@ -25,6 +25,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /** 每端一张图。节点按来源提供的身份共享，每个根独立维护上一次成功交付的路径集合。 */
@@ -46,6 +47,7 @@ public final class FileWebRuntime implements AutoCloseable {
     private static final class Root {
         final FileWebImpl access;
         final String key;
+        final BooleanSupplier bound;
         final CompletableFuture<Void> ended = new CompletableFuture<>();
         Map<String, FileNode<?>> paths = Map.of();
         int holds;
@@ -55,11 +57,12 @@ public final class FileWebRuntime implements AutoCloseable {
         Root(FileWebImpl access, String key) {
             this.access = access;
             this.key = key;
+            bound = access.database.bind(key);
         }
 
         FileNode<?> node() { return paths.get(key); }
 
-        boolean live() { return !ended.isDone() && access.valid.getAsBoolean(); }
+        boolean live() { return !ended.isDone() && bound.getAsBoolean(); }
 
         void end(DirtyMarkTransfer dirty) {
             ended.cancel(false);
@@ -172,7 +175,7 @@ public final class FileWebRuntime implements AutoCloseable {
             this.dirty = dirty;
             this.retain = retain;
             this.result = result;
-            graph = root.access.database.beginFileGraph(dirty);
+            graph = root.access.database.beginFileGraph(dirty, root.bound);
         }
 
         @Override public void run() {
@@ -234,7 +237,7 @@ public final class FileWebRuntime implements AutoCloseable {
                 if (attempted.size() > MAX_NODES) throw new IOException("文件网读取超过 " + MAX_NODES + " 个文件");
                 checkCurrent();
                 WebNodeFactory<?> factory = factory(currentKey);
-                var file = await(root.access.database.readFile(currentKey, dirty).toCompletableFuture());
+                var file = await(root.access.database.readFile(currentKey, dirty, root.bound).toCompletableFuture());
                 var identity = Objects.requireNonNull(file.identity(), "缺少文件身份");
                 Stamp stamp = Objects.requireNonNull(file.stamp(), "缺少文件戳");
                 Plan plan = plans.get(identity);
@@ -365,9 +368,9 @@ public final class FileWebRuntime implements AutoCloseable {
 
     private static void detach(Root root, DirtyMarkTransfer dirty, Set<String> paths) {
         for (String path : paths) {
-            if (!root.access.valid.getAsBoolean()) return;
+            if (!root.bound.getAsBoolean()) return;
             try {
-                root.access.database.unwatchFile(path, dirty);
+                root.access.database.unwatchFile(path, dirty, root.bound);
             } catch (RuntimeException failure) {
                 LOGGER.log(System.Logger.Level.WARNING, "解除文件网监听失败 " + path, failure);
             }

@@ -51,6 +51,18 @@ public interface ServerDatabaseRegistry extends DatabaseRegistry {
     DataObject account();
 
     /**
+     * 服务端后端通过宿主注入的当前玩家绑定切换控制包，只更新本账号的
+     * {@link org.blackhuhu.commandsystem.api.database.control_pack.ControlPack#ACCOUNT_FIELD}。
+     * 保留其他账号字段，变更随账号存档，并通知客户端切换根。重复选择相同包不换代。
+     * 不要求服务端与客户端安装完全相同的本地文件，缺失文件在读取时报告。
+     *
+     * @param key 单段控制包键，传 null 清除选择
+     * @throws IllegalArgumentException 非法包键或路径
+     * @throws SecurityException 当前绑定无效、未选账号或只有读取权限
+     */
+    void selectControlPack(String key);
+
+    /**
      * 供获准的服务端账号管理逻辑按 UUID 查找账号，不改变当前调用的绑定。
      *
      * @param accountId 服务端确认的账号 UUID

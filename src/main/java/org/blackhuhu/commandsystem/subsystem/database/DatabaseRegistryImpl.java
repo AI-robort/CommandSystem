@@ -5,14 +5,20 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.FileRoot;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystem;
+import org.blackhuhu.commandsystem.api.database.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionClient;
 import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionViewImpl;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.RootModule;
 import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebImpl;
 import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebRuntime;
 
@@ -137,26 +143,49 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
     protected final void resetLocalCache(Path directory) {
         checkOwner();
-        CacheImpl previous = local.cache;
-        local.cache = new CacheImpl(directory);
-        previous.close();
+        local.resetCache(directory);
         local.removeExpiredWatches();
     }
 
-    /** 文件网视图持有本次访问的有效性检查，不能在换号后重新取得新绑定。 */
-    public final BooleanSupplier fileBinding() {
-        return fileBinding(storage(true));
+    /** 轮询只提交文件变更通知，不替持有者刷新。 */
+    public void pollFileChanges() {
+        checkOwner();
+        local.pollFileChanges();
+    }
+
+    private Supplier<RootFiles> selectedRoot(Storage store, String key) {
+        BooleanSupplier valid = fileBinding(store);
+        return () -> {
+            RootFiles current = store.root(key);
+            if (!valid.getAsBoolean()) throw new SecurityException("文件根绑定已失效");
+            if (current == null) throw new IllegalArgumentException("未知的内建文件根 " + key);
+            return current;
+        };
+    }
+
+    @Override
+    public FileRoot fileRoot(String source) {
+        if (!CommandSystem.KEY.equals(source) && !ControlPack.KEY.equals(source)) {
+            throw new IllegalArgumentException("未知的内建文件根 " + source);
+        }
+        Supplier<RootFiles> selected = selectedRoot(storage(true), source);
+        return new FileRoot() {
+            @Override public boolean available() { return selected.get().available(); }
+            @Override public Stamp stamp() { return selected.get().stamp(); }
+            @Override public CompletionStage<List<String>> files() {
+                RootFiles current = selected.get();
+                return CompletableFuture.supplyAsync(() -> {
+                    var result = current.fileKeys();
+                    if (current != selected.get()) throw new SecurityException("枚举时文件根已切换");
+                    return result;
+                }, task -> Thread.ofVirtual().name("database-file-list").start(task));
+            }
+        };
     }
 
     private BooleanSupplier fileBinding(Storage store) {
         CacheImpl cache = store.cache;
         return () -> valid() && store.cache == cache && !cache.isClosed();
-    }
-
-    /** 同一绑定下的账号入口共用身份；绑定过期后不再使用旧身份。 */
-    public final Object fileScope() {
-        Storage store = storage(true);
-        return store.fileScope(fileBinding(store));
     }
 
     /** 文件网内部使用。单个文件交付成功不能代替整组图发布。 */
@@ -165,10 +194,28 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         boolean published();
     }
 
-    public final FileGraph beginFileGraph(DirtyMarkTransfer dirty) {
-        Objects.requireNonNull(dirty);
-        Storage store = storage(true);
-        return store.files.beginGraph(dirty, fileBinding(store));
+    /** 文件网在图锁外一次捕获账号存储。每个入口再单独固定文件根，换包不撤销普通配置的图。 */
+    public final class FileSession {
+        private final Storage store = storage(true);
+        public final BooleanSupplier valid = fileBinding(store);
+        public final Object scope = store.fileScope(valid);
+
+        public BooleanSupplier bind(String key) {
+            RootFiles root = store.root(prefix(key));
+            return root == null ? valid : () -> valid.getAsBoolean() && root.live();
+        }
+
+        public FileGraph beginFileGraph(DirtyMarkTransfer dirty, BooleanSupplier bound) {
+            return store.files.beginGraph(dirty, bound);
+        }
+
+        public CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty, BooleanSupplier bound) {
+            return DatabaseRegistryImpl.this.readFile(key, dirty, bound);
+        }
+
+        public void unwatchFile(String path, DirtyMarkTransfer dirty, BooleanSupplier bound) {
+            store.files.unwatch(path, dirty, bound);
+        }
     }
 
     @Override
@@ -301,6 +348,9 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         try {
             Storage store = storage(true);
             instance = slot(store, key).get(store.cache, this::valid);
+            if (instance instanceof RootModule rooted) {
+                instance = rooted.bound(selectedRoot(store, key), this);
+            }
             if (instance instanceof FileWebImpl files) {
                 store.fileWeb = catalog.fileWeb;
                 instance = files.bound(store.fileWeb, this);
@@ -357,7 +407,14 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
     @Override
     public CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty) {
-        return file(key, null, dirty, (slot, getter, instance, internal) -> getter.read(instance, internal, dirty));
+        return readFile(key, dirty, this::valid);
+    }
+
+    private CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty, BooleanSupplier bound) {
+        return file(key, null, dirty, (slot, getter, instance, internal) -> {
+            if (!bound.getAsBoolean()) throw new SecurityException("文件根已切换");
+            return getter.read(instance, internal, dirty);
+        }, (instance, value) -> value, bound);
     }
 
     @Override
@@ -373,6 +430,12 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
     private <S, T> CompletionStage<T> file(String key, String processor, DirtyMarkTransfer dirty,
                                             FileOperation<S> operation, BiFunction<Module, S, T> convert) {
+        return file(key, processor, dirty, operation, convert, this::valid);
+    }
+
+    private <S, T> CompletionStage<T> file(String key, String processor, DirtyMarkTransfer dirty,
+                                           FileOperation<S> operation, BiFunction<Module, S, T> convert,
+                                           BooleanSupplier bound) {
         try {
             checkAccess();
             String module = prefix(key);
@@ -382,13 +445,17 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
             String internal = key.substring(module.length() + 1);
             Storage store = storage(true);
             CacheImpl cache = store.cache;
-            BooleanSupplier current = () -> valid() && store.cache == cache && !cache.isClosed();
+            RootFiles root = store.root(module);
+            BooleanSupplier current = () -> bound.getAsBoolean() && store.cache == cache && !cache.isClosed()
+                    && (root == null || root.live());
             // 取消外层等待不能中断共享加载或提前释放句柄，也不能记成一次成功交付。
             var delivery = new CompletableFuture<T>();
             StorageSlot slot = store.slot(module, getter.type, catalog);
-            slot.invoke(cache, current, instance ->
-                    store.files.read(key, processor, dirty, current, (FileSource) instance, delivery::isCancelled,
-                            () -> operation.apply(slot, getter, instance, internal), input -> convert.apply(instance, input)))
+            slot.invoke(cache, current, instance -> {
+                Module target = instance instanceof RootModule rooted ? rooted.bound(() -> root, null) : instance;
+                return store.files.read(key, processor, dirty, current, (FileSource) target, delivery::isCancelled,
+                        () -> operation.apply(slot, getter, target, internal), input -> convert.apply(target, input));
+            })
                     .whenComplete((value, failure) -> {
                         if (failure == null) delivery.complete(value);
                         else delivery.completeExceptionally(failure);
@@ -403,7 +470,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     public void unwatchFile(String key, DirtyMarkTransfer dirty) {
         prefix(key);
         Storage store = storage(false);
-        if (store != null && dirty != null) store.files.unwatch(key, dirty);
+        if (store != null && dirty != null) store.files.unwatch(key, dirty, this::valid);
     }
 
     @Override
@@ -464,6 +531,9 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         private final Map<String, StorageSlot> slots = new HashMap<>();
         private final FileSubscriptions files = new FileSubscriptions();
         private volatile CacheImpl cache;
+        private volatile RootFiles command;
+        private volatile RootFiles control;
+        private long packVersion = -1;
         private volatile FileWebRuntime fileWeb;
         private Object scope;
         private BooleanSupplier scopeValid;
@@ -471,6 +541,53 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
         public Storage(Path directory) {
             cache = new CacheImpl(directory);
+            command = new RootFiles(cache, CommandSystem.KEY, null);
+            control = new RootFiles(cache, ControlPack.KEY, null);
+        }
+
+        private RootFiles root(String key) {
+            return switch (key) {
+                case CommandSystem.KEY -> command;
+                case ControlPack.KEY -> control;
+                default -> null;
+            };
+        }
+
+        /** 两端按同一个选包版本换根。同一轮内切走再切回同名包也会使旧请求失效。 */
+        public void selectPack(String key, long version) {
+            Runnable notify;
+            synchronized (this) {
+                if (cache.isClosed() || version <= packVersion) return;
+                var next = new RootFiles(cache, ControlPack.KEY, key);
+                packVersion = version;
+                notify = control.retire();
+                control = next;
+            }
+            notify.run();
+            removeExpiredWatches();
+        }
+
+        private void resetCache(Path directory) {
+            CacheImpl previous;
+            Runnable notifyCommand, notifyControl;
+            synchronized (this) {
+                previous = cache;
+                var next = new CacheImpl(directory);
+                notifyCommand = command.retire();
+                notifyControl = control.retire();
+                packVersion = -1;
+                command = new RootFiles(next, CommandSystem.KEY, null);
+                control = new RootFiles(next, ControlPack.KEY, null);
+                cache = next;
+            }
+            notifyCommand.run();
+            notifyControl.run();
+            previous.close();
+        }
+
+        public void pollFileChanges() {
+            command.poll();
+            control.poll();
         }
 
         private synchronized Object fileScope(BooleanSupplier valid) {
@@ -525,6 +642,8 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         }
 
         public void close() {
+            control.close();
+            command.close();
             cache.close();
             try {
                 files.removeExpired();
