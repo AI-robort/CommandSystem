@@ -4,16 +4,22 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.WeakHashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /** 一份存储的句柄和持续监听。查询以参数内容区分，快照的修订号不参与去重。 */
 final class StorageSlot {
@@ -30,27 +36,68 @@ final class StorageSlot {
     }
 
     final ModuleHandle<?> handle;
+    private final String key;
+    private final FileSubscriptions files;
+    private volatile BakeBatch batch;
     private final Map<DirtyMarkTransfer, Map<Query, Watch>> watches = new WeakHashMap<>();
     private volatile Module loaded;
     private volatile boolean closing;
 
-    StorageSlot(ModuleHandle<?> handle) {
+    StorageSlot(String key, ModuleHandle<?> handle, FileSubscriptions files) {
+        this.key = key;
         this.handle = handle;
+        this.files = files;
     }
 
-    Module get() {
-        synchronized (handle) {
-            if (closing) throw new IllegalStateException("存储已关闭");
-            return loaded = handle.get();
+    Module get(CacheImpl cache, BooleanSupplier valid) {
+        // 仅取得同步初始化后的实例。烘焙有独立的占用，不在此等待它。
+        try {
+            return invoke(cache, valid, CompletableFuture::completedFuture).toCompletableFuture().join();
+        } catch (CompletionException failure) {
+            if (failure.getCause() instanceof RuntimeException cause) throw cause;
+            throw failure;
         }
+    }
+
+    Optional<Bake.Progress> progress(CacheImpl cache) {
+        BakeBatch current = batch;
+        if (current == null) return Optional.empty();
+        return current.running() ? current.progress() : cache.progress(key);
+    }
+
+    /** 持有首次调用的句柄直至整组烘焙取得自己的占用，避免释放插入两者之间。 */
+    private void ready(Module instance, CacheImpl cache, BooleanSupplier valid) {
+        if (loaded == instance) return;
+        BakeBatch first;
+        synchronized (handle) {
+            if (loaded == instance) return;
+            first = new BakeBatch(instance.getClass(), () -> !cache.isClosed() && valid.getAsBoolean());
+            batch = first;
+            loaded = instance;
+        }
+        if (first.running()) {
+            handle.invoke(module -> first.start(key, module, cache))
+                    .whenComplete((ignored, failure) -> { if (closing) release(); });
+        }
+    }
+
+    <T> CompletionStage<T> invoke(CacheImpl cache, BooleanSupplier valid,
+                                  Function<Module, CompletionStage<T>> operation) {
+        check(valid);
+        if (closing) throw new IllegalStateException("存储已关闭");
+        var result = handle.invoke(module -> {
+            check(valid);
+            ready(module, cache, valid);
+            return operation.apply(module);
+        });
+        result.whenComplete((ignored, failure) -> { if (closing) release(); });
+        return result;
     }
 
     CompletionStage<DataObject> read(String key, DataObject args, DirtyMarkTransfer target,
                                     DataGetter.Watch<Module, CompletionStage<DataObject>> getter,
-                                    BooleanSupplier valid) {
-        var result = handle.invoke(module -> {
-            loaded = module;
-            check(valid);
+                                    CacheImpl cache, BooleanSupplier valid) {
+        return invoke(cache, valid, module -> {
             if (target == null) return getter.read(module, args, null).thenApply(data -> checked(data, valid));
 
             Query query = new Query(key, args.values());
@@ -65,10 +112,6 @@ final class StorageSlot {
                 throw failure;
             }
         });
-        result.whenComplete((ignored, failure) -> {
-            if (closing) release();
-        });
-        return result;
     }
 
     private static void check(BooleanSupplier valid) {
@@ -116,9 +159,10 @@ final class StorageSlot {
 
     boolean release() {
         synchronized (handle) {
-            if (!closing && listening()) return false;
+            if (!closing && (listening() || files.listening(key))) return false;
             if (!handle.release()) return false;
             loaded = null;
+            batch = null;
             return true;
         }
     }

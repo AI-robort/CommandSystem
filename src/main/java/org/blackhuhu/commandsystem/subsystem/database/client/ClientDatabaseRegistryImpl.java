@@ -5,11 +5,13 @@ import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_client.ClientDatabaseRegistry;
+import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.DirtyListeners;
 
 import java.lang.ref.WeakReference;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,11 +50,19 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     private final Map<Long, Subscription> subscriptions = new HashMap<>();
     private long nextId;
     private volatile Tag tag;
+    private Path serverCache;
     private boolean closed;
 
     public ClientDatabaseRegistryImpl(DataObjectCodec objects, Consumer<DataObject> send) {
         this.objects = Objects.requireNonNull(objects);
         this.send = Objects.requireNonNull(send);
+    }
+
+    /** 建立连接时先隔离尚未选定账号的请求，绑定通知可能早于登录事件。 */
+    public synchronized void connect(Path directory) {
+        if (closed) throw new IllegalStateException("客户端数据库已关闭");
+        serverCache = Objects.requireNonNull(directory);
+        resetLocalCache(serverCache.resolve("unbound"));
     }
 
     /** 一个绑定周期始终返回同一对象。重连即使仍是同一账号和版本，也会换成新的对象。 */
@@ -108,6 +118,8 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             if (tag != null && incoming.epoch() <= tag.epoch()) return;
             boolean first = tag == null;
             tag = incoming;
+            Path directory = serverCache == null ? DatabasePaths.localCache() : serverCache;
+            resetLocalCache(directory.resolve(incoming.account() == null ? "unbound" : incoming.account().toString()));
             if (!first) {
                 reset("账号绑定已切换");
                 return;
@@ -188,9 +200,13 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         waiting.forEach(request -> request.result.completeExceptionally(new CancellationException(reason)));
     }
 
-    /** 离开服务器时仅清理远端代理，保留客户端自己的模块和本地监听。 */
+    /** 离开服务器时清理远端代理并切回本地缓存，保留客户端自己的模块和业务读取监听。 */
     public synchronized void disconnect() {
+        if (closed) return;
+        boolean connected = tag != null || serverCache != null;
         tag = null;
+        serverCache = null;
+        if (connected) resetLocalCache(DatabasePaths.localCache());
         reset("数据库连接已断开");
     }
 

@@ -4,6 +4,8 @@ import net.neoforged.api.distmarker.Dist;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.cache.Bake;
+import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
@@ -13,13 +15,29 @@ import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 
-/** 使用 FML 实际扫描结果验证数据库版本选择、四种函数签名及客户端代理声明。 */
+/** 使用 FML 实际扫描结果验证版本选择、延迟加载、读取与烘焙签名及客户端代理声明。 */
 public final class DatabaseBridgeCheck {
     private static int created;
+
+    private static final class TrackingLoader extends ClassLoader {
+        final Set<String> requested = ConcurrentHashMap.newKeySet();
+
+        TrackingLoader(ClassLoader parent) {
+            super(parent);
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (name.startsWith(DatabaseBridgeCheck.class.getName() + "$")) requested.add(name);
+            return super.loadClass(name, resolve);
+        }
+    }
 
     private abstract static class Storage implements Module {
         final int id = ++created;
@@ -41,6 +59,9 @@ public final class DatabaseBridgeCheck {
     private static final class Local extends Storage {
         @DataGetter(key = "local", side = Side.CLIENT)
         private DataObject local(DataObject args) { return args.with("local", true); }
+
+        @DataGetter(key = "inside:local", side = Side.CLIENT)
+        private DataObject nested(DataObject args) { return local(args); }
     }
 
     @Version("3") @RegisterDatabase(key = "role", side = Side.SERVER)
@@ -69,8 +90,16 @@ public final class DatabaseBridgeCheck {
 
     @Version("1") @RegisterDatabase(key = "secret", side = Side.SERVER)
     private static final class ServerOnly extends Storage {
-        @DataGetter(key = "secret.public", side = Side.COMMON)
+        @DataGetter(key = "public", side = Side.COMMON)
         private DataObject read(DataObject args, DirtyMarkTransfer dirty) { return args; }
+
+        @DataGetter(key = "watch", side = Side.COMMON)
+        private DataObject watch(DataObject args) { return args; }
+
+        @Bake
+        private CompletionStage<Void> prepare(Cache cache) {
+            throw new AssertionError("没有实际访问的存储不能触发烘焙");
+        }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
@@ -118,55 +147,96 @@ public final class DatabaseBridgeCheck {
         CompletionStage<DataObject> b(DataObject args) { return CompletableFuture.completedFuture(args); }
     }
 
+    @Version("1") @RegisterDatabase(key = "bad:key", side = Side.SERVER)
+    private static final class InvalidKey extends Storage {}
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class StaticBake extends Storage {
+        @Bake static CompletionStage<Void> prepare(Cache cache) { return CompletableFuture.completedFuture(null); }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class RawBake extends Storage {
+        @SuppressWarnings("rawtypes")
+        @Bake CompletionStage prepare(Cache cache) { return CompletableFuture.completedFuture(null); }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class WrongBakeResult extends Storage {
+        @Bake CompletionStage<String> prepare(Cache cache) { return CompletableFuture.completedFuture("bad"); }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class WrongBakeArgument extends Storage {
+        @Bake CompletionStage<Void> prepare(DataObject args) { return CompletableFuture.completedFuture(null); }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class Mixed extends Storage {
+        @Bake @DataGetter(key = "mixed", side = Side.SERVER)
+        DataObject read(DataObject args) { return args; }
+    }
+
     public static void main(String[] args) throws Exception {
         var bridge = scan(Dist.CLIENT, Remote.class, Local.class, Old.class, ServerOnly.class);
         var client = new DatabaseRegistryImpl();
         var server = new DatabaseRegistryImpl();
         var thread = Thread.currentThread();
         ClassLoader original = thread.getContextClassLoader();
+        var clientLoader = new TrackingLoader(original);
+        var serverLoader = new TrackingLoader(original);
         try {
-            thread.setContextClassLoader(new ClassLoader(original) {
-                @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-                    if (name.equals(Remote.class.getName()) || name.equals(ServerOnly.class.getName())) {
-                        throw new AssertionError("客户端加载了服务端存储类 " + name);
-                    }
-                    return super.loadClass(name, resolve);
-                }
-            });
+            thread.setContextClassLoader(clientLoader);
             bridge.install(Side.CLIENT, client);
+            thread.setContextClassLoader(serverLoader);
+            bridge.install(Side.SERVER, server);
         } finally {
             thread.setContextClassLoader(original);
         }
-        bridge.install(Side.SERVER, server);
         var empty = DataObjectTypeRegister.builtins().create().builder().build();
         client.init(empty);
         server.init(empty);
         check(created == 0, "扫描、登记和初始化不能提前构造存储");
-        check(!client.has("secret", Module.class) && client.supportsWatch("secret.public"), "仅在客户端登记请求桩");
-        check(client.supportsWatch("watch") && client.supportsWatch("asyncWatch"), "代理须采用服务端胜出版本");
-        check(!server.isCommon("plain") && server.isCommon("async") && server.isCommon("watch"), "跨端可见性");
-        unknown(client, "plain", empty);
-        unknown(server, "local", empty);
-        unknown(server, "removed", empty);
+        check(!client.has("secret", Module.class) && client.supportsWatch("secret:public"), "仅在客户端登记请求桩");
+        check(client.supportsWatch("role:watch") && client.supportsWatch("role:asyncWatch"), "代理须采用服务端胜出版本");
+        check(server.isCommon("secret:watch") && !client.supportsWatch("secret:watch"), "同名内部键应按所属存储区分");
+        check(server.bakeProgress("secret").isEmpty(), "未访问存储不能出现烘焙进度");
+        check(!server.isCommon("role:plain") && server.isCommon("role:async") && server.isCommon("role:watch"), "跨端可见性");
+        unknown(client, "role:plain", empty);
+        unknown(server, "role:local", empty);
+        unknown(server, "role:removed", empty);
+        unknown(server, "plain", empty);
+        unknown(client, "role:role:local", empty);
+        check(clientLoader.requested.isEmpty() && serverLoader.requested.isEmpty(),
+                "登记、初始化、进度查询和无效读取都不应加载实现类");
         check(created == 0, "无效读取不能触发懒加载");
-        check(client.read("local", empty).toCompletableFuture().join().getBoolean("local"), "客户端胜出类");
-        int id = server.read("plain", empty).toCompletableFuture().join().getInt("id");
-        check(created == 2 && server.read("async", empty).toCompletableFuture().join().getInt("id") == id,
+        check(client.read("role:local", empty).toCompletableFuture().join().getBoolean("local"), "客户端胜出类");
+        check(client.read("role:inside:local", empty).toCompletableFuture().join().getBoolean("local"), "只在首个冒号处分派");
+        int id = server.read("role:plain", empty).toCompletableFuture().join().getInt("id");
+        check(created == 2 && server.read("role:async", empty).toCompletableFuture().join().getInt("id") == id,
                 "同步和异步函数应复用同一存储");
         check(server.release("role"), "结束读取后应能释放实例");
-        check(server.read("plain", empty).toCompletableFuture().join().getInt("id") != id, "读取函数不得捕获旧实例");
+        check(server.read("role:plain", empty).toCompletableFuture().join().getInt("id") != id, "读取函数不得捕获旧实例");
         var dirty = new DirtyMarkTransfer();
-        check(!server.read("watch", empty).toCompletableFuture().join().getBoolean("watch"), "普通读取应传 null");
-        check(server.read("watch", empty, dirty).toCompletableFuture().join().getBoolean("watch"), "同步监听");
-        check(server.read("asyncWatch", empty, dirty).toCompletableFuture().join().getBoolean("watch"), "异步监听");
+        check(!server.read("role:watch", empty).toCompletableFuture().join().getBoolean("watch"), "普通读取应传 null");
+        check(server.read("role:watch", empty, dirty).toCompletableFuture().join().getBoolean("watch"), "同步监听");
+        check(server.read("role:asyncWatch", empty, dirty).toCompletableFuture().join().getBoolean("watch"), "异步监听");
+        check(clientLoader.requested.equals(Set.of(Local.class.getName())), "客户端只能解析自己的胜出类");
+        check(serverLoader.requested.equals(Set.of(Remote.class.getName())), "服务端只能解析访问过的胜出类");
         for (Class<?> bad : new Class<?>[]{Account.class, AccountWatch.class, Static.class, WrongReturn.class,
-                Raw.class, WrongSide.class, Duplicate.class}) {
+                Raw.class, WrongSide.class, Duplicate.class, InvalidKey.class, StaticBake.class, RawBake.class,
+                WrongBakeResult.class, WrongBakeArgument.class, Mixed.class}) {
             var invalid = scan(Dist.DEDICATED_SERVER, bad);
+            var invalidLoader = new TrackingLoader(original);
             try {
+                thread.setContextClassLoader(invalidLoader);
                 invalid.install(Side.SERVER, new DatabaseRegistryImpl());
                 throw new AssertionError("不该接受无效声明 " + bad);
             } catch (IllegalArgumentException expected) {
                 check(expected.getMessage().contains(bad.getName()), "失败应保留错误类名");
+                check(invalidLoader.requested.isEmpty(), "拒绝无效声明时不应加载实现类 " + bad);
+            } finally {
+                thread.setContextClassLoader(original);
             }
         }
         System.out.println("DatabaseBridgeCheck passed");

@@ -3,9 +3,11 @@ package org.blackhuhu.commandsystem.subsystem.database.server;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +24,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     record Index(long revision, Map<UUID, DataObject> accounts, Map<UUID, DataObject> players) {}
 
     private static final class Accounts {
+        final Path cacheDirectory;
         final Map<UUID, DataObject> byAccount = new HashMap<>();
         final Map<UUID, DataObject> byPlayer = new HashMap<>();
         final Map<UUID, Storage> stores = new HashMap<>();
@@ -29,6 +32,10 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         final Map<UUID, Long> epochs = new ConcurrentHashMap<>();
         volatile long revision;
         DataObject initial;
+
+        Accounts(Path cacheDirectory) {
+            this.cacheDirectory = Objects.requireNonNull(cacheDirectory);
+        }
 
         Binding current(UUID player) {
             DataObject account = byPlayer.get(player);
@@ -44,8 +51,12 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
     /** 宿主持有的主表可管理账号，本身不代表任何玩家。 */
     public ServerDatabaseRegistryImpl() {
+        this(DatabasePaths.serverCache());
+    }
+
+    ServerDatabaseRegistryImpl(Path cacheDirectory) {
         super(true);
-        accounts = new Accounts();
+        accounts = new Accounts(cacheDirectory);
         binding = null;
         storageOnly = false;
         connected = () -> true;
@@ -119,8 +130,8 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         synchronized (accounts) {
             UUID id = selected();
             if (!create) return accounts.stores.get(id);
-            return accounts.stores.computeIfAbsent(id, ignored -> {
-                var storage = new Storage();
+            return accounts.stores.computeIfAbsent(id, account -> {
+                var storage = new Storage(accounts.cacheDirectory.resolve(account.toString()));
                 if (accounts.initial != null) storage.init(accounts.initial);
                 return storage;
             });
@@ -197,25 +208,29 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
     @Override
     public void bindAccount(UUID playerId, UUID accountId) {
+        Storage previous;
         synchronized (accounts) {
             manage(Objects.requireNonNull(playerId));
             DataObject account = accounts.byAccount.get(Objects.requireNonNull(accountId));
             if (account == null || !playerId.equals(account.get(PLAYER_ID, UUID.class))) {
                 throw new IllegalArgumentException("该玩家没有此账号");
             }
-            if (accounts.byPlayer.get(playerId) == account) return;
+            DataObject current = accounts.byPlayer.get(playerId);
+            if (current == account) return;
+            previous = current == null ? null : accounts.stores.get(current.get(ACCOUNT_ID, UUID.class));
             accounts.epochs.merge(playerId, 1L, Long::sum);
             accounts.byPlayer.put(playerId, account);
             accounts.revision++;
         }
+        // 先使旧绑定失效，再在账号锁外通知文件来源，避免回调反向获取账号锁。
+        if (previous != null) previous.removeExpiredWatches();
     }
 
     @Override
-    public synchronized void init(DataObject data) {
-        checkOwner();
+    protected void initStorages(DataObject data) {
         List<Storage> existing;
         synchronized (accounts) {
-            accounts.initial = Objects.requireNonNull(data);
+            accounts.initial = data;
             existing = List.copyOf(accounts.stores.values());
         }
         existing.forEach(store -> store.init(data));

@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.api.dashboard.drone;
 
 import net.minecraft.world.phys.Vec3;
+import org.blackhuhu.commandsystem.api.database.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.database.terrain.TerrainView;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
 
@@ -19,7 +20,7 @@ import java.util.concurrent.CompletionStage;
  */
 public interface DroneView {
     /** 当前账号控制包内的页面，账号与包键由数据库解析。 */
-    String PAGE = "pack://drone_selector/pages/main.html";
+    String PAGE = ControlPack.KEY + ":drone_selector/pages/main.html";
 
     /** COVERED 仍处于无人机视角，由其他 Screen 暂时占用前台。 */
     enum Phase { OFF, PREPARING, ACTIVE, COVERED }

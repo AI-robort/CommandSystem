@@ -123,7 +123,7 @@ final class FileSources {
         return actual;
     }
 
-    // 旧版私有目录仍可能包含账号数据，不能作为普通文件来源。
+    // 数据库私有缓存按账号隔离，不作为普通文件来源。
     private void checkVisible(Path path) {
         if (!path.startsWith(root) || !path.equals(path.normalize())
                 || !path.equals(root) && path.getName(root.getNameCount()).toString().equalsIgnoreCase("cache")) {

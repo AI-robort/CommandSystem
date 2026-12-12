@@ -96,9 +96,9 @@ public final class FileWebCheck {
                 cycles(dir, first);
                 leafAndConcurrency(dir, first, second);
                 packages(dir, pack, runtime, first);
-                last = second.retainRoot("main.list");
+                last = second.retainRoot("command_system:main.list");
                 last.read(disposed);
-                check(account.release(FileWeb.KEY) && web(account).getNode("main.list").orElseThrow() == last,
+                check(account.release(FileWeb.KEY) && web(account).getNode("command_system:main.list").orElseThrow() == last,
                         "重建账号入口不能销毁共享图");
             }
             check(disposed.isDirty(), "关闭运行时应回收所有节点");
@@ -123,11 +123,11 @@ public final class FileWebCheck {
         Files.writeString(dir.resolve("lib/a.list"), ">../common.list");
         Files.writeString(dir.resolve("lib/b.list"), ">.././common.list");
         Path shared = Files.writeString(dir.resolve("common.list"), "1");
-        check(first.readText("main.list").equals(input) && first.getNode("main.list").isEmpty(), "原文读取不能建图");
-        expect(IllegalArgumentException.class, () -> first.retainRoot("main.list", byte[].class));
-        var main = first.retainRoot("main.list", String.class);
-        var same = second.retainRoot("./main.list");
-        var other = client.retainRoot("main.list");
+        check(first.readText("command_system:main.list").equals(input) && first.getNode("command_system:main.list").isEmpty(), "原文读取不能建图");
+        expect(IllegalArgumentException.class, () -> first.retainRoot("command_system:main.list", byte[].class));
+        var main = first.retainRoot("command_system:main.list", String.class);
+        var same = second.retainRoot("command_system:./main.list");
+        var other = client.retainRoot("command_system:main.list");
         check(main == same && other != main, "同服复用，双端隔离");
         var dirty = new DirtyMarkTransfer();
         var snapshot = ((ImportWebNode<String>) main).read(dirty);
@@ -147,8 +147,8 @@ public final class FileWebCheck {
         common.retryReload();
         check(!dirty.isDirty(), "重复事件不置脏");
         first.releaseRoot(main);
-        check(second.getNode("main.list").orElseThrow() == same, "第二个账号仍持有");
-        var held = second.retainRoot("common.list");
+        check(second.getNode("command_system:main.list").orElseThrow() == same, "第二个账号仍持有");
+        var held = second.retainRoot("command_system:common.list");
         Files.writeString(dir.resolve("main.list"), "0");
         main.retryReload();
         check(dirty.markClean() && held.parents().isEmpty() && first.getNode(a.path()).isEmpty(), "换边并移除孤立节点");
@@ -157,7 +157,7 @@ public final class FileWebCheck {
         check(!dirty.isDirty(), "断开的依赖不再通知原根");
         second.releaseRoot(held);
         second.releaseRoot(same);
-        check(dirty.markClean() && first.getNode("main.list").isEmpty(), "回收最后入口并通知");
+        check(dirty.markClean() && first.getNode("command_system:main.list").isEmpty(), "回收最后入口并通知");
         expect(IllegalStateException.class, same::retryReload);
         client.releaseRoot(other);
     }
@@ -165,36 +165,36 @@ public final class FileWebCheck {
     private static void rollbackAndRecovery(Path dir, FileWeb web, FileWebRuntime runtime) throws Exception {
         Path entry = Files.writeString(dir.resolve("entry.list"), ">middle.list");
         Files.writeString(dir.resolve("middle.list"), ">missing.list");
-        expect(IOException.class, () -> web.retainRoot("entry.list"));
-        check(web.getNode("entry.list").isEmpty() && web.getNode("middle.list").isEmpty(), "初次失败不应发布半张图");
+        expect(IOException.class, () -> web.retainRoot("command_system:entry.list"));
+        check(web.getNode("command_system:entry.list").isEmpty() && web.getNode("command_system:middle.list").isEmpty(), "初次失败不应发布半张图");
         Files.writeString(entry, "0");
-        var node = (ImportWebNode<?>) web.retainRoot("entry.list");
+        var node = (ImportWebNode<?>) web.retainRoot("command_system:entry.list");
         var dirty = new DirtyMarkTransfer();
         var old = node.read(dirty);
         Files.writeString(entry, ">middle.list");
         expect(IOException.class, node::retryReload);
         check(node.updateError().isPresent() && !dirty.isDirty() && node.read() == old
-                && web.getNode("middle.list").isEmpty(), "重载失败保留旧图和版本");
+                && web.getNode("command_system:middle.list").isEmpty(), "重载失败保留旧图和版本");
         runtime.tick();
         Files.writeString(dir.resolve("missing.list"), "4");
         await(runtime, dirty::isDirty);
         check(node.updateError().isEmpty() && node.read().children().containsKey("middle.list")
-                && web.getNode("missing.list").isPresent(), "补全缺失文件后自动恢复整条依赖");
+                && web.getNode("command_system:missing.list").isPresent(), "补全缺失文件后自动恢复整条依赖");
         web.releaseRoot(node);
-        var replacement = web.retainRoot("entry.list");
+        var replacement = web.retainRoot("command_system:entry.list");
         web.releaseRoot(node);
-        check(replacement != node && web.getNode("entry.list").orElseThrow() == replacement, "过期节点不能归还新入口");
+        check(replacement != node && web.getNode("command_system:entry.list").orElseThrow() == replacement, "过期节点不能归还新入口");
         web.releaseRoot(replacement);
     }
 
     private static void cycles(Path dir, FileWeb web) throws Exception {
         Files.writeString(dir.resolve("x.list"), ">y.list");
         Files.writeString(dir.resolve("y.list"), ">x.list");
-        var x = (ImportWebNode<?>) web.retainRoot("x.list");
+        var x = (ImportWebNode<?>) web.retainRoot("command_system:x.list");
         var y = (ImportWebNode<?>) x.read().children().get("y.list");
         check(y.read().children().get("x.list") == x && web.collect() == 0, "循环内复用节点");
         web.releaseRoot(x);
-        check(web.getNode("x.list").isEmpty() && web.getNode("y.list").isEmpty(), "无根环回收");
+        check(web.getNode("command_system:x.list").isEmpty() && web.getNode("command_system:y.list").isEmpty(), "无根环回收");
     }
 
     private static void packageBoundary(Path dir, FileWeb web) throws Exception {
@@ -202,36 +202,36 @@ public final class FileWebCheck {
         Path other = Files.createDirectories(dir.resolve("custom/b"));
         Files.writeString(other.resolve("lib.list"), "2");
         Path root = Files.writeString(pack.resolve("main.list"), "1");
-        var node = web.retainRoot("custom/a/main.list");
+        var node = web.retainRoot("command_system:custom/a/main.list");
         var before = node.read();
         Files.writeString(root, ">../b/lib.list");
         expect(SecurityException.class, node::retryReload);
         check(node.read() == before && node.updateError().orElseThrow() instanceof SecurityException
-                && web.getNode("custom/b/lib.list").isEmpty(), "跨包引用不能替换旧图");
+                && web.getNode("command_system:custom/b/lib.list").isEmpty(), "跨包引用不能替换旧图");
         web.releaseRoot(node);
-        expect(SecurityException.class, () -> web.retainRoot("custom/a/main.list"));
-        check(web.getNode("custom/a/main.list").isEmpty(), "越界导入不能留下入口");
+        expect(SecurityException.class, () -> web.retainRoot("command_system:custom/a/main.list"));
+        check(web.getNode("command_system:custom/a/main.list").isEmpty(), "越界导入不能留下入口");
     }
 
     private static void leafAndConcurrency(Path dir, FileWeb first, FileWeb second) throws Exception {
         Files.write(dir.resolve("plain.bin"), new byte[]{1, 2});
-        var bytes = first.retainRoot("plain.bin", byte[].class);
+        var bytes = first.retainRoot("command_system:plain.bin", byte[].class);
         bytes.read().data()[0] = 9;
-        var original = second.getNode("plain.bin").orElseThrow().read();
+        var original = second.getNode("command_system:plain.bin").orElseThrow().read();
         check(((byte[]) original.data())[0] == 1, "修改读取副本不能污染共享快照");
         bytes.retryReload();
         check(bytes.read() == original, "数组按内容判定变化");
         first.releaseRoot(bytes);
         Files.writeString(dir.resolve("plain.txt"), "hello");
         try (var threads = Executors.newFixedThreadPool(2)) {
-            var left = threads.submit(() -> first.retainRoot("plain.txt", String.class));
-            var right = threads.submit(() -> second.retainRoot("plain.txt"));
+            var left = threads.submit(() -> first.retainRoot("command_system:plain.txt", String.class));
+            var right = threads.submit(() -> second.retainRoot("command_system:plain.txt"));
             var root = left.get();
             check(root == right.get() && !(root instanceof ImportWebNode<?>) && root.read().data().equals("hello"),
                     "并发首次持有同一叶子节点");
             first.releaseRoot(root);
             second.releaseRoot(right.get());
-            check(first.getNode("plain.txt").isEmpty(), "每次持有必须配对释放");
+            check(first.getNode("command_system:plain.txt").isEmpty(), "每次持有必须配对释放");
         }
     }
 
@@ -250,7 +250,7 @@ public final class FileWebCheck {
             throws Exception {
         pack.put("demo:main.list", ">dep.list");
         pack.put("demo:dep.list", "5");
-        var root = (ImportWebNode<?>) web.retainRoot("demo:main.list");
+        var root = (ImportWebNode<?>) web.retainRoot("command_system:demo:main.list");
         var dirty = new DirtyMarkTransfer();
         var dep = root.read(dirty).children().get("dep.list");
         pack.put("demo:dep.list", "6");
@@ -260,10 +260,10 @@ public final class FileWebCheck {
         web.releaseRoot(root);
         Path archive = dir.resolve("demo.zip");
         writeZip(archive, "7");
-        var zipped = (ImportWebNode<?>) web.retainRoot("demo.zip/main.list");
+        var zipped = (ImportWebNode<?>) web.retainRoot("command_system:demo.zip/main.list");
         var updated = new DirtyMarkTransfer();
         var child = zipped.read(updated).children().get("dep.list");
-        check(child == web.getNode("zip:demo.zip!/dep.list").orElseThrow(), "ZIP 路径共用身份");
+        check(child == web.getNode("command_system:zip:demo.zip!/dep.list").orElseThrow(), "ZIP 路径共用身份");
         writeZip(archive, "8");
         await(runtime, updated::isDirty);
         check(child.read().data().equals("8"), "ZIP 更新刷新内部依赖");

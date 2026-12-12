@@ -1,70 +1,99 @@
 package org.blackhuhu.commandsystem.api.database;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.database.cache.Bake;
+import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 
+import java.util.Optional;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Supplier;
 
 /**
  * 客户端和服务端账号共用的存储注册表。注册桥按逻辑端向主表登记一次存储类和读取入口。
- * 客户端使用一份本地表。服务端各账号共享主表的声明，各自只保存访问过的模块句柄。
+ * 客户端使用一份本地表。服务端各账号共享主表的声明，独立持有已访问的模块句柄。
  *
- * <p>{@link Module#has} 只检查主表中的类型。模块内部可用 {@link Module#get} 按存储键
- * 和接口取得本地实例。网络请求和数据桩通过 {@link #read(String, DataObject)} 按读取键取得快照。
- * 同一存储键的 get 和所有本地读取入口共用当前范围内的同一个句柄。
+ * <p>数据库读取键统一写作 {@code 注册键:内部键}，区分大小写。以第一个冒号为界，
+ * 两段都不得为空白。前缀精确匹配 {@link RegisterDatabase#key()}，剩余部分由该存储解释，
+ * 不再递归分派。没有默认前缀。{@link Module#has}、{@link Module#get} 和 {@link Module#release}
+ * 继续只接受注册键。相同注册键的读取、烘焙和直接访问共用当前范围内的同一个句柄。
+ *
+ * <p>{@code read("role:health", args, dirty)} 按 {@link DataGetter} 声明读取业务快照。
+ * {@code readFile("controlPack:pages/main.html", dirty)} 按 {@link FileSource} 读取本地文件，
+ * 只向来源传入内部键和原标记。两种入口独立校验类型和权限，不互相回退。
+ * 网络请求只允许访问显式导出的 COMMON 数据获取方法，不能借助前缀访问本地文件。
  *
  * <p>注册桥按 {@link DataGetter} 的方法签名选择普通或带监听的同步、异步入口。
- * 四种登记共用读取键空间。键为空白、读取键重复、所属存储未登记或签名、归属端不合法时，
- * 拒绝登记并抛出 {@link IllegalArgumentException}。主表只保存未绑定的读取函数，
- * 不得捕获存储实例。客户端按校验通过的 COMMON 声明生成同键、同监听能力的请求桩，
+ * 四种登记共用完整读取键空间。不同存储允许同名内部键。键格式非法、完整键重复、
+ * 所属存储未登记或签名、归属端不合法时，拒绝登记并抛出 {@link IllegalArgumentException}。
+ * 主表只保存未绑定的读取函数，不得捕获存储实例。
+ * 客户端按校验通过的 COMMON 声明生成同键、同监听能力的请求桩，
  * 不要求客户端登记对应的本地存储。
  *
- * <p>首次访问通过权限和类型检查后，按存储键原子取得或创建句柄。新句柄先接收当前范围
- * 最近一次成功的初始化快照，再按需构造实例。并发首次访问不得创建多份可用实例。
- * {@link Module#init} 只更新快照和已有句柄。{@link Module#release} 只尝试释放已有实例，
- * 未访问的键返回 false。检查、刷新和释放都不会补建未访问的存储项。
+ * <p>数据库初始化时创建 {@code config/command_system/} 及其 {@code cache/} 子目录，
+ * 保留已有内容，再更新初始化快照和已有句柄。无法创建目录或同名文件占用路径时初始化失败。
+ * 即使未创建存储实例或尚未绑定账号，也会准备这两个目录。登记、初始化、查询进度和取得缓存均不会
+ * 为烘焙创建存储。只有实际访问使某个存储产生新实例且首次初始化成功，才触发该实例的
+ * 全部 {@link Bake} 方法。并发首次访问只创建一个可用实例，只触发一轮。
+ *
+ * <p>所有存储均按需加载。首次访问通过权限和类型检查后，按注册键原子取得或
+ * 创建句柄，新句柄先接收最近一次成功的初始化快照。检查和释放不补建存储，
+ * 释放未加载的实例返回 false。进行中的异步调用持有句柄直至实际工作结束。
  */
-public interface DatabaseRegistry extends Module {
+public interface DatabaseRegistry extends Module, FileSource {
     /**
-     * 注册桥为本端胜出的 {@link RegisterDatabase} 类登记一次。登记不触发模块构造。
-     * 客户端持有本端句柄。服务端主表只从 {@link ModuleHandle#type()} 取得注册类型，
-     * 不保留或复制传入句柄的实例、初始化快照和调用状态。登记时无需绑定账号。
-     *
-     * @param key 存储类的注册键
-     * @param handle 本端注册桥为该类提供的句柄
-     * @throws IllegalArgumentException 键为空白或在本端重复
+     * 当前数据库范围的内建缓存。实例烘焙和日常读取取得同一缓存，不能独立注册或释放。
+     * 缓存及其来源不得跨绑定使用。切号或断连后旧任务不能向新的绑定交付结果。
+     * 服务端按已验证的账号绑定取用，无有效绑定或权限不足时抛出 {@link SecurityException}。
      */
-    void registerDatabaseMethod(String key, ModuleHandle<?> handle);
+    Cache cache();
 
     /**
-     * 登记同步普通读取，例如 {@code registerDataGetter("role.name", "role", RoleStorage::name)}。
+     * 按模块注册键查询本轮烘焙进度，例如 {@code bakeProgress("controlPack")}。
+     * 初次加载或换包后按需补烘时，仅在确有未命中项需要计算且本轮尚未结束时返回进度。
+     * 全部命中、尚未加载、绑定失效或本轮结束时
+     * 返回空，界面无需显示进度条。只读当前授权范围，不触发类解析、读盘或任务调度。
+     */
+    Optional<Bake.Progress> bakeProgress(String moduleKey);
+
+    /**
+     * 注册桥按本端胜出的 {@link RegisterDatabase} 类登记一次。用扫描元数据校验并索引
+     * {@link Bake} 和 {@link DataGetter} 声明，自动登记的读取函数延迟解析目标方法。
+     * 登记期间不调用类型提供方，不创建句柄或实例。需要判断接口或创建句柄时只解析目标类型。
      *
-     * @param key 完整的数据获取键
-     * @param moduleKey 所属存储类的注册键
+     * @param key 存储类的注册键
+     * @param type 依据本地注册声明延迟解析的存储类型，不捕获实例或账号
+     * @throws IllegalArgumentException 键为空白、含冒号、在本端重复或烘焙函数签名非法
+     */
+    void registerDatabaseMethod(String key, Supplier<Class<? extends Module>> type);
+
+    /**
+     * 登记同步普通读取，例如 {@code registerDataGetter("role:name", RoleStorage::name)}。
+     *
+     * @param key 注册桥用所属类注册键和方法内部键组成的完整读取键
      * @param method 返回快照的未绑定实例方法
      * @param <T> 存储实例类型
      */
-    <T extends Module> void registerDataGetter(String key, String moduleKey, DataGetter.Read<T, DataObject> method);
+    <T extends Module> void registerDataGetter(String key, DataGetter.Read<T, DataObject> method);
 
     /** 登记同步监听读取，实例方法在业务参数后接收可空的脏标记。 */
-    <T extends Module> void registerDataGetter(String key, String moduleKey, DataGetter.Watch<T, DataObject> method);
+    <T extends Module> void registerDataGetter(String key, DataGetter.Watch<T, DataObject> method);
 
     /** 登记异步普通读取，返回的阶段须覆盖此次读取的完整生命周期。 */
-    <T extends Module> void registerAsyncDataGetter(String key, String moduleKey,
-                                                    DataGetter.Read<T, CompletionStage<DataObject>> method);
+    <T extends Module> void registerAsyncDataGetter(String key, DataGetter.Read<T, CompletionStage<DataObject>> method);
 
     /** 登记异步监听读取，监听从返回快照对应的版本开始生效。 */
-    <T extends Module> void registerAsyncDataGetter(String key, String moduleKey,
-                                                    DataGetter.Watch<T, CompletionStage<DataObject>> method);
+    <T extends Module> void registerAsyncDataGetter(String key, DataGetter.Watch<T, CompletionStage<DataObject>> method);
 
     /**
      * 只读取当前快照，不新增或取消监听。支持监听的入口收到的脏标记为 null。
-     * 本地读取通过 {@link ModuleHandle#invoke} 调用。未知键、权限不足和无效绑定不触发存储实例化。
+     * 本地读取通过 {@link ModuleHandle#invoke} 调用。格式非法、未知键、权限不足和无效绑定
+     * 均在实例化前拒绝，带监听的读取也遵守本约定。
      *
-     * @param key 本端可见的数据获取键
+     * @param key 本端可见的完整读取键，例如 {@code role:health}
      * @param args 业务参数，不用于选择账号
-     * @return 授权范围内的数据快照。未知键、拒绝访问、请求过期或读取失败时异常完成
+     * @return 授权范围内的数据快照。键无效、拒绝访问、请求过期或读取失败时异常完成
      */
     CompletionStage<DataObject> read(String key, DataObject args);
 
@@ -80,11 +109,24 @@ public interface DatabaseRegistry extends Module {
      * <p>COMMON 请求桩弱引用调用方的标记，收到有效变更信号后在本地置脏。
      * 网络接收端按本次绑定校验权限，跨端只传递订阅标识和变更信号，不传递标记对象。
      *
-     * @param key 本端可见的数据获取键
+     * @param key 本端可见的完整读取键，例如 {@code role:health}
      * @param args 业务参数，不用于选择账号
      * @param dirty 调用方强持有的脏标记，null 等价于只读取
      * @return 与 {@link #read(String, DataObject)} 相同的快照。传入非空标记但入口不支持监听时，
      *         以 {@link UnsupportedOperationException} 异常完成
      */
     CompletionStage<DataObject> read(String key, DataObject args, DirtyMarkTransfer dirty);
+
+    /**
+     * 确认本轮文件刷新。调用方按自身周期检查 {@link DirtyMarkTransfer#isDirty()}，
+     * 用原键和原标记重新读取整组文件，成功应用后再调用本方法。失败或取消时保留脏状态。
+     *
+     * <p>此方法只由调用方显式调用，读取和烘焙完成时不会自动调用。即使已脏也要记录后续变更。
+     * 只有整组文件都已覆盖最近的变更，调用方才能通过此方法将原标记原子置净。
+     * 不同来源可以共用一个标记，
+     * 同一标记只用于本数据库中一起刷新的文件，同一组各轮刷新不得重叠。
+     *
+     * @return 确认时全部为最新版本且标记已净时为 true，否则保留脏状态并返回 false
+     */
+    boolean markCleanIfCurrent(DirtyMarkTransfer dirty);
 }

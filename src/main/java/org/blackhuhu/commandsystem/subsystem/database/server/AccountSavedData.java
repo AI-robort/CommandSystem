@@ -6,9 +6,12 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
+import net.minecraft.world.level.storage.LevelResource;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -36,12 +39,18 @@ public final class AccountSavedData extends SavedData {
         var factory = new SavedData.Factory<>(() -> new AccountSavedData(objects, null),
                 (tag, provider) -> new AccountSavedData(objects, tag));
         // 在原版加载器返回后校验，避免它将反序列化异常当作找不到旧档，继而创建空表。
-        return overworld.getDataStorage().computeIfAbsent(factory, NAME).database();
+        Path world = overworld.getServer().getWorldPath(LevelResource.ROOT);
+        Path directory = DatabasePaths.serverCache().resolve(DatabasePaths.worldId(world));
+        return overworld.getDataStorage().computeIfAbsent(factory, NAME).database(directory);
     }
 
     ServerDatabaseRegistryImpl database() {
+        return database(DatabasePaths.serverCache());
+    }
+
+    private ServerDatabaseRegistryImpl database(Path cacheDirectory) {
         if (database == null) {
-            var restored = new ServerDatabaseRegistryImpl();
+            var restored = new ServerDatabaseRegistryImpl(cacheDirectory);
             if (pending != null) restore(pending, restored);
             database = restored;
             pending = null;

@@ -12,7 +12,9 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * {@link RegisterDatabase} 类下属的公开数据获取方法，随所属类选择版本。
- * 网络接收端和请求桩按读取键调用。需要 Java 实例的逻辑留在模块内部，
+ * 注册桥以所属类的注册键和方法内部键组成完整读取键。网络接收端和请求桩均使用完整键。
+ * 例如注册键 {@code role} 下的 {@code health} 对应 {@code role:health}。
+ * 需要 Java 实例的逻辑留在模块内部，
  * 通过 {@link Module#get} 取用，不使用此注解导出实例。
  *
  * <p>注册桥只接受与 {@link Read} 或 {@link Watch} 匹配的实例方法。业务方法只声明
@@ -54,7 +56,7 @@ public @interface DataGetter {
         R read(T storage, DataObject args, DirtyMarkTransfer dirty);
     }
 
-    /** 完整的数据获取键，例如 role.health。 */
+    /** 当前存储内唯一的非空白内部键，例如 {@code health}。不重复填写所属类的注册键。 */
     String key();
 
     /**

@@ -4,7 +4,7 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.lang.ref.WeakReference;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -18,7 +18,8 @@ import java.util.function.BooleanSupplier;
  * 立即停用相关监听。不同调用方需要独立置净时，不应共用一个标记。
  */
 public final class DirtyMarkTransfer {
-    private final AtomicBoolean dirty = new AtomicBoolean();
+    // 最低位表示脏状态，高位记录变更代次，避免异步读取后的置净吞掉后续通知。
+    private final AtomicLong state = new AtomicLong();
     private final Link link;
 
     public DirtyMarkTransfer() {
@@ -33,18 +34,22 @@ public final class DirtyMarkTransfer {
      * 置脏。已脏时保持脏状态。数据源在变更提交并释放写锁后调用，不触发读取。
      */
     public void markDirty() {
-        dirty.set(true);
+        state.updateAndGet(value -> (value + 2) | 1L);
         if (link != null) link.forward();
     }
 
     /**
-     * 由持有方原子地取出原状态并置净。返回 true 时开始刷新整组数据。
+     * 由持有方原子地取出原状态并置净。采用先置净再刷新的调用方在返回 true 时开始刷新整组数据。
      * 置净之后到达的新变更留给下一轮，刷新成功后无需再置净，失败时应重新置脏。
+     *
+     * <p>文件读取采用先刷新后置净。调用方通过 {@link #isDirty()} 判断是否需要刷新，
+     * 通过 {@link DatabaseRegistry#readFile} 原样传入同一个标记。整组读取并应用成功后，
+     * 调用 {@link DatabaseRegistry#markCleanIfCurrent} 确认版本，避免清除读取期间收到的新通知。
      *
      * @return 置净前为脏时返回 true，原本为净时返回 false
      */
     public boolean markClean() {
-        return dirty.getAndSet(false);
+        return (state.getAndUpdate(value -> value & ~1L) & 1L) != 0;
     }
 
     /**
@@ -53,12 +58,21 @@ public final class DirtyMarkTransfer {
      * @return 自创建或最近一次置净以来，至少收到过一次置脏时返回 true
      */
     public boolean isDirty() {
-        return dirty.get();
+        return (state.get() & 1L) != 0;
     }
 
     /** 注册表内部的弱连接。读取成功前暂存变化，失效的绑定不能再通知调用方。 */
     @ApiStatus.Internal
     public static final class Link {
+        /** 仅供文件读取在不替换原标记的情况下确认整组交付。 */
+        public static long generation(DirtyMarkTransfer mark) {
+            return mark.state.get() & ~1L;
+        }
+
+        public static boolean confirm(DirtyMarkTransfer mark, long generation) {
+            return mark.state.compareAndSet(generation | 1L, generation) || mark.state.get() == generation;
+        }
+
         private final WeakReference<DirtyMarkTransfer> target;
         private final BooleanSupplier valid;
         private final DirtyMarkTransfer source = new DirtyMarkTransfer(this);

@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.api.database;
 
+import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.util.Side;
@@ -16,21 +17,22 @@ import java.lang.annotation.Target;
  *
  * <p>例如代码页库可以提供接收文件名、直接返回代码页对象的 load 方法。
  * 对外提供快照的下属方法标注 {@link DataGetter}，可按需接收 {@link DirtyMarkTransfer}。
- * 未声明任何数据获取方法的存储类也可独立注册和按接口取用。
+ * 本地文件来源实现 {@link FileSource}，与其他存储平级登记。标有 {@link Bake} 的方法
+ * 随所属存储的新实例就绪各触发一次。未声明任何数据获取方法的存储类也可按接口取用。
  *
  * <p>自动注册按逻辑端及模块键选择 {@link org.blackhuhu.commandsystem.api.util.version.Version}
  * 胜出类。注册桥只向本端 {@link DatabaseRegistry} 主表登记一次。
  * {@link ModuleHandle} 的归属和创建时机如下。
  * <ul>
- *     <li>客户端每个注册键一份，供本客户端的界面和本地方法共用。</li>
- *     <li>服务端仅为账号实际访问的注册键创建句柄。同一账号复用，不同账号独立。</li>
+ *     <li>客户端按需创建，每个注册键一份，供本客户端的界面和本地方法共用。</li>
+ *     <li>服务端在获准的账号范围内按需创建。同一账号复用，不同账号独立。</li>
  * </ul>
  * 单人游戏的客户端和内置服务端也相互独立。需要隔离的状态应保存在实例字段中。
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
 public @interface RegisterDatabase {
-    /** 存储实例的注册键，供所属数据库的 has 和 get 使用，与数据获取键分开。 */
+    /** 非空白且不含冒号的数据库注册键，同时作为完整读取键的前缀。 */
     String key();
 
     /**

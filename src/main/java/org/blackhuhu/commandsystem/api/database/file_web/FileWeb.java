@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.api.database.file_web;
 
+import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.module.Module;
 
@@ -12,9 +13,14 @@ import java.util.Optional;
  * 同一文件只建一个节点、监听一次。客户端、内置服务端和不同服务器运行时彼此独立。
  * 单个账号入口的释放不能清空共享图。文件网不保存账号状态。
  *
- * <p>路径在本端允许读取的资源根内解析。以来源、包根和规范化路径确定文件身份。
- * import 相对于引用文件解析，不能越出所属包根。以下方法不作为跨端文件读取入口。
+ * <p>入口路径采用 {@code 注册键:内部键}，例如 {@code controlPack:pages/main.html}
+ * 或 {@code command_system:pages/main.html}。读盘统一通过 {@link DatabaseRegistry#readFile}，
+ * 由数据库按注册键选择来源。import 路径相对于引用文件解析，继承其来源和实际包根，
+ * 不得切换来源或越出包根。以下方法不作为跨端文件读取入口。
  * 路径为空白或格式非法时抛出 {@link IllegalArgumentException}，越界时抛出 {@link SecurityException}。
+ *
+ * <p>按来源、实际包根和规范化路径确定文件身份。后台读取保留发起时的绑定，
+ * 交付前复核账号和选包。旧绑定失效后不得交付旧结果，也不影响其他账号仍可访问的节点。
  */
 public interface FileWeb extends Module {
     /** 数据库存储键。 */
@@ -25,7 +31,7 @@ public interface FileWeb extends Module {
 
     /**
      * 持有一次入口。首次访问按后缀解析文件并构建可达的依赖图，已有节点直接复用。
-     * 同一路径并发首次访问共享一次成功构建。普通依赖也可以同时成为入口。
+     * 同一实际文件并发首次访问共享一次成功构建。普通依赖也可以同时成为入口。
      * 每次成功调用都须用返回的节点配对调用 {@link #releaseRoot(WebNode)}。
      *
      * @throws IOException 文件或依赖读取、解析失败。保留旧图，不增加持有次数，不遗留新监听

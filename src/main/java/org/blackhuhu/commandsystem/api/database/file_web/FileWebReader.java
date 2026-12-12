@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.api.database.file_web;
 
+import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 
 import java.util.concurrent.CompletionStage;
@@ -11,8 +12,9 @@ import java.util.concurrent.CompletionStage;
  */
 public interface FileWebReader extends FileWeb {
     /**
-     * 首次读取和后续刷新均由最终调用方发起。文件网请求入口及各级依赖，
-     * 每次都传入调用方的同一个标记。即使复用已有图，也要为新标记登记依赖。
+     * 首次读取和后续刷新均由最终调用方发起。文件网通过 {@link DatabaseRegistry#readFile}
+     * 请求入口及各级依赖，例如 {@code database.readFile("controlPack:pages/main.html", dirty)}。
+     * 每次都将调用方的同一个标记原样传给实际监听者。即使复用已有图或命中缓存，也要为新标记登记依赖。
      * 同一标记重复读取同一目标不增加监听次数。读取本身不重复持有入口。
      *
      * <p>按文件快照解析正文，重建有变化的节点和引用关系。
@@ -24,7 +26,8 @@ public interface FileWebReader extends FileWeb {
      * 断开引用后才解除对应来源的监听。
      * 多个标记共用节点时，一个调用方的读取、置净或退出不影响其他调用方。
      * 失败时保留上次成功的图和监听，记录 {@link WebNode#updateError()}，本次读取异常完成。
-     * 置净和失败重试由调用方按 {@link DirtyMarkTransfer#markClean()} 的约定处理。
+     * 调用方按自身周期检查 {@link DirtyMarkTransfer#isDirty()}，整组读取并应用成功后调用
+     * {@link DatabaseRegistry#markCleanIfCurrent}。失败或仍有未交付的变化时，下个周期再试。
      *
      * @param root 当前文件网已持有的入口
      * @param dirty 调用方强持有的标记，文件网和数据源仅弱引用。传 null 只读取本次数据

@@ -1,15 +1,16 @@
 package org.blackhuhu.commandsystem.network.database;
 
+import com.google.common.hash.Hashing;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
+import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
-import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
@@ -28,6 +29,7 @@ import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
+import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionClient;
 import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionServer;
@@ -40,7 +42,9 @@ import org.blackhuhu.commandsystem.util.Side;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Path;
 import java.util.IdentityHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -170,7 +174,7 @@ public final class DatabaseNetwork {
             database = AccountSavedData.open(server.overworld(), objects);
             AutoRegistryHandler.installDatabase(Side.SERVER, database);
             try {
-                files = new FileWebRuntime(FMLPaths.CONFIGDIR.get().resolve("command_system"),
+                files = new FileWebRuntime(DatabasePaths.root(),
                         server::getResourceManager, AutoRegistryHandler.createWebNodeFactories(Side.SERVER));
                 database.attachFileWeb(files);
                 construction = new ConstructionServer(database, objects);
@@ -246,7 +250,7 @@ public final class DatabaseNetwork {
             database = new ClientDatabaseRegistryImpl(objects, this::send);
             AutoRegistryHandler.installDatabase(Side.CLIENT, database);
             try {
-                files = new FileWebRuntime(FMLPaths.CONFIGDIR.get().resolve("command_system"),
+                files = new FileWebRuntime(DatabasePaths.root(),
                         () -> net.minecraft.client.Minecraft.getInstance().getResourceManager(),
                         AutoRegistryHandler.createWebNodeFactories(Side.CLIENT));
                 database.attachFileWeb(files);
@@ -278,7 +282,29 @@ public final class DatabaseNetwork {
         void connect(ICommonPacketListener listener) {
             if (channel != null && channel.listener == listener) return;
             disconnect(null);
+            database.connect(cacheDirectory(listener));
             channel = new DatabaseChannel(listener, DatabasePayload.TO_SERVER, objects);
+        }
+
+        /** 本地连接按实际存档隔离。跨端连接只把服务器地址摘要用作目录名。 */
+        private static Path cacheDirectory(ICommonPacketListener listener) {
+            Connection connection = listener.getConnection();
+            Path client = DatabasePaths.clientCache();
+            if (connection.isMemoryConnection()) {
+                var server = net.minecraft.client.Minecraft.getInstance().getSingleplayerServer();
+                if (server != null) {
+                    return client.resolve(DatabasePaths.worldId(server.getWorldPath(LevelResource.ROOT)));
+                }
+            }
+            var info = listener instanceof net.minecraft.client.multiplayer.ClientPacketListener packets
+                    ? packets.getServerData() : null;
+            String address = info == null ? null : info.ip;
+            if (address == null || address.isBlank()) {
+                var remote = connection.getRemoteAddress();
+                address = remote == null ? UUID.randomUUID().toString() : remote.toString();
+            }
+            String id = Hashing.sha256().hashUnencodedChars(address.strip().toLowerCase(Locale.ROOT)).toString();
+            return client.resolve(id);
         }
 
         void disconnect(Connection connection) {

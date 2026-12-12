@@ -21,7 +21,7 @@ import java.util.WeakHashMap;
 class FileNode<T> implements WebNode<T> {
     final FileWebRuntime owner;
     final WebNodeFactory<T> factory;
-    private final String path;
+    final String canonical;
     final Path watched;
     final Set<Branch<?>> parents = new LinkedHashSet<>();
     final Set<DirtyMarkTransfer> listeners = Collections.newSetFromMap(new WeakHashMap<>());
@@ -33,7 +33,7 @@ class FileNode<T> implements WebNode<T> {
 
     private FileNode(FileWebRuntime owner, String path, WebNodeFactory<T> factory) {
         this.owner = owner;
-        this.path = path;
+        this.canonical = path;
         this.factory = factory;
         watched = FileSources.watchedFile(path);
     }
@@ -43,7 +43,7 @@ class FileNode<T> implements WebNode<T> {
                 ? new Branch<>(owner, path, imports) : new FileNode<>(owner, path, factory);
     }
 
-    @Override public String path() { return path; }
+    @Override public String path() { return FileWebRuntime.FILE_PREFIX + canonical; }
 
     @Override
     public Set<ImportWebNode<?>> parents() {
@@ -57,7 +57,7 @@ class FileNode<T> implements WebNode<T> {
     @Override
     public WebNode.Snapshot<T> read(DirtyMarkTransfer dirty) {
         synchronized (owner) {
-            if (snapshot == null) throw new IllegalStateException("节点已回收 " + path);
+            if (snapshot == null) throw new IllegalStateException("节点已回收 " + path());
             if (dirty != null) listeners.add(dirty);
             return snapshot;
         }

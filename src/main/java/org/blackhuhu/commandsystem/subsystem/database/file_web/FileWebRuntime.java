@@ -3,9 +3,12 @@ package org.blackhuhu.commandsystem.subsystem.database.file_web;
 import net.minecraft.server.packs.resources.ResourceProvider;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystem;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNode;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
+import org.blackhuhu.commandsystem.api.util.file_watch.FileWatcher;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
+import org.blackhuhu.commandsystem.util.infrastructure.file_watch.FileWatcherImpl;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -24,10 +27,11 @@ import java.util.function.Supplier;
 
 /** 每个运行时一张图。构建时先按路径占位，再逐个解析，最后在同一次提交中发布数据和双向边。 */
 public final class FileWebRuntime implements AutoCloseable {
+    static final String FILE_PREFIX = CommandSystem.KEY + ":";
     private static final int MAX_NODES = 4096;
     private static final int MAX_IMPORTS = 256;
     private final FileSources files;
-    private final FileWatches watches = new FileWatches();
+    private final FileWatcher watches = new FileWatcherImpl();
     private final Function<String, WebNodeFactory<?>> factories;
     private final Map<String, FileNode<?>> nodes = new LinkedHashMap<>();
     private boolean closed;
@@ -42,19 +46,27 @@ public final class FileWebRuntime implements AutoCloseable {
         if (closed) throw new IllegalStateException("文件网已关闭");
     }
 
+    /** 仅在入口拆分数据库键。ZIP、资源命名空间、盘符中的冒号由原有文件来源解析。 */
+    private String canonical(String key) {
+        if (key == null || !key.startsWith(FILE_PREFIX)) {
+            throw new IllegalArgumentException("文件网不支持该来源或缺少注册键 " + key);
+        }
+        return files.normalize(key.substring(FILE_PREFIX.length()));
+    }
+
     synchronized Optional<WebNode<?>> find(String path) {
         checkOpen();
-        return Optional.ofNullable(nodes.get(files.normalize(path)));
+        return Optional.ofNullable(nodes.get(canonical(path)));
     }
 
     synchronized byte[] read(String path) throws IOException {
         checkOpen();
-        return files.read(files.normalize(path));
+        return files.read(canonical(path));
     }
 
     synchronized WebNode<?> retain(String path, Class<?> type) throws IOException {
         checkOpen();
-        String id = files.normalize(path);
+        String id = canonical(path);
         FileNode<?> root = nodes.get(id);
         if (root == null) root = newNode(id);
         if (type != null && !type.equals(root.factory.type())) {
@@ -88,7 +100,7 @@ public final class FileWebRuntime implements AutoCloseable {
 
         private FileNode<?> enqueue(FileNode<?> node) throws IOException {
             if (nodes.size() + pending.size() >= MAX_NODES) throw new IOException("文件网节点数超过 " + MAX_NODES);
-            pending.put(node.path(), node);
+            pending.put(node.canonical, node);
             queue.add(node);
             return node;
         }
@@ -118,9 +130,9 @@ public final class FileWebRuntime implements AutoCloseable {
         }
 
         private <T> void prepare(FileNode<T> node) throws IOException {
-            String path = node.path();
+            String path = node.canonical;
             if (node.watched != null && attempted.add(node.watched)) watches.watch(node.watched);
-            T data = Objects.requireNonNull(node.factory.parse(path, files.read(path)), "工厂返回空数据");
+            T data = Objects.requireNonNull(node.factory.parse(node.path(), files.read(path)), "工厂返回空数据");
             node.factory.type().cast(data);
             var links = new LinkedHashMap<String, WebNode<?>>();
             if (node.factory instanceof WebNodeFactory.WithImports<T> factory) {
@@ -250,20 +262,13 @@ public final class FileWebRuntime implements AutoCloseable {
             if (closed) return;
             var events = watches.poll();
             if (events.isEmpty()) return;
-            var batch = nodes.values().stream().filter(node -> affected(node.watched, events)
-                    || node.retryFiles.stream().anyMatch(path -> affected(path, events))).toList();
+            var batch = nodes.values().stream().filter(node -> (node.watched != null && events.contains(node.watched))
+                    || node.retryFiles.stream().anyMatch(events::contains)).toList();
             if (batch.isEmpty()) return;
             dirty = new HashSet<>();
             refresh(batch, dirty);
         }
         dirty.forEach(DirtyMarkTransfer::markDirty);
-    }
-
-    private static boolean affected(Path file, Set<Path> events) {
-        for (Path current = file; current != null; current = current.getParent()) {
-            if (events.contains(current)) return true;
-        }
-        return false;
     }
 
     /** 资源管理器替换完成后，重新读取当前在网的资源。 */
@@ -285,7 +290,7 @@ public final class FileWebRuntime implements AutoCloseable {
             closed = true;
             for (var node : nodes.values()) node.holds = 0;
             sweep(dirty);
-            watches.retain(Set.of());
+            watches.close();
         }
         dirty.forEach(DirtyMarkTransfer::markDirty);
     }

@@ -3,13 +3,15 @@ package org.blackhuhu.commandsystem.api;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DirtyListeners;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.server.DatabaseSession;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 
 import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
@@ -69,11 +71,11 @@ public final class DatabaseCheck {
     }
 
     private static void register(DatabaseRegistry database) {
-        database.registerDatabaseMethod("role", new ModuleHandle<>(Role.class));
-        database.registerDataGetter("role.id", "role", Role::identity);
-        database.registerDataGetter("role.health", "role", Role::health);
-        database.registerAsyncDataGetter("role.armor", "role", Role::armor);
-        database.registerAsyncDataGetter("role.wait", "role", Role::waitForUpdate);
+        database.registerDatabaseMethod("role", () -> Role.class);
+        database.registerDataGetter("role:id", Role::identity);
+        database.registerDataGetter("role:health", Role::health);
+        database.registerAsyncDataGetter("role:armor", Role::armor);
+        database.registerAsyncDataGetter("role:wait", Role::waitForUpdate);
         database.init(EMPTY);
     }
 
@@ -88,6 +90,7 @@ public final class DatabaseCheck {
     public static void main(String[] args) {
         localReads();
         accounts();
+        cacheBindings();
         network();
         accountBindings();
         duringFirstRead();
@@ -103,36 +106,36 @@ public final class DatabaseCheck {
         register(client);
         var dirty = new DirtyMarkTransfer();
         check(!dirty.isDirty() && !dirty.markClean(), "新标记应为净");
-        reject(UnsupportedOperationException.class, () -> result(client.read("role.id", EMPTY, dirty)));
+        reject(UnsupportedOperationException.class, () -> result(client.read("role:id", EMPTY, dirty)));
         check(CREATED.get() == before, "不支持监听时无需创建实例");
-        int retired = result(client.read("role.id", EMPTY)).getInt("instance");
+        int retired = result(client.read("role:id", EMPTY)).getInt("instance");
         check(client.release("role"), "无订阅且空闲的实例应可释放");
-        var snapshot = result(client.read("role.health", EMPTY, dirty));
+        var snapshot = result(client.read("role:health", EMPTY, dirty));
         Role role = role(client);
         check(snapshot.getInt("instance") == role.id && role.id != retired, "释放后的 get 与 read 应共用重建的实例");
-        result(client.read("role.health", EMPTY, dirty));
+        result(client.read("role:health", EMPTY, dirty));
         check(role.healthChanges.size() == 1, "重复登记同一标记应去重");
         role.changeHealth(90);
         role.changeHealth(75);
         check(!client.release("role"), "仍有本地订阅时不能释放实例");
-        result(client.read("role.armor", EMPTY, dirty));
+        result(client.read("role:armor", EMPTY, dirty));
         check(dirty.isDirty() && dirty.isDirty() && dirty.markClean() && !dirty.markClean(),
                 "连续置脏合并，读取与查询不置净");
         role.armorChanges.markDirty();
         check(dirty.markClean(), "标记已经脏时也应登记其他目标");
-        check(result(client.read("role.health", EMPTY)).getInt("health") == 75, "普通读取取得最新快照");
+        check(result(client.read("role:health", EMPTY)).getInt("health") == 75, "普通读取取得最新快照");
         role.changeHealth(60);
         check(dirty.markClean(), "置净和普通读取不取消监听");
         var later = new DirtyMarkTransfer();
         role.armorResult = new CompletableFuture<>();
-        var firstRead = client.read("role.armor", EMPTY, later);
+        var firstRead = client.read("role:armor", EMPTY, later);
         role.armorChanges.markDirty();
         role.armorResult.complete(EMPTY);
         result(firstRead);
         check(later.markClean(), "取得快照到首次异步交付之间的变化不能漏报");
         var failed = new DirtyMarkTransfer();
         role.armorResult = new CompletableFuture<>();
-        var failedRead = client.read("role.armor", EMPTY, failed);
+        var failedRead = client.read("role:armor", EMPTY, failed);
         role.armorResult.completeExceptionally(new IllegalStateException("读取失败"));
         reject(IllegalStateException.class, () -> result(failedRead));
         role.armorChanges.markDirty();
@@ -153,7 +156,7 @@ public final class DatabaseCheck {
         DataObject first = account(player, a);
         check(server.accountByPlayer(player).isEmpty() && server.storageByAccount(a).isEmpty(), "未登记应返回空");
         reject(SecurityException.class, () -> role(server));
-        reject(SecurityException.class, () -> result(server.read("role.id", EMPTY)));
+        reject(SecurityException.class, () -> result(server.read("role:id", EMPTY)));
         reject(IllegalArgumentException.class, () -> server.putAccount(a, first.without("playerId")));
         reject(IllegalArgumentException.class, () -> server.putAccount(b, first));
         check(server.account(a).isEmpty() && server.accountByPlayer(player).isEmpty(), "写入失败应保留两个索引");
@@ -181,10 +184,10 @@ public final class DatabaseCheck {
         server.bindAccount(player, a);
         check(bound.account() == updated && server.accountByPlayer(player).orElseThrow() == updated
                 && role(bound) == original, "刷新资料和重复选中当前账号不会使绑定或存储失效");
-        check(result(bound.read("role.id", EMPTY)).values().size() == 1, "读取函数的业务参数不含账号资料");
-        var waiting = bound.read("role.wait", EMPTY);
+        check(result(bound.read("role:id", EMPTY)).values().size() == 1, "读取函数的业务参数不含账号资料");
+        var waiting = bound.read("role:wait", EMPTY);
         var oldMark = new DirtyMarkTransfer();
-        result(bound.read("role.health", EMPTY, oldMark));
+        result(bound.read("role:health", EMPTY, oldMark));
         check(!bound.release("role"), "异步读取未完成时禁止释放实例");
         server.bindAccount(player, b);
         Role next = role(server.forPlayer(player));
@@ -202,6 +205,75 @@ public final class DatabaseCheck {
         server.close();
     }
 
+    /** 同一个固定版本的来源，每次实际加载返回不同编号，便于区分命中和重读。 */
+    private static final class MemorySource implements Cache.Source<Integer> {
+        final Stamp stamp = new ProducerStamp();
+        final AtomicInteger loads = new AtomicInteger();
+        final CompletableFuture<Void> started = new CompletableFuture<>();
+        final CompletableFuture<Void> resume = new CompletableFuture<>();
+
+        @Override public Stamp stamp() { return stamp; }
+
+        @Override public CompletionStage<Integer> load(Stamp expected) {
+            int id = loads.incrementAndGet();
+            started.complete(null);
+            return resume.thenApply(ignored -> id);
+        }
+    }
+
+    private static MemorySource changeDuringLoad(Cache view, Runnable change) {
+        var source = new MemorySource();
+        var pending = view.read(source);
+        result(source.started);
+        check(!pending.toCompletableFuture().isDone(), "切换前缓存请求仍在加载");
+        change.run();
+        source.resume.complete(null);
+        reject(IllegalStateException.class, () -> result(pending));
+        reject(IllegalStateException.class, () -> result(view.read(source)));
+        check(source.loads.get() == 1, "旧缓存视图不能再次加载来源");
+        return source;
+    }
+
+    private static void cacheBindings() {
+        try (var server = new ServerDatabaseRegistryImpl()) {
+            register(server);
+            UUID player = UUID.randomUUID(), a = UUID.randomUUID(), b = UUID.randomUUID();
+            reject(SecurityException.class, server::cache);
+            reject(SecurityException.class, () -> server.forPlayer(player).cache());
+            var link = new Link(server, player);
+            try (var client = link.client; var session = link.session) {
+                changeDuringLoad(client.cache(), () -> {
+                    server.putAccount(a, account(player, a));
+                    link.pump();
+                });
+                server.putAccount(b, account(player, b));
+                var first = server.forPlayer(player);
+                var view = first.cache();
+                var shared = new MemorySource();
+                shared.resume.complete(null);
+                check(result(view.read(shared)) == 1
+                        && result(server.storageByAccount(a).orElseThrow().cache().read(shared)) == 1,
+                        "同账号的不同入口共享内存命中");
+                var late = changeDuringLoad(view, () -> {
+                    changeDuringLoad(client.cache(), () -> {
+                        server.bindAccount(player, b);
+                        link.pump();
+                    });
+                    reject(SecurityException.class, first::cache);
+                    reject(IllegalStateException.class, () -> result(view.read(shared)));
+                    check(result(server.forPlayer(player).cache().read(shared)) == 2, "切号后隔离两个账号的缓存");
+                    server.bindAccount(player, a);
+                    link.pump();
+                });
+                var restored = server.forPlayer(player).cache();
+                check(result(restored.read(shared)) == 1 && shared.loads.get() == 2, "切回账号应复用原有内存结果");
+                check(result(restored.read(late)) == 2, "切回同一账号也不能发布旧绑定的在途结果");
+                var interrupted = changeDuringLoad(client.cache(), client::disconnect);
+                check(result(client.cache().read(interrupted)) == 2, "断连后客户端使用独立的本地缓存");
+            }
+        }
+    }
+
     /** 以两个字节队列模拟每条连接的双向通道，避免依赖同 JVM 下的 Java 对象身份。 */
     private static final class Link {
         final ArrayDeque<byte[]> toServer = new ArrayDeque<>();
@@ -212,10 +284,10 @@ public final class DatabaseCheck {
         Link(ServerDatabaseRegistryImpl server, UUID player) {
             client = new ClientDatabaseRegistryImpl(CODEC, packet -> toServer.add(CODEC.encode(packet)));
             session = new DatabaseSession(server, player, CODEC, packet -> toClient.add(CODEC.encode(packet)));
-            client.registerProxy("role.health", true);
-            client.registerProxy("role.armor", true);
-            client.registerProxy("role.wait", false);
-            client.registerProxy("role.id", false);
+            client.registerProxy("role:health", true);
+            client.registerProxy("role:armor", true);
+            client.registerProxy("role:wait", false);
+            client.registerProxy("role:id", false);
             client.init(EMPTY);
             pump();
         }
@@ -230,7 +302,7 @@ public final class DatabaseCheck {
         }
 
         DataObject read(DirtyMarkTransfer dirty) {
-            var future = client.read("role.health", EMPTY, dirty);
+            var future = client.read("role:health", EMPTY, dirty);
             pump();
             return result(future);
         }
@@ -239,14 +311,14 @@ public final class DatabaseCheck {
     private static void network() {
         var server = new ServerDatabaseRegistryImpl();
         register(server);
-        server.exposeCommon("role.health");
-        server.exposeCommon("role.wait");
+        server.exposeCommon("role:health");
+        server.exposeCommon("role:wait");
         UUID player = UUID.randomUUID(), a = UUID.randomUUID(), b = UUID.randomUUID();
         server.putAccount(a, account(player, a));
         server.putAccount(b, account(player, b));
         var link = new Link(server, player);
         int before = CREATED.get();
-        var forbidden = link.client.read("role.id", EMPTY);
+        var forbidden = link.client.read("role:id", EMPTY);
         link.pump();
         reject(SecurityException.class, () -> result(forbidden));
         check(CREATED.get() == before, "客户端伪造的代理不能加载私有存储");
@@ -266,7 +338,7 @@ public final class DatabaseCheck {
         first.changeHealth(55);
         link.pump();
         check(dirty.markClean(), "跨端订阅在第一次通知后继续有效");
-        var pending = link.client.read("role.wait", EMPTY);
+        var pending = link.client.read("role:wait", EMPTY);
         link.pump();
         check(!pending.toCompletableFuture().isDone(), "异步请求尚未交付");
         server.bindAccount(player, b);
@@ -280,7 +352,7 @@ public final class DatabaseCheck {
         second.changeHealth(75);
         link.pump();
         check(dirty.markClean(), "切号后可建立新订阅");
-        var interrupted = link.client.read("role.wait", EMPTY);
+        var interrupted = link.client.read("role:wait", EMPTY);
         link.pump();
         link.client.disconnect();
         link.session.close();
@@ -336,16 +408,16 @@ public final class DatabaseCheck {
     private static void duringFirstRead() {
         var server = new ServerDatabaseRegistryImpl();
         register(server);
-        server.exposeCommon("role.armor");
+        server.exposeCommon("role:armor");
         UUID player = UUID.randomUUID(), id = UUID.randomUUID();
         var link = new Link(server, player);
-        reject(SecurityException.class, () -> result(link.client.read("role.armor", EMPTY)));
+        reject(SecurityException.class, () -> result(link.client.read("role:armor", EMPTY)));
         server.forPlayer(player).putAccount(id, account(player, id));
         link.pump();
         Role source = role(server.forPlayer(player));
         source.armorResult = new CompletableFuture<>();
         var mark = new DirtyMarkTransfer();
-        var read = link.client.read("role.armor", EMPTY, mark);
+        var read = link.client.read("role:armor", EMPTY, mark);
         link.pump();
         source.armorChanges.markDirty();
         link.pump();
@@ -368,7 +440,7 @@ public final class DatabaseCheck {
     private static void unsubscribe() {
         var server = new ServerDatabaseRegistryImpl();
         register(server);
-        server.exposeCommon("role.health");
+        server.exposeCommon("role:health");
         UUID player = UUID.randomUUID(), id = UUID.randomUUID();
         server.putAccount(id, account(player, id));
         var link = new Link(server, player);

@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.api.database.data_base_server;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
+import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 
@@ -14,15 +15,16 @@ import java.util.UUID;
  * 一个玩家同一时刻只选中一个账号。切号后，原账号仍可按账号 UUID 查询。
  * 账号 UUID 由服务端分配，玩家 UUID 取自已验证的会话，两者均不使用 {@link DataObject#revision()}。
  *
- * <p>服务端主表按存储键保存注册类型，按读取键保存所属存储键和未绑定的读取方法。
+ * <p>服务端主表按注册键保存存储类型的延迟解析入口及 {@link Bake} 方法声明，
+ * 按完整读取键保存未绑定的数据获取方法。主表初始化不创建账号库或执行账号烘焙。
  * 建立索引和切换绑定不复制主表。两条查询路径都按快照中的账号 UUID 定位存储。
- * 第一次获准通过 get 或 read 命中本地存储键时才为该账号
- * 建立一份 {@link DatabaseRegistry}，其中只为本次命中的存储键创建 {@link ModuleHandle}。
- * 后续命中已有句柄直接复用，缺少的键按需从主表取得类型并创建独立句柄。
- * 不同账号或服务器不共用句柄和实例。更新账号快照不替换已创建的存储。
+ * 首次获准访问缓存或通过 get、业务读取、文件读取或烘焙命中本地存储时，
+ * 为该账号建立一份带独立缓存的 {@link DatabaseRegistry}。账号库初始化不触发烘焙。
+ * 每个存储按需创建 {@link ModuleHandle}，新实例首次初始化成功后只触发该实例的烘焙方法。
+ * 不同账号或服务器不共用句柄、实例或缓存。更新账号快照不替换已创建的存储。
  *
- * <p>宿主按已验证的调用来源绑定本次访问的账号。{@link Module#get}、{@link #read(String, DataObject)}
- * 和 {@link Module#release} 都限定在该账号内。同一账号、同一存储键的并发首次访问共享一个句柄。
+ * <p>宿主按已验证的调用来源绑定本次访问的账号。模块访问、{@link #cache()}、文件和业务读取
+ * 都限定在该账号内。同一账号、同一存储键的并发首次访问共享一个句柄。
  * 客户端发起的读取和监听只允许命中 COMMON 入口，交付结果前按账号过滤字段。
  * 服务端网络接收方作为本地调用者，在订阅有效期间持有该订阅的本地脏标记。发送变更信号前复核
  * 账号绑定和权限，取消订阅、绑定失效或断连时停止转发并释放该标记。
