@@ -20,6 +20,12 @@ public final class LuaCodePageImpl implements LuaCodePage {
     int holds;
     int refs;
     volatile Throwable error;
+    // 同一发布批次的父页、子页共享失败标记，任一相关文件修正后才重新尝试编译。
+    DirtyMarkTransfer failedBatch;
+
+    boolean needsUpdate() {
+        return dirty.isDirty() || error != null && (failedBatch == null || failedBatch.isDirty());
+    }
 
     LuaCodePageImpl(LuaCodeLibraryImpl library, ImportWebNode<LuaFileDetail> node) {
         this.library = library;

@@ -11,6 +11,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Cobalt 调用片段。协程切换时 current 跟随最深层的协程，线程只在一个执行片段内绑定。 */
 public final class LuaSlice {
+    static final int WORKER_SLICE = 16_000;
+    private static final int MAX_CALL_POLLS = 1024 * WORKER_SLICE;
     private final LuaState state;
     private final LuaThread root;
     private final AtomicBoolean leased = new AtomicBoolean();
@@ -28,6 +30,7 @@ public final class LuaSlice {
     }
 
     private int slice = -1;
+    private int callPolls;
     public void sliceBudget(int checks) { slice = checks; }
 
     public boolean pollInterrupt() {
@@ -39,6 +42,8 @@ public final class LuaSlice {
             return true;
         }
         if (slice >= 0 && slice-- == 0) return true;
+        // 按实际 VM 检查次数结算，挂起、串行移交和恢复都不重置累计量。
+        if (++callPolls > MAX_CALL_POLLS) return true;
         if (pollsLeft < 0) return interrupted;
         if (pollsLeft > 0) {
             --pollsLeft;
@@ -163,6 +168,7 @@ public final class LuaSlice {
             try {
                 // VM 中断返回 null，恢复时需重入被打断的子协程。普通 yield 回到根协程。
                 Varargs result = LuaThread.run(current, args);
+                if (callPolls > MAX_CALL_POLLS) throw new IllegalStateException("Lua 调用超过累计执行限额");
                 if (result != null) current = root;
                 return result;
             } finally {

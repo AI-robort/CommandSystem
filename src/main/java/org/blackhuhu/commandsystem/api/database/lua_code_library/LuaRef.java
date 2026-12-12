@@ -180,7 +180,7 @@ public interface LuaRef extends AutoCloseable {
         List<DataValue> arguments();
     }
 
-    /** 一次实际执行。游戏内挂起时保留现场，跨存档只保留原调用请求并创建新帧。 */
+    /** 一次已接收调用的句柄。排队时尚未创建协程，挂起时保留现场，跨存档只保留原调用请求。 */
     interface Frame {
         /** 产生本帧的原始调用请求。 */
         Invocation invocation();

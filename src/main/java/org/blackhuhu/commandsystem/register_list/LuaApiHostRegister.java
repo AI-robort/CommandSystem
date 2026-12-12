@@ -223,6 +223,10 @@ public final class LuaApiHostRegister implements AutoRegistry.VersionedRegistryH
     }
 
     private static List<?> list(DataValue value, DataCodecRegistry<LuaValue> codecs, Function<DataValue, Object> read) {
+        // Lua 的 {} 没有列表/映射标记。只有签名明确要求列表时，才把空映射解释为空列表。
+        if (DataTypes.OBJECT.equals(value.type()) && codecs.toJava(value, DataObject.class).values().isEmpty()) {
+            return new ArrayList<>();
+        }
         List<?> inputs = codecs.toJava(value, List.class);
         var result = new ArrayList<>(inputs.size());
         for (Object item : inputs) result.add(read.apply((DataValue) item));

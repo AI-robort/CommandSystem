@@ -8,6 +8,7 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaRef;
+import org.blackhuhu.commandsystem.auto_register.data_object_type_register.BuiltinCodecs;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -16,9 +17,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/** 双端共用的存档格式。只记录按导入路径分开的值树和原始调用，不序列化虚拟机。 */
+/** 双端共用的值树和原始调用。版本 2 增加平滑关闭标记和在途调用的指令回执。 */
 public final class LuaSaveCodec {
-    private static final int FORMAT = 1;
+    private static final int FORMAT = 2;
 
     private LuaSaveCodec() {}
 
@@ -30,6 +31,7 @@ public final class LuaSaveCodec {
             if (!id.equals(ref.refKey())) throw new IllegalArgumentException("Lua Ref 存档键不一致");
             var tag = new CompoundTag();
             tag.putUUID("id", id);
+            tag.putBoolean("closing", LuaSnapshots.Ref.isClosing(ref));
             tag.put("nodes", encodeTree(ref.root(), objects));
             refs.add(tag);
         });
@@ -47,6 +49,14 @@ public final class LuaSaveCodec {
             for (String name : call.aliases()) aliases.add(StringTag.valueOf(name));
             tag.put("aliases", aliases);
             tag.putByteArray("arguments", objects.encode(objects.builder().put("args", call.arguments()).build()));
+            var commands = new ListTag();
+            for (var command : LuaSnapshots.Call.commandsOf(call)) {
+                var step = new CompoundTag();
+                step.putByteArray("input", BuiltinCodecs.utf8(command.input()));
+                if (command.reply() != null) step.putByteArray("reply", objects.encode(command.reply()));
+                commands.add(step);
+            }
+            tag.put("commands", commands);
             calls.add(tag);
         }
         result.put("calls", calls);
@@ -74,12 +84,17 @@ public final class LuaSaveCodec {
     }
 
     public static LuaCodeLibrary.Snapshot decode(CompoundTag tag, DataObjectCodec objects) {
-        if (tag.getInt("format") != FORMAT) throw new IllegalArgumentException("无法识别 Lua 存档格式");
+        int format = tag.getInt("format");
+        if (format != 1 && format != FORMAT) throw new IllegalArgumentException("无法识别 Lua 存档格式");
         var refs = new LinkedHashMap<UUID, LuaRef.Snapshot>();
         for (var element : list(tag, "refs", Tag.TAG_COMPOUND)) {
             var entry = (CompoundTag) element;
             UUID id = entry.getUUID("id");
-            var ref = new LuaSnapshots.Ref(id, decodeTree(list(entry, "nodes", Tag.TAG_COMPOUND), objects));
+            if (format >= 2 && !entry.contains("closing", Tag.TAG_BYTE)) {
+                throw new IllegalArgumentException("Lua Ref 缺少关闭状态 " + id);
+            }
+            var ref = new LuaSnapshots.Ref(id, decodeTree(list(entry, "nodes", Tag.TAG_COMPOUND), objects),
+                    format >= 2 && entry.getBoolean("closing"));
             if (refs.putIfAbsent(id, ref) != null) throw new IllegalArgumentException("Lua Ref 重复 " + id);
         }
         var calls = new ArrayList<LuaRef.Invocation>();
@@ -88,8 +103,22 @@ public final class LuaSaveCodec {
             var entry = (CompoundTag) element;
             var aliases = list(entry, "aliases", Tag.TAG_STRING).stream().map(Tag::getAsString).toList();
             var arguments = objects.decode(entry.getByteArray("arguments")).getList("args");
+            var commands = new ArrayList<LuaCommandLog.Step>();
+            if (format >= 2) {
+                ListTag steps = list(entry, "commands", Tag.TAG_COMPOUND);
+                if (steps.size() > objects.limits().elements()) throw new IllegalArgumentException("Lua 指令记录过多");
+                for (var item : steps) {
+                    var step = (CompoundTag) item;
+                    if (!step.contains("input", Tag.TAG_BYTE_ARRAY)
+                            || step.contains("reply") && !step.contains("reply", Tag.TAG_BYTE_ARRAY)) {
+                        throw new IllegalArgumentException("Lua 指令记录损坏");
+                    }
+                    commands.add(new LuaCommandLog.Step(BuiltinCodecs.text(step.getByteArray("input")),
+                            step.contains("reply") ? objects.decode(step.getByteArray("reply")) : null));
+                }
+            }
             var call = new LuaSnapshots.Call(entry.getUUID("id"), entry.getUUID("ref"), entry.getString("root"),
-                    aliases, entry.getString("function"), arguments);
+                    aliases, entry.getString("function"), arguments, commands);
             validateCall(refs, call, ids);
             calls.add(call);
         }

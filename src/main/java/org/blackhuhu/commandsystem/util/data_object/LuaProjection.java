@@ -103,7 +103,16 @@ final class LuaProjection {
             throw new IllegalArgumentException("容器转换需要 Lua 表和对象或列表类型");
         }
         try {
-            return registry.fromJava(type, new Reader().container(table, type, 1));
+            return registry.fromJava(type, new Reader(Map.of()).container(table, type, 1));
+        } catch (LuaError e) {
+            throw new IllegalArgumentException("无法遍历 Lua 表", e);
+        }
+    }
+
+    DataValue merge(LuaTable table, Map<LuaTable, DataValue> sources) {
+        try {
+            Object result = new Reader(sources).container(table, null, 1);
+            return registry.fromJava(result);
         } catch (LuaError e) {
             throw new IllegalArgumentException("无法遍历 Lua 表", e);
         }
@@ -113,8 +122,21 @@ final class LuaProjection {
     private final class Reader {
         private final DataObjectCodec.Limits limits = registry.codec().limits();
         private final IdentityHashMap<LuaTable, Boolean> active = new IdentityHashMap<>();
+        private final Map<LuaTable, DataValue> sources;
         private int remaining = limits.elements();
         private int remainingBytes = limits.objectBytes();
+
+        Reader(Map<LuaTable, DataValue> sources) { this.sources = sources; }
+
+        private boolean custom(DataType type) {
+            return !DataTypes.structural(type) && !DataTypes.BOOLEAN.equals(type) && !DataTypes.STRING.equals(type)
+                    && !DataTypes.LONG.equals(type) && !DataTypes.DOUBLE.equals(type);
+        }
+
+        private boolean invisible(DataValue field) {
+            return field.isNull() || !registry.hasLua(field.type())
+                    || custom(field.type()) && registry.toLua(field).orElseThrow().isNil();
+        }
 
         /** 重复引用同一 Lua 字符串时，展开前就限制复制出的总字节数。 */
         private void consumeBytes(int count) {
@@ -127,8 +149,17 @@ final class LuaProjection {
             if (active.put(table, Boolean.TRUE) != null) throw new IllegalArgumentException("Lua 表循环引用");
             try {
                 var pair = table.next(NIL);
-                // 嵌套空表按对象处理。最外层由调用方的完整类型指定。
-                boolean list = expected == null ? pair.first().type() == Constants.TNUMBER : DataTypes.LIST.equals(expected);
+                // 仅原表沿用旧类型和不可见字段。脚本替换整个子表时不从旧路径拷贝数据。
+                DataValue source = sources.get(table);
+                boolean wasList = source != null && DataTypes.LIST.equals(source.type());
+                boolean wasObject = source != null && DataTypes.OBJECT.equals(source.type());
+                if (source != null && !wasList && !wasObject) return registry.fromLua(source.type(), table).orElseThrow();
+                boolean list = expected == null ? (pair.first().isNil() ? wasList : pair.first().type() == Constants.TNUMBER)
+                        : DataTypes.LIST.equals(expected);
+                if (list && wasObject && registry.object(source).values().values().stream().anyMatch(this::invisible)
+                        || !list && wasList && registry.list(source).stream().anyMatch(this::invisible)) {
+                    throw new IllegalArgumentException("改变表类型会丢失不可见字段，请显式替换整个表");
+                }
                 if (list) {
                     int size = 0;
                     int maxIndex = 0;
@@ -143,29 +174,64 @@ final class LuaProjection {
                         maxIndex = Math.max(maxIndex, (int) index);
                         size++;
                     }
-                    // 先校验连续性，不能按不可信的最大下标预分配。
-                    if (size != maxIndex) throw new IllegalArgumentException("Lua 列表不能有空洞");
+                    // 原列表中 Lua 看不见的槽位（含末尾的 nil）仍占用原下标。禁止新增空洞。
+                    var previous = wasList ? registry.list(source) : List.<DataValue>of();
+                    for (int i = previous.size(); i > maxIndex; i--) {
+                        if (invisible(previous.get(i - 1))) { maxIndex = i; break; }
+                    }
+                    if (maxIndex - size > previous.size()) throw new IllegalArgumentException("Lua 列表不能有空洞");
                     List<Object> result = new ArrayList<>(size);
-                    for (int i = 0; i < size; i++) result.add(element(table.rawget(i + 1), depth));
-                    return result;
+                    for (int i = 0; i < maxIndex; i++) {
+                        DataValue old = i < previous.size() ? previous.get(i) : null;
+                        LuaValue item = table.rawget(i + 1);
+                        if (item.isNil()) {
+                            if (old == null || !invisible(old)) throw new IllegalArgumentException("Lua 列表不能有空洞");
+                            if (--remaining < 0) throw new IllegalArgumentException("Lua 列表元素超限");
+                            result.add(old);
+                        } else result.add(element(item, old, depth));
+                    }
+                    return wasList && result.equals(previous) ? source : result;
                 }
+                var previous = wasObject ? registry.object(source).values() : Map.<String, DataValue>of();
                 Map<String, Object> result = new LinkedHashMap<>();
+                for (var entry : previous.entrySet()) {
+                    if (!table.rawget(valueOf(utf8(entry.getKey()))).isNil()) {
+                        result.put(entry.getKey(), entry.getValue());
+                    } else if (invisible(entry.getValue())) {
+                        if (--remaining < 0) throw new IllegalArgumentException("Lua 对象字段超限");
+                        result.put(entry.getKey(), entry.getValue());
+                    }
+                }
                 for (; !pair.first().isNil(); pair = table.next(pair.first())) {
-                    if (--remaining < 0 || result.size() >= limits.fields()) throw new IllegalArgumentException("Lua 对象字段超限");
+                    if (--remaining < 0) throw new IllegalArgumentException("Lua 对象字段超限");
                     if (!(pair.first() instanceof LuaString key) || key.length() == 0 || key.length() > limits.keyBytes()) {
                         throw new IllegalArgumentException("Lua 对象需要有效的字符串键");
                     }
                     consumeBytes(key.length());
-                    result.put(text(luaBytes(key)), element(pair.arg(2), depth));
+                    String name = text(luaBytes(key));
+                    result.put(name, element(pair.arg(2), previous.get(name), depth));
+                    if (result.size() > limits.fields()) throw new IllegalArgumentException("Lua 对象字段超限");
                 }
-                return result;
+                return wasObject && result.equals(previous) ? source : result;
             } finally {
                 active.remove(table);
             }
         }
 
-        private Object element(LuaValue value, int depth) throws LuaError {
+        private Object element(LuaValue value, DataValue previous, int depth) throws LuaError {
             if (value instanceof LuaTable table) return container(table, null, depth + 1);
+            if (previous != null && DataTypes.DOUBLE.equals(previous.type()) && value.type() == Constants.TNUMBER) {
+                // Cobalt 可能将 -0.0 和整数值的 double 投影成整数。未改变的数值沿用原始字节。
+                double old = registry.toLua(previous).orElseThrow().toDouble();
+                double current = value.toDouble();
+                if (old == current || Double.isNaN(old) && Double.isNaN(current)) return previous;
+                return registry.fromLua(DataTypes.DOUBLE, value).orElseThrow();
+            }
+            if (previous != null && custom(previous.type()) && registry.hasLua(previous.type())) {
+                var projected = registry.toLua(previous).orElseThrow();
+                if (projected.equals(value)) return previous;
+                if (projected.type() == value.type()) return registry.fromLua(previous.type(), value).orElseThrow();
+            }
             DataType type = switch (value.type()) {
                 case Constants.TBOOLEAN -> DataTypes.BOOLEAN;
                 case Constants.TSTRING -> {

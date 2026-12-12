@@ -146,10 +146,12 @@ public final class LuaClientCheck {
             check(kernel.functions().byPrefix("flow").contains("sleep")
                     && kernel.functions().byPrefix("command").contains("exec"), "automatic Lua hosts missing");
             for (String name : List.of("arrive", "resume", "worker", "serial")) {
-                kernel.functions().register("probe", name, side, LuaCallable.RunThread.LUA, (context, arguments) -> {
+                LuaFunctionRegistry.Handler observer = (context, arguments) -> {
                     observe(context, name);
                     return CompletableFuture.completedFuture(List.of());
-                });
+                };
+                kernel.functions().register("probe", name, side, LuaCallable.RunThread.LUA,
+                        name.equals("serial") ? LuaFunctionRegistryImpl.serialSafe(observer) : observer);
             }
             try (var first = library.instantiate("probe.lua"); var second = library.instantiate("probe.lua")) {
                 check(first.rootInstance() == second.rootInstance(), "two code templates");

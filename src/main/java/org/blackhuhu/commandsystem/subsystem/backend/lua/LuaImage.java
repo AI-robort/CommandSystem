@@ -75,11 +75,12 @@ public final class LuaImage {
                     Collections.unmodifiableMap(versions), Set.copyOf(methods.keySet()), Set.copyOf(defaults.keySet()));
             var access = access();
             access.writes.forEach((key, write) -> {
-                if (key instanceof Upvalue cell && (write || cell.getValue() instanceof LuaTable)) shared.add(cell);
+                if (key instanceof Upvalue cell && (write || cell.getValue() instanceof LuaTable table
+                        && !LuaKernelImpl.readOnlyCapability(table))) shared.add(cell);
             });
             for (LuaImage child : imports.values()) shared.addAll(child.shared);
         } catch (LuaError | RuntimeException failure) {
-            throw new IllegalStateException("Lua 顶层初始化失败 " + page.path() + " / " + failure.getMessage(), failure);
+            throw new IllegalStateException("Lua 顶层初始化失败 " + page.path() + " / " + LuaValues.diagnostic(failure), failure);
         }
     }
 

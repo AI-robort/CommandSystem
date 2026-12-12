@@ -17,7 +17,7 @@ final class LuaSnapshots {
     }
 
     record Call(UUID callId, UUID refKey, String rootPath, List<String> aliases, String function,
-                List<DataValue> arguments) implements LuaRef.Invocation {
+                List<DataValue> arguments, List<LuaCommandLog.Step> commands) implements LuaRef.Invocation {
         Call {
             Objects.requireNonNull(callId);
             Objects.requireNonNull(refKey);
@@ -26,10 +26,24 @@ final class LuaSnapshots {
             aliases = List.copyOf(aliases);
             aliases.forEach(LuaSnapshots::name);
             arguments = List.copyOf(arguments);
+            commands = List.copyOf(commands);
+        }
+
+        Call(UUID callId, UUID refKey, String rootPath, List<String> aliases, String function, List<DataValue> arguments) {
+            this(callId, refKey, rootPath, aliases, function, arguments, List.of());
         }
 
         Call(LuaRef.Invocation source) {
-            this(source.callId(), source.refKey(), source.rootPath(), source.aliases(), source.function(), source.arguments());
+            this(source, commandsOf(source));
+        }
+
+        Call(LuaRef.Invocation source, List<LuaCommandLog.Step> commands) {
+            this(source.callId(), source.refKey(), source.rootPath(), source.aliases(), source.function(),
+                    source.arguments(), commands);
+        }
+
+        static List<LuaCommandLog.Step> commandsOf(LuaRef.Invocation source) {
+            return source instanceof Call saved ? saved.commands : List.of();
         }
     }
 
@@ -48,7 +62,11 @@ final class LuaSnapshots {
         }
     }
 
-    record Ref(UUID refKey, LuaRef.ValueSnapshot root) implements LuaRef.Snapshot {}
+    record Ref(UUID refKey, LuaRef.ValueSnapshot root, boolean closing) implements LuaRef.Snapshot {
+        static boolean isClosing(LuaRef.Snapshot saved) {
+            return saved instanceof Ref internal && internal.closing;
+        }
+    }
     record Library(Map<UUID, LuaRef.Snapshot> refs, List<LuaRef.Invocation> pendingCalls) implements LuaCodeLibrary.Snapshot {
         Library {
             refs = Collections.unmodifiableMap(new LinkedHashMap<>(refs));

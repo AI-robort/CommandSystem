@@ -5,12 +5,15 @@ import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaRef;
 import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaCodeLibraryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaRefImpl;
+import org.blackhuhu.commandsystem.util.Side;
 
 import java.lang.ref.WeakReference;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -27,6 +30,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -34,7 +38,11 @@ import java.util.function.Supplier;
  * 调度锁仅保护队列和等待状态。捕获、执行、清理和交付结果都在锁外进行。
  */
 public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
-    private static final int MAX_FRAMES = 1024;
+    // 请求上限约束已接收的总量。只有获得现场名额后才会创建协程，挂起期间仍占名额。
+    private static final int MAX_REQUESTS = 65_536;
+    private static final int MAX_CONTEXTS = 1024;
+    // 服务端为其他账号留下现场，即使一个账号的全部协程都在长期等待。客户端只有一个库。
+    static final int MAX_ACCOUNT_CONTEXTS = MAX_CONTEXTS - 32;
     private static final int MAX_TASKS = 4096;
     private static final int WORKERS = Math.clamp(Runtime.getRuntime().availableProcessors() - 1, 2, 8);
 
@@ -46,7 +54,15 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
     private final ExecutorService workers = Executors.newFixedThreadPool(WORKERS, threads("worker"));
     private final ScheduledThreadPoolExecutor serial = new ScheduledThreadPoolExecutor(1, threads("serial"));
     private final Map<Frame, Job> live = new IdentityHashMap<>();
-    private final Map<LuaRef, ArrayDeque<Job>> queues = new IdentityHashMap<>();
+    // 保持 FIFO，同时让批量取消或关服时移除任意排队项不必扫描整条队列。
+    private final Map<LuaRef, LinkedHashSet<Job>> queues = new IdentityHashMap<>();
+    private final RoundRobin waiting = new RoundRobin();
+    private final RoundRobin continuations = new RoundRobin();
+    private final Map<LuaCodeLibraryImpl, Integer> contextsByLibrary = new IdentityHashMap<>();
+    private final LinkedHashSet<LuaCodeLibraryImpl> replayBacklog = new LinkedHashSet<>();
+    private int contexts;
+    private int workersInUse;
+    private boolean preferResume = true;
     private final PriorityQueue<Delay> timers = new PriorityQueue<>(Comparator.comparingLong(Delay::due));
     private long ticks;
     private int admitting;
@@ -56,6 +72,17 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
     LuaExecutorImpl(LuaKernelImpl kernel) {
         this.kernel = kernel;
         serial.setRemoveOnCancelPolicy(true);
+    }
+
+    /** 只在接收之前报告容量不足。由存档恢复的请求保留在原库，下一次有容量时重试。 */
+    public static final class QueueFullException extends IllegalStateException {
+        private QueueFullException() { super("Lua 未完成请求已达 " + MAX_REQUESTS + " 条，请稍后重试"); }
+    }
+
+    public void deferReplay(LuaCodeLibraryImpl library) {
+        synchronized (lock) {
+            if (!closed) replayBacklog.add(library);
+        }
     }
 
     private ThreadFactory threads(String role) {
@@ -78,7 +105,7 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
         final CompletableFuture<List<DataValue>> result = new CompletableFuture<>();
         final CompletionStage<List<DataValue>> view = result.minimalCompletionStage();
         volatile LuaRef.ValueNode target;
-        volatile State state = State.READY;
+        volatile State state = State.QUEUED;
 
         Frame(Object identity, LuaRef.ValueNode target, LuaRef.Invocation invocation) {
             this.identity = identity;
@@ -97,31 +124,93 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
         }
     }
 
+    // 只放各 Ref 的队首。账号由独立代码库标识，不能用不同账号间可能相同的 refKey。
+    private static final class RoundRobin {
+        private final LinkedHashMap<LuaCodeLibraryImpl, LinkedHashSet<Job>> accounts = new LinkedHashMap<>();
+
+        void add(Job job) {
+            accounts.computeIfAbsent(job.owner.library(), ignored -> new LinkedHashSet<>()).add(job);
+        }
+
+        void remove(Job job) {
+            var library = job.owner.library();
+            var jobs = accounts.get(library);
+            if (jobs != null && jobs.remove(job) && jobs.isEmpty()) accounts.remove(library);
+        }
+
+        boolean isEmpty() { return accounts.isEmpty(); }
+
+        Job take(Predicate<LuaCodeLibraryImpl> eligible) {
+            var iterator = accounts.entrySet().iterator();
+            while (iterator.hasNext()) {
+                var entry = iterator.next();
+                var library = entry.getKey();
+                if (!eligible.test(library)) continue;
+                var jobs = entry.getValue();
+                iterator.remove();
+                Job next = jobs.removeFirst();
+                if (!jobs.isEmpty()) accounts.put(library, jobs);
+                return next;
+            }
+            return null;
+        }
+    }
+
+    private boolean canStart(LuaCodeLibraryImpl library) {
+        return kernel.side() != Side.SERVER || contextsByLibrary.getOrDefault(library, 0) < MAX_ACCOUNT_CONTEXTS;
+    }
+
+    /** 仅在调度锁内分配名额，首次运行与恢复轮流取用工作线程。现场已满时仍能恢复。 */
+    private void dispatch() {
+        while (!closed && workersInUse < WORKERS) {
+            Job start = contexts < MAX_CONTEXTS && (!preferResume || continuations.isEmpty())
+                    ? waiting.take(this::canStart) : null;
+            Job job = start != null ? start : continuations.take(ignored -> true);
+            if (job == null) return;
+            preferResume = start != null;
+            if (start != null) {
+                contexts++;
+                contextsByLibrary.merge(job.owner.library(), 1, Integer::sum);
+                job.admitted = true;
+            }
+            workersInUse++;
+            job.scheduled = true;
+            job.frame.state = State.READY;
+            workers.execute(() -> runSlice(job, true));
+        }
+    }
+
     private final class Job {
         final Frame frame;
-        final LuaRef owner;
+        final LuaRefImpl owner;
+        LuaExecution.Capture binding;
         LuaExecution execution;
         final List<Delay> delays = new ArrayList<>();
         CompletableFuture<Void> yield;
         Wait wait;
         volatile boolean cancelled;
         boolean scheduled;
+        boolean admitted;
         boolean finishing;
         boolean onSerial;
 
-        Job(Frame frame, LuaRef owner, LuaExecution execution) {
+        Job(Frame frame, LuaRefImpl owner, LuaExecution.Capture binding) {
             this.frame = frame;
             this.owner = owner;
-            this.execution = execution;
-            onSerial = execution.serial();
+            this.binding = binding;
         }
 
         /** 同一个任务从入队到当前时间片结算一直占有调度权，回包和取消不会重复提交。 */
         void enqueue() {
-            if (scheduled || finishing) return;
-            scheduled = true;
-            frame.state = State.READY;
-            (onSerial ? serial : workers).execute(() -> runSlice(this));
+            if (scheduled || finishing || cancelled) return;
+            if (admitted) frame.state = State.READY;
+            if (onSerial) {
+                scheduled = true;
+                serial.execute(() -> runSlice(this, false));
+            } else {
+                (admitted ? continuations : waiting).add(this);
+                dispatch();
+            }
         }
 
         boolean cancel() {
@@ -129,7 +218,11 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
             cancelled = true;
             if (wait != null) wait.disarm();
             // 非队首也能独立清理，不能被前一帧的长等待拦住。
-            enqueue();
+            if (!scheduled) {
+                (admitted ? continuations : waiting).remove(this);
+                scheduled = true;
+                workers.execute(() -> runSlice(this, false));
+            }
             return true;
         }
     }
@@ -137,24 +230,23 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
     @Override
     public LuaRef.Frame submit(LuaRef.ValueNode target, LuaRef.Invocation invocation) {
         Objects.requireNonNull(invocation);
-        LuaRef owner = Objects.requireNonNull(target.ownerRef());
         synchronized (lock) {
-            if (closed || live.size() + admitting >= MAX_FRAMES) {
-                throw new IllegalStateException("Lua 执行器已关闭或存活帧已满");
-            }
+            if (closed) throw new IllegalStateException("Lua 执行器已关闭");
+            if (live.size() + admitting >= MAX_REQUESTS) throw new QueueFullException();
             admitting++;
         }
 
-        LuaExecution execution = null;
+        LuaExecution.Capture binding = null;
         boolean accepted = false;
         try {
-            execution = kernel.capture(target, invocation);
+            binding = kernel.capture(target, invocation);
+            var owner = binding.owner();
             var frame = new Frame(identity, target, invocation);
-            var job = new Job(frame, owner, execution);
+            var job = new Job(frame, owner, binding);
             synchronized (lock) {
                 if (closed) throw new IllegalStateException("Lua 执行器已关闭");
-                var queue = queues.computeIfAbsent(owner, ignored -> new ArrayDeque<>());
-                queue.addLast(job);
+                var queue = queues.computeIfAbsent(owner, ignored -> new LinkedHashSet<>());
+                queue.add(job);
                 live.put(frame, job);
                 if (queue.getFirst() == job) job.enqueue();
                 accepted = true; // 从此由调度器统一清理
@@ -164,7 +256,7 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
         } finally {
             if (!accepted) {
                 try {
-                    if (execution != null) execution.finish();
+                    if (binding != null) binding.owner().finish(invocation);
                 } finally {
                     synchronized (lock) {
                         releaseAdmission();
@@ -178,13 +270,17 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
         if (--admitting == 0) lock.notifyAll();
     }
 
-    private void runSlice(Job job) {
+    private void runSlice(Job job, boolean workerSlot) {
         List<DataValue> result = null;
         Throwable failure = null;
         if (!job.cancelled) {
             job.frame.state = State.RUNNING;
             current.set(job);
             try {
+                if (job.execution == null) {
+                    job.execution = new LuaExecution(kernel, job.binding, job.owner, job.frame.target, job.frame.invocation);
+                    job.binding = null;
+                }
                 result = job.execution.step();
                 if (result == null) job.onSerial = job.execution.serial();
                 else result = List.copyOf(result);
@@ -198,6 +294,7 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
         CompletableFuture<Void> yield;
         boolean terminal;
         synchronized (lock) {
+            if (workerSlot) workersInUse--;
             job.scheduled = false;
             yield = job.yield;
             job.yield = null;
@@ -212,6 +309,7 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
             } else {
                 job.enqueue();
             }
+            dispatch();
         }
 
         // delay(0) 只有在当前片段退出之后才完成，不能在宿主方法栈内递归恢复。
@@ -222,18 +320,25 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
         if (!terminal) return;
         for (var delay : job.delays) delay.future.cancel(false);
         try {
-            job.execution.finish();
+            // 排队时取消、首次构造失败和正常结束都需要撤销同一份登记。
+            job.owner.finish(job.frame.invocation);
         } catch (Throwable error) {
             if (failure == null) failure = error;
         } finally {
             // 完成回调可能继续占用此任务，先解除它对协程和旧版闭包的最后一处持有。
             job.execution = null;
+            job.binding = null;
         }
         var frame = job.frame;
         frame.target = null;
         frame.state = job.cancelled ? State.CANCELLED : failure != null ? State.FAILED : State.DONE;
         synchronized (lock) {
             live.remove(frame);
+            if (job.admitted) {
+                contexts--;
+                contextsByLibrary.compute(job.owner.library(), (library, count) -> count == 1 ? null : count - 1);
+            }
+            dispatch();
         }
 
         try {
@@ -253,7 +358,7 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
 
     /** LuaError 及其原因可能间接持有整张 Lua 表。仅交付可独立保留的诊断。 */
     private static Throwable diagnostic(Throwable failure) {
-        var error = new IllegalStateException(failure.getClass().getSimpleName() + ": " + failure.getMessage());
+        var error = new IllegalStateException(failure.getClass().getSimpleName() + ": " + LuaValues.diagnostic(failure));
         error.setStackTrace(failure.getStackTrace());
         return error;
     }
@@ -404,6 +509,10 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
         synchronized (lock) {
             if (closed) return;
             ticks++;
+            if (!replayBacklog.isEmpty() && live.size() + admitting < MAX_REQUESTS && boundaries < MAX_TASKS) {
+                var library = replayBacklog.removeFirst();
+                atBoundary(library, library::replayPendingCalls);
+            }
             while (!timers.isEmpty() && timers.element().due <= ticks) {
                 var delay = timers.remove();
                 delay.job.delays.remove(delay);
@@ -443,6 +552,7 @@ public final class LuaExecutorImpl implements LuaExecutor, AutoCloseable {
         synchronized (lock) {
             if (!closed) {
                 closed = true;
+                replayBacklog.clear();
                 live.values().forEach(Job::cancel);
                 workers.shutdown();
                 serial.shutdown();

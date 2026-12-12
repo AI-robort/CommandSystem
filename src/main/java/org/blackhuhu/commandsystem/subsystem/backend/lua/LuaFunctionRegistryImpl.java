@@ -41,6 +41,13 @@ public final class LuaFunctionRegistryImpl implements LuaFunctionRegistry {
 
     private record Binding(RunThread thread, Handler handler, boolean manual) {}
 
+    /** 只有明确保证同步完成且无外部业务副作用的本地观察方法可在共享段中执行。 */
+    private interface SerialSafe extends Handler {}
+
+    static Handler serialSafe(Handler handler) {
+        return (SerialSafe) handler::invoke;
+    }
+
     private final LuaKernel kernel;
     private final DataCodecRegistry<LuaValue> codecs;
     private final Executor minecraft;
@@ -133,9 +140,18 @@ public final class LuaFunctionRegistryImpl implements LuaFunctionRegistry {
 
     /** 每次按路径重新查询，脚本保存的旧函数也必须经过这里。 */
     CompletionStage<List<DataValue>> invoke(String prefix, String name, Context context, List<DataValue> args) {
+        return invoke(prefix, name, context, args, false);
+    }
+
+    CompletionStage<List<DataValue>> invoke(String prefix, String name, Context context, List<DataValue> args,
+                                            boolean serial) {
         Binding binding = bindings.getOrDefault(prefix, Map.of()).get(name);
         if (binding == null) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Lua 入口未登记 " + prefix + "." + name));
+        }
+        // 查到同一个绑定后再做预检，不能先调用再根据 Future 的完成速度决定是否放行。
+        if (serial && (binding.thread() != RunThread.LUA || !(binding.handler() instanceof SerialSafe))) {
+            return CompletableFuture.failedFuture(new IllegalStateException("共享操作中不能调用该宿主 " + prefix + "." + name));
         }
         try {
             var arguments = List.copyOf(args);

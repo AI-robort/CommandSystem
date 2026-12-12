@@ -6,7 +6,7 @@ import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaImage;
 import org.blackhuhu.commandsystem.util.infrastructure.MarkPool;
 
 import java.util.*;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 /** 调用持有选定的执行图，空闲 Ref 只记模板、代码戳和按导入路径分开的私有值。 */
 public final class LuaRefImpl implements LuaRef {
@@ -19,12 +19,14 @@ public final class LuaRefImpl implements LuaRef {
     private final ThreadLocal<LuaNode> frameRoot = new ThreadLocal<>();
     private volatile Throwable problem;
     private volatile boolean closing, closed;
+    private Invocation replaying;
     int active;
 
     LuaRefImpl(LuaCodeLibraryImpl library, LuaCodePageImpl page, Snapshot saved) {
         this.library = library;
         this.page = page;
         key = saved == null ? UUID.randomUUID() : saved.refKey();
+        closing = LuaSnapshots.Ref.isClosing(saved);
         root = new LuaNode(this, page.current, List.of(), null, saved == null ? null : saved.root(), new int[1]);
     }
 
@@ -45,7 +47,7 @@ public final class LuaRefImpl implements LuaRef {
     @Override public Snapshot snapshot() {
         return library.boundary(() -> {
             if (closed) throw new IllegalStateException("Ref 已清理");
-            return new LuaSnapshots.Ref(key, root.snapshot());
+            return new LuaSnapshots.Ref(key, root.snapshot(), closing);
         });
     }
 
@@ -57,7 +59,8 @@ public final class LuaRefImpl implements LuaRef {
         Frame fast = library.read(() -> {
             library.checkOpen();
             ensureOpen();
-            if (page.dirty.isDirty() || page.error != null || !root.codeStamp().same(page.current.version().stamp())) return null;
+            if (page.needsUpdate() || !root.codeStamp().same(page.current.version().stamp())) return null;
+            problem = page.error;
             if (root.find(node.path) != node) throw new IllegalArgumentException("调用目标已失效");
             synchronized (this) { return library.kernel().executor().submit(node, request); }
         });
@@ -72,10 +75,17 @@ public final class LuaRefImpl implements LuaRef {
         });
     }
 
-    void replay(Invocation call) {
+    boolean validReplayTarget(Invocation call) {
         LuaNode node = root.find(call.aliases());
-        if (node == null || !node.restored) throw new IllegalArgumentException("重跑目标的导入路径已变化");
-        library.kernel().executor().submit(node, call);
+        return node != null && node.restored;
+    }
+
+    void replay(Invocation call) {
+        if (!validReplayTarget(call)) throw new IllegalArgumentException("重跑目标的导入路径已变化");
+        // 重跑在库写锁内完成。关闭中的 Ref 仅允许重新接收原先已接受的请求。
+        replaying = call;
+        try { library.kernel().executor().submit(root.find(call.aliases()), call); }
+        finally { replaying = null; }
     }
 
     private void ensureOpen() {
@@ -83,10 +93,10 @@ public final class LuaRefImpl implements LuaRef {
     }
 
     /** 在同一个发布边界内校验版本、捕获资源并登记原始请求。 */
-    public <T> T capture(ValueNode target, Invocation call, Function<LuaImage, T> factory) {
+    public <T> T capture(ValueNode target, Invocation call, BiFunction<LuaImage, LuaNode, T> factory) {
         return library.read(() -> {
             library.checkOpen();
-            ensureOpen();
+            if (call != replaying) ensureOpen();
             if (!key.equals(call.refKey()) || !page.path.equals(call.rootPath()) || root.find(call.aliases()) != target) {
                 throw new IllegalArgumentException("调用与目标节点不匹配");
             }
@@ -94,12 +104,12 @@ public final class LuaRefImpl implements LuaRef {
             if (!root.codeStamp().same(image.version().stamp())) throw new IllegalStateException("Ref 尚未迁移");
             for (String alias : call.aliases()) image = image.imports().get(alias);
             if (!image.version().functions().contains(call.function())) throw new IllegalArgumentException("函数不存在 " + call.function());
-            T execution = factory.apply(page.current);
+            T binding = factory.apply(page.current, root);
             synchronized (this) {
                 library.register(call);
                 active++;
             }
-            return execution;
+            return binding;
         });
     }
 
@@ -141,7 +151,7 @@ public final class LuaRefImpl implements LuaRef {
             if (root.codeStamp().same(page.current.version().stamp())) return status;
             try {
                 var next = new LuaNode(this, page.current, List.of(), root, null, new int[1]);
-                if (active > 0 && !library.compatible(key, root, next)) {
+                if ((active > 0 || library.waitingFor(key)) && !library.compatible(key, root, next)) {
                     throw new IllegalStateException("尚有调用使用已删除或改指的导入分支，待调用结束后再迁移");
                 }
                 root.migrate(next);

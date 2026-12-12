@@ -173,6 +173,8 @@ public final class LuaHostCheck {
         var argsWithNil = List.of(nil, two, nil);
         check(registry.invoke("host", "echo", context, argsWithNil).toCompletableFuture().join().equals(argsWithNil), "多返回值保留 nil");
         check(registry.invoke("other", "items", context, List.of()).toCompletableFuture().join().size() == 1, "列表只返回一个值");
+        expectFailure(() -> registry.invoke("host", "main", context, List.of(), true).toCompletableFuture().join());
+        check(main.isEmpty(), "串行段已拒绝的游戏任务不能入队");
         var task = registry.invoke("host", "main", context, List.of()).toCompletableFuture();
         check(!task.isDone() && main.size() == 1, "主线程调用须排队");
         main.remove().run();

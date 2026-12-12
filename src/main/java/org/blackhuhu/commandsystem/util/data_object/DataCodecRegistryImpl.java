@@ -10,6 +10,7 @@ import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.squiddev.cobalt.Constants;
+import org.squiddev.cobalt.LuaTable;
 import org.squiddev.cobalt.LuaValue;
 
 import java.util.HashMap;
@@ -260,4 +261,9 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry<LuaValue> 
 
     @Override public LuaValue toLuaTable(DataObject object) { codec(); return projection.table(object); }
     @Override public LuaValue toLuaView(DataObject object) { codec(); return projection.view(object); }
+
+    /** 仅供运行帧写回私有表。原始字段只在此路径参与合并，不随宿主参数、返回值传出。 */
+    public DataValue mergeLuaTable(LuaTable table, Map<LuaTable, DataValue> sources) {
+        return projection.merge(table, sources);
+    }
 }

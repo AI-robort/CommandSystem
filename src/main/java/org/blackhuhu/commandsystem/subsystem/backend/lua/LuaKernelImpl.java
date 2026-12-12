@@ -103,7 +103,7 @@ public final class LuaKernelImpl implements LuaKernel {
             return LuaC.compile(state, new ByteArrayInputStream(source.getBytes(StandardCharsets.UTF_8)),
                     LuaString.valueOf(path.getBytes(StandardCharsets.UTF_8)));
         } catch (CompileException | LuaError error) {
-            throw new IllegalArgumentException("Lua 编译失败 " + path + " / " + error.getMessage(), error);
+            throw new IllegalArgumentException("Lua 编译失败 " + path + " / " + LuaValues.diagnostic(error), error);
         }
     }
 
@@ -122,12 +122,13 @@ public final class LuaKernelImpl implements LuaKernel {
         }
     }
 
-    LuaExecution capture(LuaRef.ValueNode target, LuaRef.Invocation call) {
+    LuaExecution.Capture capture(LuaRef.ValueNode target, LuaRef.Invocation call) {
         ready();
         if (!(target.ownerRef() instanceof LuaRefImpl ref) || ref.library().kernel() != this) {
             throw new IllegalArgumentException("其他核心的 Lua Ref");
         }
-        return ref.capture(target, call, image -> new LuaExecution(this, image, ref, target, call));
+        values.checkArguments(call.arguments());
+        return ref.capture(target, call, LuaExecution.Capture::new);
     }
 
     LuaValue global(String name) {
@@ -138,11 +139,21 @@ public final class LuaKernelImpl implements LuaKernel {
         return readOnly(table);
     }
 
+    // 仅识别内核创建的代理。普通用户表即使有相同的字段也不能绕过共享访问检查。
+    private static final LuaFunction READ_ONLY = LibFunction.createV((vm, args) -> {
+        throw LuaValues.error("不能修改 Lua 能力表");
+    });
+
+    static boolean readOnlyCapability(LuaTable table) {
+        LuaTable meta = table.getMetatable(null);
+        return meta != null && meta.rawget(Constants.NEWINDEX) == READ_ONLY;
+    }
+
     private LuaTable readOnly(LuaTable body) {
         LuaTable view = new LuaTable(), meta = new LuaTable();
         meta.rawset("__index", body);
         meta.rawset("__metatable", Constants.FALSE);
-        meta.rawset("__newindex", LibFunction.createV((vm, args) -> { throw LuaValues.error("不能修改 Lua 能力表"); }));
+        meta.rawset("__newindex", READ_ONLY);
         view.setMetatable(state, meta);
         return view;
     }
@@ -157,7 +168,7 @@ public final class LuaKernelImpl implements LuaKernel {
             LuaExecution execution = running.get();
             if (execution == null) throw LuaValues.error("顶层初始化不能调用宿主");
             try {
-                var stage = registry.invoke(prefix, method, execution.context(), values.freeze(args));
+                var stage = registry.invoke(prefix, method, execution.context(), values.freeze(args), execution.serial());
                 var future = stage.toCompletableFuture();
                 if (future.isDone()) return values.thaw(future.join());
                 if (execution.serial()) throw LuaValues.error("共享操作中不能挂起");

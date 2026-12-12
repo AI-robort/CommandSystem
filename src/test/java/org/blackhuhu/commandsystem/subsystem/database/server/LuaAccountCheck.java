@@ -11,7 +11,9 @@ import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaRef;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.auto_register.file_web.LuaFileNodeFactory;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaExecutorImpl;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaKernelImpl;
+import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaSchedulerCheck;
 import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebImpl;
 import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebRuntime;
 import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaCodeLibraryImpl;
@@ -31,6 +33,7 @@ public final class LuaAccountCheck {
     private static final String SCRIPT = """
             local shared = 0
             score = 0
+            function park() flow.sleep(1000) end
             function add(delta)
                 shared = shared + 1
                 score = score + delta
@@ -102,7 +105,7 @@ public final class LuaAccountCheck {
         Path file = dir.resolve("main.lua");
         UUID player = UUID.randomUUID(), a = UUID.randomUUID(), b = UUID.randomUUID();
         CompoundTag tag;
-        UUID running, idle, other, call;
+        UUID running, idle, other, call, queued;
         try {
             Files.writeString(file, SCRIPT);
             try (var first = new World(dir, null)) {
@@ -123,6 +126,7 @@ public final class LuaAccountCheck {
                 master.bindAccount(player, b);
                 var secondAccount = first.library(b);
                 check(secondAccount != library, "两个账号共用代码库");
+                LuaSchedulerCheck.capacity(first.kernel, library, secondAccount, dir);
                 var separate = secondAccount.instantiate("main.lua");
                 other = separate.refKey();
                 first.add(separate, 3, 3, 1);
@@ -132,9 +136,11 @@ public final class LuaAccountCheck {
                 call = frame.invocation().callId();
                 check(new Visit(a, call, 8).equals(first.visits.poll(10, TimeUnit.SECONDS)),
                         "切号后原库访问了其他账号或丢失绑定");
+                queued = ref.call("pause", first.objects.registry().fromJava(9L)).invocation().callId();
                 check(first.saved.isDirty(), "未完成调用没有置脏");
                 tag = first.saved.save(new CompoundTag(), null);
             }
+            checkBackpressure(dir, tag, a, b, other, call, queued);
             try (var next = new World(dir, tag)) {
                 var master = next.database;
                 var selected = (ServerDatabaseRegistryImpl) master.forPlayer(player);
@@ -148,10 +154,13 @@ public final class LuaAccountCheck {
                         .toCompletableFuture().get(10, TimeUnit.SECONDS).getInt("count");
                 check(count == 1, "通过读取方法首次访问时没有绑定并恢复账号存档");
                 var library = next.library(a);
-                check(library.pendingCalls().size() == 1, "同一调用重复登记");
+                check(library.pendingCalls().stream().map(LuaRef.Invocation::callId).toList().equals(List.of(call, queued)),
+                        "读档重跑时丢失、重复或重排了挂起和排队的调用");
                 var same = library.ref(running).orElseThrow();
                 next.resume.complete(List.of());
-                next.add(same, 0, 15, 1);
+                check(new Visit(a, queued, 24).equals(next.visits.poll(10, TimeUnit.SECONDS)),
+                        "排队请求未按原标识、账号、实参和顺序执行");
+                next.add(same, 0, 24, 1);
                 check(library.pendingCalls().isEmpty() && next.visits.isEmpty(), "重跑未正确结束或重复执行");
                 var sibling = library.ref(idle).orElseThrow();
                 next.add(sibling, 0, 2, 2);
@@ -171,6 +180,37 @@ public final class LuaAccountCheck {
         } finally {
             Files.deleteIfExists(file);
             Files.deleteIfExists(dir);
+        }
+    }
+
+    /** B 先占满接收额度，A 的两个存档请求必须留在库中，等到有空位再重跑。 */
+    private static void checkBackpressure(Path dir, CompoundTag tag, UUID a, UUID b, UUID other,
+                                          UUID call, UUID queued) throws Exception {
+        try (var world = new World(dir, tag)) {
+            var executor = world.kernel.executor();
+            var busy = world.library(b).ref(other).orElseThrow();
+            for (int i = 0; i < 65_534; i++) busy.call("park");
+            var one = busy.call("park");
+            var two = busy.call("park");
+            try {
+                busy.call("park");
+                throw new AssertionError("超过请求上限却未拒绝");
+            } catch (LuaExecutorImpl.QueueFullException expected) {
+                check(world.library(b).pendingCalls().size() == 65_536, "拒绝提交后污染队列");
+            }
+            world.database.replayLua();
+            var saved = world.library(a).snapshot().pendingCalls();
+            check(saved.stream().map(LuaRef.Invocation::callId).toList().equals(List.of(call, queued)),
+                    "容量不足时丢失了重跑请求");
+            for (var frame : List.of(one, two)) {
+                check(executor.cancel(frame), "无法释放请求名额");
+                frame.results().handle((v, e) -> e).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            }
+            executor.tick();
+            check(new Visit(a, call, 15).equals(world.visits.poll(10, TimeUnit.SECONDS)), "首条请求未恢复");
+            world.resume.complete(List.of());
+            check(new Visit(a, queued, 24).equals(world.visits.poll(10, TimeUnit.SECONDS)), "后续请求未按序恢复");
+            check(executor.cancelFrames(busy) == 65_534, "批量取消遗漏请求");
         }
     }
 

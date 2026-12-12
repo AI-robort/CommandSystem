@@ -1,0 +1,61 @@
+// Gradle 8.8 --offline --no-configuration-cache -I src/test/gradle/lua-server-check.gradle runLuaServerReloadCheck -PluaBurst
+// runLuaServerCheck 只跑压测。runLuaServerReloadCheck 在压测保存退出后重开同一世界。
+// 默认每批 64 账号、768 条。-PluaFullLoad 每批 128 账号、1024 条。-PluaBurst 单批 100 账号、10000 条。
+allprojects {
+    afterEvaluate {
+        def runRoot = layout.buildDirectory.dir("lua-server-check/${System.currentTimeMillis()}").get().asFile
+        def game = new File(runRoot, 'game')
+        def full = providers.gradleProperty('luaFullLoad').isPresent()
+        def burst = providers.gradleProperty('luaBurst').isPresent()
+        if (full && burst) throw new GradleException('请选择一种 Lua 压测模式')
+        // 模组和 Cobalt 来自发行包，只有探针随本次运行加载。
+        def probe = sourceSets.create('luaServerCheck') {
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.runtimeClasspath - sourceSets.main.output - files(tasks.named('cobaltGameLibrary'))
+            output.dir(tasks.named('jar'))
+        }
+        neoForge.mods.named(project.mod_id) { modSourceSets.set([probe]) }
+        ['luaServerCheck', 'luaServerReloadCheck'].each { name ->
+            def reload = name == 'luaServerReloadCheck'
+            def report = new File(runRoot, reload ? 'reload.txt' : 'result.txt')
+            neoForge.runs.register(name) {
+                server()
+                programArgument '--nogui'
+                sourceSet = probe
+                gameDirectory = game
+                systemProperty 'commandsystem.luaServerCheck', report.absolutePath
+                systemProperty 'commandsystem.luaReload', reload.toString()
+                systemProperty 'commandsystem.luaFullLoad', full.toString()
+                systemProperty 'commandsystem.luaBurst', burst.toString()
+                systemProperty 'mixin.debug.verbose', 'true'
+                logLevel = org.slf4j.event.Level.INFO
+            }
+            tasks.named("run${name.capitalize()}") {
+                if (reload) dependsOn 'runLuaServerCheck'
+                doFirst {
+                    logger.lifecycle('Lua dedicated server check: {}', report)
+                    if (reload) return
+                    def root = new File(game, 'config/command_system')
+                    root.mkdirs()
+                    project.copy { from project.file('src/luaServerCheck/lua'); into root }
+                    new File(game, 'server.properties').setText('''server-ip=127.0.0.1
+server-port=0
+level-name=lua_stress
+level-type=minecraft:flat
+generator-settings={"biome":"minecraft:plains","layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:grass_block","height":1}]}
+generate-structures=false
+view-distance=3
+simulation-distance=3
+difficulty=peaceful
+spawn-protection=0
+''', 'UTF-8')
+                }
+                doLast {
+                    if (!report.isFile() || report.readLines('UTF-8').last() != 'PASS')
+                        throw new GradleException("Lua dedicated server check failed: ${report}")
+                    logger.lifecycle('Lua dedicated server check passed: {}', report)
+                }
+            }
+        }
+    }
+}

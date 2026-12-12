@@ -22,7 +22,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public final class LuaRuntimeCheck {
-    private static final DataObjectCodecImpl CODEC = DataObjectTypeRegister.builtins().create();
+    static final DataObjectCodecImpl CODEC = DataObjectTypeRegister.builtins().create();
     private static final String CHILD = """
             n = 1
             t = { score = 2 }
@@ -34,7 +34,7 @@ public final class LuaRuntimeCheck {
             function wait() flow.sleep(1) return n end
             """;
 
-    private static DatabaseRegistryImpl open(LuaKernelImpl kernel, Path dir) {
+    static DatabaseRegistryImpl open(LuaKernelImpl kernel, Path dir) {
         var database = new DatabaseRegistryImpl();
         database.registerDatabaseMethod(FileWeb.KEY, new ModuleHandle<>(FileWebImpl.class));
         database.registerDatabaseMethod(LuaCodeLibrary.KEY, new ModuleHandle<>(LuaCodeLibraryImpl.class));
@@ -55,6 +55,9 @@ public final class LuaRuntimeCheck {
                 LuaSchedulerCheck.run(kernel, lib, dir);
                 pages(dir, kernel, db, lib);
                 edges(dir, kernel, db, lib);
+                LuaTableCheck.run(kernel, lib, dir);
+                LuaLifecycleCheck.run(kernel, lib, dir);
+                LuaCommandCheck.run(dir);
             }
             LuaHostCheck.clientSave(kernel, CODEC);
             LuaAccountCheck.run();
@@ -105,6 +108,8 @@ public final class LuaRuntimeCheck {
                 if (System.nanoTime() > deadline) throw new AssertionError("跨页挂起超时 " + kernel.executor().state(paused));
                 Thread.sleep(1);
             }
+            var queued = ref.call("a", num);
+            check(kernel.executor().state(queued) == LuaExecutor.State.QUEUED, "挂起的 Ref 提前运行了下一次调用");
             Files.writeString(path.resolve("child.lua"), "syntax error !");
             child.retryReload();
             check(page.checkUpdate() == LuaCodeLibrary.UpdateResult.FAILED && page.compiled().version() == old, "编译错误污染当前版本");
@@ -113,9 +118,12 @@ public final class LuaRuntimeCheck {
             check(page.checkUpdate() == LuaCodeLibrary.UpdateResult.UPDATED, "未刷新依赖");
             var fresh = page.compiled().version();
             check(old != fresh && old.sourceStamp().same(fresh.sourceStamp()), "父页未复用源码");
+            // 队首还在等待时让同一 Ref 采纳新版。前后两个待执行请求必须使用各自提交时的依赖。
+            var updated = ref.call("a", num);
             kernel.executor().tick();
             check(number(results(paused).getFirst()) == 4, "挂起帧没有继续使用旧闭包");
-            check(number(results(ref.call("a", num)).getFirst()) == 10, "新版未保留旧字段或未切换代码");
+            check(number(results(queued).getFirst()) == 7, "排队期间错误切换了提交时绑定的旧版本");
+            check(number(results(updated).getFirst()) == 13, "新版未保留旧字段或未切换代码");
             check(!db.release(LuaCodeLibrary.KEY), "仍在使用的库被释放");
         }
         check(lib.releasePage(page) && !lib.releasePage(page) && lib.getPage("root.lua").isEmpty(), "代码页未归还");

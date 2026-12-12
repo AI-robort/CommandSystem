@@ -4,17 +4,20 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.lua.LuaKernel;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.file_web.*;
 import org.blackhuhu.commandsystem.api.database.file_web.detail_file.LuaFileDetail;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.*;
 import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaExecutorImpl;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaImage;
 import org.blackhuhu.commandsystem.util.Side;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 
@@ -28,7 +31,9 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
     private final Map<String, LuaRefImpl> addresses = new HashMap<>();
     private final Map<UUID, LuaRef.Snapshot> dormant = new LinkedHashMap<>();
     private final Map<UUID, LuaRef.Invocation> pending = new LinkedHashMap<>();
+    private final Map<UUID, LuaCommandLog> commandLogs = new HashMap<>();
     private final Set<UUID> restart = new LinkedHashSet<>();
+    private final Map<UUID, Set<UUID>> restartByRef = new HashMap<>();
     private boolean restored;
     private boolean closed;
     private Build building;
@@ -102,7 +107,7 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
             ImportWebNode<LuaFileDetail> node = branch(raw);
             LuaCodePageImpl page = pages.get(node.path());
             if (page == null) page = new LuaCodePageImpl(this, node);
-            if (page.current == null || page.dirty.isDirty() || page.error != null || node != page.node) {
+            if (page.current == null || page.needsUpdate() || node != page.node) {
                 try { build(page, node); }
                 catch (RuntimeException e) {
                     if (page.current == null || node != page.node) throw e;
@@ -157,7 +162,9 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
         return boundary(() -> {
             if (pages.get(page.path) != page) throw new IllegalStateException("代码页已被回收");
             LuaImage old = page.current;
-            if (!page.dirty.isDirty() && page.error == null && page.node.updateError().isEmpty()) return UpdateResult.UNCHANGED;
+            if (!page.needsUpdate() && page.node.updateError().isEmpty()) {
+                return page.error == null ? UpdateResult.UNCHANGED : UpdateResult.FAILED;
+            }
             try {
                 build(page, page.node);
                 collect();
@@ -192,15 +199,21 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
                 page.current = image;
                 page.node = batch.sources.get(page);
                 page.error = null;
+                page.failedBatch = null;
                 pages.put(page.path, page);
             });
         } catch (RuntimeException failure) {
-            batch.touched.forEach(p -> { p.dirty.markDirty(); p.error = failure; });
+            batch.touched.forEach(p -> {
+                p.error = failure;
+                // 只缓存已读出源码后的编译或初始化错误。临时读取错误仍可重试。
+                p.failedBatch = batch.compiling == null ? null : batch.changes;
+            });
             throw failure;
         } finally { building = null; }
     }
 
     private final class Build {
+        final DirtyMarkTransfer changes = new DirtyMarkTransfer();
         final Map<String, LuaCodePageImpl> known = new HashMap<>(pages);
         final Map<LuaCodePageImpl, ImportWebNode<LuaFileDetail>> sources = new IdentityHashMap<>();
         final Set<LuaCodePageImpl> touched = new LinkedHashSet<>();
@@ -216,6 +229,7 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
             if (!touched.add(page)) throw new IllegalArgumentException("循环 import " + node.path());
             if (touched.size() - selected.size() > 128) throw new IllegalArgumentException("Lua 导入层级超限 " + node.path());
             sources.put(page, node);
+            node.read(changes);
             page.dirty.markClean();
             var snapshot = node.read(page.dirty);
             node.updateError().ifPresent(e -> { throw new IllegalStateException("文件重载失败 " + node.path(), e); });
@@ -255,6 +269,7 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
             if (imports.get(name) != image.version()) throw new IllegalArgumentException("依赖版本不匹配 " + name);
         });
         var next = compiler.apply(page.current, building.dependencies);
+        LuaNode.validate(objects, next.defaults(), page.path);
         building.selected.put(page, next);
         return next;
     }
@@ -273,9 +288,10 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
             try {
                 var ref = new LuaRefImpl(this, page, snapshot);
                 live.put(ref.refKey(), ref);
-                addresses.put(ref.address(), ref);
+                if (!ref.isClosing()) addresses.put(ref.address(), ref);
                 dormant.remove(ref.refKey());
                 if (snapshot == null) changed.run();
+                else validateReplayTargets(ref);
                 return ref;
             } catch (RuntimeException | Error e) {
                 page.refs--;
@@ -293,20 +309,50 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
         lock();
         try {
             checkOpen();
-            var saved = dormant.get(key);
-            if (saved != null) return Optional.of(create(saved.root().path(), null, saved));
-            return Optional.<LuaRef>ofNullable(live.get(key)).filter(r -> !r.isClosing());
+            if (LuaSnapshots.Ref.isClosing(dormant.get(key))) return Optional.empty();
+            return Optional.<LuaRef>ofNullable(resolve(key)).filter(r -> !r.isClosing());
         } finally { gate.writeLock().unlock(); }
+    }
+
+    private LuaRefImpl resolve(UUID key) throws IOException {
+        var saved = dormant.get(key);
+        return saved == null ? live.get(key) : create(saved.root().path(), null, saved);
+    }
+
+    // 第一次恢复值树时即校验全部入口。即使重跑因额度不足暂停，下次存档也不能将旧请求改指新文件。
+    private void validateReplayTargets(LuaRefImpl ref) {
+        for (UUID id : List.copyOf(restartByRef.getOrDefault(ref.refKey(), Set.of()))) {
+            var call = pending.get(id);
+            if (!ref.validReplayTarget(call)) {
+                LoggerFactory.getLogger(getClass()).warn("Lua 重跑目标的导入路径已变化，跳过调用 {}", id);
+                discardReplay(call);
+            }
+        }
+    }
+
+    boolean waitingFor(UUID key) { return restartByRef.containsKey(key); }
+
+    private void consumeReplay(LuaRef.Invocation call) {
+        restart.remove(call.callId());
+        var ids = restartByRef.get(call.refKey());
+        ids.remove(call.callId());
+        if (ids.isEmpty()) restartByRef.remove(call.refKey());
+    }
+
+    private void discardReplay(LuaRef.Invocation call) {
+        consumeReplay(call);
+        pending.remove(call.callId());
+        changed.run();
+        if (waitingFor(call.refKey())) return;
+        var ref = live.get(call.refKey());
+        if (ref != null && ref.isClosing() && ref.active == 0) remove(ref);
+        if (LuaSnapshots.Ref.isClosing(dormant.get(call.refKey()))) dormant.remove(call.refKey());
     }
 
     void retiring(LuaRefImpl ref) {
         addresses.remove(ref.address());
-        if (restart.removeIf(id -> {
-            if (!pending.get(id).refKey().equals(ref.refKey())) return false;
-            pending.remove(id);
-            return true;
-        })) changed.run();
-        if (ref.active == 0) remove(ref);
+        if (ref.active == 0 && !waitingFor(ref.refKey())) remove(ref);
+        else if (!closed) changed.run();
     }
 
     void remove(LuaRefImpl ref) {
@@ -320,7 +366,13 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
 
     @Override public void destroy(LuaRef ref) {
         if (!(ref instanceof LuaRefImpl r) || r.library != this) throw new IllegalArgumentException("Ref 不属于本库");
-        r.close();
+        lock();
+        try {
+            r.retire();
+            for (UUID id : List.copyOf(restartByRef.getOrDefault(r.refKey(), Set.of()))) {
+                discardReplay(pending.get(id));
+            }
+        } finally { gate.writeLock().unlock(); }
         kernel().executor().cancelFrames(r);
     }
 
@@ -328,9 +380,11 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
     synchronized void register(LuaRef.Invocation call) {
         if (restart.contains(call.callId())) {
             if (pending.get(call.callId()) != call) throw new IllegalArgumentException("重跑请求不匹配");
-            restart.remove(call.callId());
-        } else if (pending.putIfAbsent(call.callId(), call) != null) {
-            throw new IllegalStateException("调用已经提交");
+            consumeReplay(call);
+        } else {
+            // 有旧请求尚未取得接收名额时，同 Ref 的新调用不能抢在它们前面执行。
+            if (waitingFor(call.refKey())) throw new IllegalStateException("Ref 正在等待重跑存档请求");
+            if (pending.putIfAbsent(call.callId(), call) != null) throw new IllegalStateException("调用已经提交");
         }
         changed.run();
     }
@@ -347,15 +401,37 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
 
     synchronized void completed(LuaRefImpl ref, LuaRef.Invocation call) {
         pending.remove(call.callId());
+        commandLogs.remove(call.callId());
         if (!closed) changed.run();
-        if (--ref.active == 0 && ref.isClosing()) remove(ref);
+        if (--ref.active == 0 && ref.isClosing() && !waitingFor(ref.refKey())) remove(ref);
+    }
+
+    /** 每个账号按在途调用分别记账。只为实际提交指令的调用分配记录，宿主调用不能占用登记锁。 */
+    public CompletionStage<DataObject> executeCommand(LuaRef.Invocation call, String input,
+                                                       Supplier<CompletionStage<DataObject>> dispatch) {
+        var log = read(() -> {
+            checkOpen();
+            synchronized (this) {
+                if (pending.get(call.callId()) != call || restart.contains(call.callId())) {
+                    throw new IllegalStateException("Lua 指令所属调用已失效");
+                }
+                return commandLogs.computeIfAbsent(call.callId(), id ->
+                        new LuaCommandLog(objects, changed, LuaSnapshots.Call.commandsOf(call)));
+            }
+        });
+        return log.execute(input, dispatch);
     }
 
     @Override public Snapshot snapshot() {
         return boundary(() -> {
             var saved = new LinkedHashMap<>(dormant);
             live.forEach((id, ref) -> saved.put(id, ref.snapshot()));
-            return new LuaSnapshots.Library(saved, List.copyOf(pending.values()));
+            var calls = new ArrayList<LuaRef.Invocation>(pending.size());
+            for (var call : pending.values()) {
+                var log = commandLogs.get(call.callId());
+                calls.add(log == null ? call : new LuaSnapshots.Call(call, log.snapshot()));
+            }
+            return new LuaSnapshots.Library(saved, calls);
         });
     }
 
@@ -365,7 +441,8 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
             var refs = new LinkedHashMap<UUID, LuaRef.Snapshot>();
             source.refs().forEach((id, snapshot) -> {
                 if (!Objects.requireNonNull(id).equals(snapshot.refKey())) throw new IllegalArgumentException("Ref 键不一致");
-                refs.put(id, new LuaSnapshots.Ref(id, LuaSnapshots.Node.copy(snapshot.root(), 0, new int[1])));
+                refs.put(id, new LuaSnapshots.Ref(id, LuaSnapshots.Node.copy(snapshot.root(), 0, new int[1]),
+                        LuaSnapshots.Ref.isClosing(snapshot)));
             });
             var calls = new LinkedHashMap<UUID, LuaRef.Invocation>();
             for (var raw : source.pendingCalls()) {
@@ -379,6 +456,10 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
                     if (node == null) throw new IllegalArgumentException("重跑请求引用了不存在的节点 " + alias);
                 }
             }
+            for (var call : calls.values()) {
+                restartByRef.computeIfAbsent(call.refKey(), k -> new LinkedHashSet<>()).add(call.callId());
+            }
+            refs.entrySet().removeIf(e -> LuaSnapshots.Ref.isClosing(e.getValue()) && !waitingFor(e.getKey()));
             dormant.putAll(refs);
             pending.putAll(calls);
             restart.addAll(calls.keySet());
@@ -397,15 +478,19 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
             int count = 0;
             for (UUID id : List.copyOf(restart)) {
                 var call = pending.get(id);
+                if (call == null) continue;
                 try {
-                    var ref = (LuaRefImpl) ref(call.refKey()).orElseThrow();
+                    var ref = resolve(call.refKey());
+                    if (!restart.contains(id)) continue;
                     ref.replay(call);
                     count++;
+                } catch (LuaExecutorImpl.QueueFullException full) {
+                    // 容量不足不等于存档入口无效。剩余请求继续保存在 restart 和 pending 中。
+                    ((LuaExecutorImpl) kernel().executor()).deferReplay(this);
+                    break;
                 } catch (IOException | RuntimeException failure) {
                     LoggerFactory.getLogger(getClass()).warn("无法重跑 Lua 调用 {}", id, failure);
-                    restart.remove(id);
-                    pending.remove(id);
-                    changed.run();
+                    if (restart.contains(id)) discardReplay(call);
                 }
             }
             return count;
@@ -417,15 +502,18 @@ public final class LuaCodeLibraryImpl implements LuaCodeLibrary, AutoCloseable {
         try {
             if (closed) return;
             closed = true;
+            restart.forEach(pending::remove);
+            restart.clear();
+            restartByRef.clear();
             for (var ref : List.copyOf(live.values())) {
-                ref.retire();
+                if (ref.isClosing() && ref.active == 0) remove(ref);
+                else ref.retire();
                 if (ref.active != 0) kernel().executor().cancelFrames(ref);
             }
             for (var page : List.copyOf(pages.values())) {
                 while (page.holds > 0) { page.holds--; files.releaseRoot(page.node); }
             }
             collect();
-            restart.clear();
             dormant.clear();
         } finally { gate.writeLock().unlock(); }
     }

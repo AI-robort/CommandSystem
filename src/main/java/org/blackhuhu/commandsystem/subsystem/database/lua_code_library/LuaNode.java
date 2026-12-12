@@ -1,11 +1,13 @@
 package org.blackhuhu.commandsystem.subsystem.database.lua_code_library;
 
 import org.blackhuhu.commandsystem.api.data.DataValue;
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaInstance;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaRef;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaImage;
+import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 
 import java.util.*;
@@ -37,6 +39,17 @@ public final class LuaNode implements LuaRef.ValueNode {
     private final Map<String, LuaRef.ValueNode> children;
     private Map<String, DataValue> additions;
 
+    // fromMap 校验结构，实际编码还会校验总字节数及延迟编码的字段。
+    static void validate(DataObjectCodec codec, Map<String, DataValue> values, String location) {
+        if (values.isEmpty()) return;
+        try {
+            values.keySet().forEach(LuaSnapshots::name);
+            codec.encode(codec.fromMap(values));
+        } catch (RuntimeException failure) {
+            throw new IllegalStateException("Lua 字段无法存档 " + location + " / " + failure.getMessage(), failure);
+        }
+    }
+
     LuaNode(LuaRefImpl owner, LuaImage image, List<String> path, LuaNode old, LuaRef.ValueSnapshot saved, int[] count) {
         if (++count[0] > 65536) throw new IllegalStateException("Lua 值树展开超限");
         this.owner = owner;
@@ -50,10 +63,18 @@ public final class LuaNode implements LuaRef.ValueNode {
             fields = old.fields;
             additions = new LinkedHashMap<>();
             image.defaults().forEach((k, v) -> { if (!fields.data.containsKey(k)) additions.put(k, v); });
+            if (!additions.isEmpty()) {
+                var merged = new LinkedHashMap<>(fields.data);
+                merged.putAll(additions);
+                validate(owner.library.objects, merged, image.page().path());
+            }
         } else {
             fields = new Fields();
             fields.data.putAll(image.defaults());
-            if (saved != null) fields.data.putAll(saved.values().values());
+            if (saved != null) {
+                fields.data.putAll(saved.values().values());
+                validate(owner.library.objects, fields.data, image.page().path());
+            }
             fields.clock.now();
         }
         var nodes = new LinkedHashMap<String, LuaRef.ValueNode>();
@@ -126,7 +147,19 @@ public final class LuaNode implements LuaRef.ValueNode {
 
     @Override public void write(String key, DataValue value) {
         check(key);
-        if (Objects.requireNonNull(value).equals(fields.data.get(key))) return;
+        DataValue previous = fields.data.get(key);
+        if (Objects.requireNonNull(value).equals(previous)) return;
+        // 同类型、未增长的标量不会改变此前已校验的结构与字节上界。容器即使等长也要重查深度和元素数。
+        if (previous == null || !previous.type().equals(value.type()) || DataTypes.structural(value.type())
+                || value.bytes().length > previous.bytes().length) {
+            var candidate = new LinkedHashMap<>(fields.data);
+            candidate.put(key, value);
+            try {
+                validate(owner.library.objects, candidate, instance.page().path() + " / " + key);
+            } catch (IllegalStateException failure) {
+                throw new IllegalArgumentException(failure.getMessage(), failure);
+            }
+        }
         fields.set(key, value);
         owner.library.changed.run();
     }

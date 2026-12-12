@@ -23,6 +23,8 @@ final class StaticAccess {
 
     private void visit(LuaValue value) throws LuaError {
         if (value == state.globals()) return;
+        // 不遍历只读代理的元表，否则回滚会清空其他脚本也在读取的标准库。
+        if (value instanceof LuaTable table && LuaKernelImpl.readOnlyCapability(table)) return;
         if (value.isThread() || value instanceof LuaUserdata)
             throw new IllegalArgumentException("共享上值不能保存协程或宿主对象");
         if (!(value instanceof LuaTable || value instanceof LuaFunction) || !visited.add(value)) return;

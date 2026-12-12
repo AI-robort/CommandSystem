@@ -46,6 +46,12 @@ public final class LuaSchedulerCheck {
                     scheduling.mark()
                 end
                 function ping() scheduling.mark() end
+                function yieldOften()
+                    local n = 0
+                    for i=1,1024 do flow.sleep(0) n = n + 1 end
+                    assert(n == 1024)
+                end
+                function spin() while true do end end
                 function waitHost()
                     scheduling.waiting()
                     flow.sleep(0)
@@ -88,10 +94,11 @@ public final class LuaSchedulerCheck {
             rejoined.add(Thread.currentThread());
             return CompletableFuture.completedFuture(List.of());
         });
-        hosts.register("scheduling", "shared", Side.COMMON, LuaCallable.RunThread.LUA, (context, arguments) -> {
-            shared.add(Thread.currentThread());
-            return CompletableFuture.completedFuture(List.of());
-        });
+        hosts.register("scheduling", "shared", Side.COMMON, LuaCallable.RunThread.LUA,
+                LuaFunctionRegistryImpl.serialSafe((context, arguments) -> {
+                    shared.add(Thread.currentThread());
+                    return CompletableFuture.completedFuture(List.of());
+                }));
 
         try (var first = library.instantiate("scheduler.lua"); var second = library.instantiate("scheduler.lua")) {
             // 第一帧已进入宿主时，第二帧仍应能在同一库内完成提交。
@@ -121,7 +128,7 @@ public final class LuaSchedulerCheck {
             var next = first.call("ping");
             var before = sleeper.invocation().callId();
             executor.tick();
-            check(executor.state(sleeper) == State.SUSPENDED && executor.state(next) == State.READY,
+            check(executor.state(sleeper) == State.SUSPENDED && executor.state(next) == State.QUEUED,
                     "定时等待提前恢复或同 Ref 后续调用越过队首");
             executor.tick();
             done(executor, sleeper);
@@ -151,12 +158,86 @@ public final class LuaSchedulerCheck {
             suspended(executor, caught);
             reply.get().completeExceptionally(new IllegalStateException("异步宿主失败"));
             done(executor, caught);
+
+            // 真实挂起不应耗尽计算预算，纯计算即使被抢占过多次也必须最终退出。
+            done(executor, first.call("yieldOften"));
+            var spin = first.call("spin");
+            try {
+                spin.results().toCompletableFuture().get(10, TimeUnit.SECONDS);
+                throw new AssertionError("死循环未触发累计执行限额");
+            } catch (ExecutionException failure) {
+                check(executor.state(spin) == State.FAILED && failure.getCause().getMessage().contains("累计执行限额"),
+                        "死循环未按累计预算停止 " + failure);
+            }
+            done(executor, first.call("ping"));
         } finally {
             hosts.unregister("scheduling", "meet");
             hosts.unregister("scheduling", "mark");
             hosts.unregister("scheduling", "waiting");
             hosts.unregister("scheduling", "rejoined");
             hosts.unregister("scheduling", "shared");
+        }
+    }
+
+    /** 先验证单账号长等待不能阻止其他账号启动，再占满全局现场，释放一个名额验证轮转。 */
+    public static void capacity(LuaKernel kernel, LuaCodeLibrary first, LuaCodeLibrary second, Path dir) throws Exception {
+        Path source = dir.resolve("capacity.lua");
+        Files.writeString(source, """
+                function park() flow.sleep(1) end
+                function ping() capacity.record() end
+                """);
+        var executor = kernel.executor();
+        var order = new CopyOnWriteArrayList<UUID>();
+        kernel.functions().register("capacity", "record", Side.SERVER, LuaCallable.RunThread.LUA, (context, args) -> {
+            order.add(context.callId());
+            return CompletableFuture.completedFuture(List.of());
+        });
+        var refs = new ArrayList<LuaRef>();
+        var waiting = new ArrayList<LuaRef.Frame>();
+        try {
+            int firstParked = LuaExecutorImpl.MAX_ACCOUNT_CONTEXTS;
+            for (int i = 0; i < firstParked; ++i) {
+                var ref = first.instantiate("capacity.lua");
+                refs.add(ref);
+                waiting.add(ref.call("park"));
+            }
+            for (var frame : waiting) suspended(executor, frame);
+            try (var a = first.instantiate("capacity.lua"); var b = first.instantiate("capacity.lua");
+                 var c = first.instantiate("capacity.lua"); var other = second.instantiate("capacity.lua")) {
+                var removed = a.call("ping");
+                var next = a.call("ping");
+                check(executor.state(removed) == State.QUEUED && executor.state(next) == State.QUEUED,
+                        "单个账号占用了预留现场");
+                var probe = other.call("ping");
+                done(executor, probe);
+                check(order.equals(List.of(probe.invocation().callId())) && executor.state(removed) == State.QUEUED,
+                        "已达上限的账号阻塞了其他账号，或提前使用了保留名额");
+                order.clear();
+                for (int i = firstParked; i < 1024; ++i) {
+                    var ref = second.instantiate("capacity.lua");
+                    refs.add(ref);
+                    waiting.add(ref.call("park"));
+                }
+                for (int i = firstParked; i < waiting.size(); ++i) suspended(executor, waiting.get(i));
+                check(executor.cancel(removed), "满载时无法取消尚未分配现场的队首");
+                cancelled(executor, removed);
+                check(executor.state(next) == State.QUEUED && first.pendingCalls().size() == firstParked + 1,
+                        "取消排队请求错误释放现场额度或遗漏清理");
+                var jobs = List.of(next, b.call("ping"), c.call("ping"), other.call("ping"));
+                for (var job : jobs) check(executor.state(job) == State.QUEUED, "满载时提前分配了执行现场");
+                check(executor.cancel(waiting.getFirst()), "满载时无法取消挂起调用");
+                cancelled(executor, waiting.getFirst());
+                for (var job : jobs) done(executor, job);
+                check(order.size() == jobs.size() && order.subList(0, 2).contains(jobs.getLast().invocation().callId()),
+                        "一个账号的积压调用占满调度机会，或已取消的请求仍被执行");
+            }
+            executor.tick();
+            for (int i = 1; i < waiting.size(); ++i) done(executor, waiting.get(i));
+            check(first.pendingCalls().isEmpty() && second.pendingCalls().isEmpty(), "满载恢复后遗留未完成请求");
+        } finally {
+            refs.forEach(LuaRef::close);
+            kernel.functions().unregister("capacity", "record");
+            Files.deleteIfExists(source);
         }
     }
 

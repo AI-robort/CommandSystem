@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.backend.lua.LuaFunctionRegistry;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaRef;
+import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaCodeLibraryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaNode;
 import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaRefImpl;
 import org.blackhuhu.commandsystem.util.Side;
@@ -30,12 +31,18 @@ final class LuaExecution {
     private final Map<String, LuaValue> globals = new HashMap<>();
     private Varargs arguments;
     private boolean serial;
-    private int steps;
+    private static final int MAX_WAITS = 65_536;
+    private int waits;
 
-    LuaExecution(LuaKernelImpl kernel, LuaImage root, LuaRefImpl ref, LuaRef.ValueNode target, LuaRef.Invocation call) {
+    /** 队列中的请求只固定提交时的版本图和值树，调度到工作线程才创建协程和 Lua 参数。 */
+    record Capture(LuaImage image, LuaNode tree) {
+        LuaRefImpl owner() { return (LuaRefImpl) tree.ownerRef(); }
+    }
+
+    LuaExecution(LuaKernelImpl kernel, Capture binding, LuaRefImpl ref, LuaRef.ValueNode target, LuaRef.Invocation call) {
         this.kernel = kernel;
-        this.root = root;
-        captured = (LuaNode) ref.rootValue();
+        root = binding.image();
+        captured = binding.tree();
         this.ref = ref;
         this.call = call;
         LuaImage image = root;
@@ -43,31 +50,33 @@ final class LuaExecution {
         stack.push(binding(image, (LuaNode) target));
         slice = new LuaSlice(kernel.state, image.method(call.function()));
         slice.bind(root.shared);
-        // 在登记前验证转换，失败时不留下调用记录。
         arguments = kernel.values.thaw(call.arguments());
     }
 
     boolean serial() { return serial; }
     LuaRef.ValueNode node() { return stack.getFirst().node; }
-    void finish() { ref.finish(call); }
 
     LuaFunctionRegistry.Context context() {
         for (Binding binding : nodes.values()) binding.flush();
-        return new Context(kernel, ref.library().database(), call.callId());
+        return new Context(kernel, ref.library(), call, serial);
     }
 
-    private record Context(LuaKernelImpl kernel, DatabaseRegistry database, UUID callId)
+    private record Context(LuaKernelImpl kernel, LuaCodeLibraryImpl library, LuaRef.Invocation call, boolean serial)
             implements LuaFunctionRegistry.Context {
         @Override public Side source() { return kernel.side(); }
+        @Override public UUID callId() { return call.callId(); }
+        @Override public DatabaseRegistry database() { return library.database(); }
         @Override public Optional<LuaRef> ref() {
-            return kernel.executor().currentFrame().filter(f -> f.invocation().callId().equals(callId))
+            return kernel.executor().currentFrame().filter(f -> f.invocation() == call)
                     .map(f -> f.target().ownerRef());
         }
-        @Override public CompletionStage<DataObject> execute(String input) { return kernel.commands.apply(database, input); }
+        @Override public CompletionStage<DataObject> execute(String input) {
+            if (serial) throw new IllegalStateException("共享操作中不能提交指令");
+            return library.executeCommand(call, input, () -> kernel.commands.apply(database(), input));
+        }
     }
 
     List<DataValue> step() throws LuaError {
-        if (++steps > 1024) throw new IllegalStateException("Lua 调用超过累计执行限额");
         ref.enter(captured);
         kernel.running.set(this);
         try {
@@ -77,11 +86,15 @@ final class LuaExecution {
             Varargs result;
             if (serial) result = runShared(input);
             else {
-                slice.sliceBudget(16000);
+                slice.sliceBudget(LuaSlice.WORKER_SLICE);
                 result = slice.resume(input);
                 if (slice.transferring()) serial = true;
             }
-            if (!slice.finished()) return null;
+            if (!slice.finished()) {
+                // 宿主 yield 返回参数序列，调度器的时间片中断和线程移交返回 null。
+                if (result != null && ++waits > MAX_WAITS) throw new IllegalStateException("Lua 调用超过累计挂起限额");
+                return null;
+            }
             return kernel.values.freeze(Objects.requireNonNull(result));
         } finally {
             try { for (Binding binding : nodes.values()) binding.flush(); }
@@ -146,8 +159,7 @@ final class LuaExecution {
     private final class Binding {
         final LuaImage image;
         final LuaNode node;
-        final Map<String, LuaValue> tables = new LinkedHashMap<>();
-        final Map<String, DataValue> originals = new HashMap<>();
+        final Map<String, LuaValues.Table> tables = new LinkedHashMap<>();
         final Map<String, LuaValue> methods = new HashMap<>();
         LuaTable proxy;
 
@@ -160,28 +172,26 @@ final class LuaExecution {
                 if (stack.getFirst() == this) return image.method(key);
                 return methods.computeIfAbsent(key, this::wrap);
             }
-            if (tables.containsKey(key) && node.read(key) == originals.get(key)) return tables.get(key);
             if (!node.contains(key)) return globals.computeIfAbsent(key, kernel::global);
-            LuaValue value = kernel.values.thaw(node.read(key));
-            if (value instanceof LuaTable) {
-                tables.put(key, value);
-                originals.put(key, node.read(key));
-            }
+            DataValue original = node.read(key);
+            var cached = tables.get(key);
+            if (cached != null && cached.original == original) return cached.value;
+            LuaValue value = kernel.values.thaw(original);
+            if (value instanceof LuaTable table) tables.put(key, kernel.values.new Table(table, original));
+            else if (cached != null) tables.remove(key);
             return value;
         }
 
         void put(String name, LuaValue value) throws LuaError {
             if (image.method(name) != null || image.imports().containsKey(name)) throw LuaValues.error("不能覆盖函数或导入 " + name);
             try {
-                DataValue data = kernel.values.freeze(value);
-                if (!kernel.values.same(node.read(name), data) || !node.contains(name)) node.write(name, data);
-                if (value instanceof LuaTable) {
-                    tables.put(name, value);
-                    originals.put(name, node.read(name));
-                } else {
-                    tables.remove(name);
-                    originals.remove(name);
-                }
+                DataValue original = node.read(name);
+                var cached = tables.get(name);
+                DataValue data = cached != null && cached.original == original && cached.value == value
+                        ? cached.snapshot() : kernel.values.freeze(value);
+                if (!kernel.values.same(original, data) || !node.contains(name)) node.write(name, data);
+                if (value instanceof LuaTable table) tables.put(name, kernel.values.new Table(table, node.read(name)));
+                else tables.remove(name);
             } catch (IllegalArgumentException e) { throw LuaValues.error(name + " / " + e.getMessage()); }
         }
 
@@ -189,16 +199,13 @@ final class LuaExecution {
         void flush() {
             tables.entrySet().removeIf(entry -> {
                 String name = entry.getKey();
-                DataValue original = originals.get(name);
-                if (node.read(name) != original) {
-                    // 挂起期间 Java 在帧间边界替换过该字段，不能由旧缓存写回。
-                    originals.remove(name);
-                    return true;
-                }
-                DataValue next = kernel.values.freeze(entry.getValue());
-                if (!kernel.values.same(original, next)) {
+                var table = entry.getValue();
+                // 挂起期间 Java 在帧间边界替换过该字段，不能由旧缓存写回。
+                if (node.read(name) != table.original) return true;
+                DataValue next = table.snapshot();
+                if (!kernel.values.same(table.original, next)) {
                     node.write(name, next);
-                    originals.put(name, next);
+                    entry.setValue(kernel.values.new Table(table.value, node.read(name)));
                 }
                 return false;
             });
