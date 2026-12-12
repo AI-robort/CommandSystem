@@ -43,6 +43,7 @@ public final class DatabaseSession implements AutoCloseable {
     private final Map<Long, Request> requests = new HashMap<>();
     private ServerDatabaseRegistryImpl.Binding binding;
     private Tag tag;
+    private PackChoice pack;
     private final AtomicBoolean connected = new AtomicBoolean(true);
 
     public DatabaseSession(ServerDatabaseRegistryImpl database, UUID player, DataObjectCodec objects,
@@ -53,23 +54,35 @@ public final class DatabaseSession implements AutoCloseable {
         this.send = Objects.requireNonNull(send);
     }
 
-    private void refreshBinding() {
-        var current = database.current(player);
-        if (current.equals(binding)) return;
-        reset();
-        binding = current;
-        tag = new Tag(current.account(), current.epoch());
-        send.accept(tag.message(objects, "binding").build());
+    private boolean refreshBinding() {
+        var current = database.sessionState(player);
+        if (!current.binding().equals(binding)) {
+            reset();
+            binding = current.binding();
+            tag = new Tag(binding.account(), binding.epoch());
+        } else if (current.pack().equals(pack)) {
+            return false;
+        }
+        // 选包变化不改变账号绑定，普通 COMMON 请求和订阅继续使用原标签。
+        pack = current.pack();
+        try {
+            send.accept(pack.binding(objects, tag));
+        } catch (RuntimeException failure) {
+            // 下次 tick 重试，包括换号后两个账号恰好选包与版本均相同的情况。
+            pack = null;
+            throw failure;
+        }
+        return true;
     }
 
     public void receive(DataObject packet) {
         if (!connected.get()) return;
-        refreshBinding();
+        boolean announced = refreshBinding();
         long id = 0;
         try {
             String op = packet.getString("op");
             if ("hello".equals(op)) {
-                send.accept(tag.message(objects, "binding").build());
+                if (!announced) send.accept(pack.binding(objects, tag));
                 return;
             }
             if (!tag.equals(Tag.from(packet))) return;
@@ -123,6 +136,11 @@ public final class DatabaseSession implements AutoCloseable {
         } catch (IllegalArgumentException | java.util.NoSuchElementException | ArithmeticException malformed) {
             if (id > 0) reject(id, "invalid");
         }
+    }
+
+    /** 同一连接的其他数据库投影只能跟随已经发给客户端的绑定。 */
+    public Tag announcedTag() {
+        return connected.get() && pack != null && tag.account() != null ? tag : null;
     }
 
     public void tick() {

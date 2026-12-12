@@ -14,6 +14,9 @@ import java.util.concurrent.CompletionStage;
  * {@link RegisterDatabase} 类下属的公开数据获取方法，随所属类选择版本。
  * 网络接收端和请求桩按读取键调用。需要 Java 实例的逻辑留在模块内部，
  * 通过 {@link Module#get} 取用，不使用此注解导出实例。
+ * 本地准备请求也可使用同一签名，在目标模块完成准备后只返回含 success 的回执。
+ * 例如 {@link org.blackhuhu.commandsystem.api.database.command_system.CommandSystemData#PREPARE}。
+ * 调用者通过本端模块接管已准备的数据，成功回执本身不替代授权和持有。
  *
  * <p>注册桥只接受与 {@link Read} 或 {@link Watch} 匹配的实例方法。业务方法只声明
  * {@code (DataObject args)} 或 {@code (DataObject args, DirtyMarkTransfer dirty)}，

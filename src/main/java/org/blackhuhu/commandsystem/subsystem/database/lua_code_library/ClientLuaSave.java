@@ -7,6 +7,7 @@ import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.command_system.CommandSystemFiles;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -36,9 +37,9 @@ public final class ClientLuaSave {
     public synchronized void load(DatabaseRegistry database) {
         if (attempted) return;
         attempted = true;
-        try {
-            if (!Files.notExists(file)) {
-                var tag = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
+        try (var stream = CommandSystemFiles.openSave(file)) {
+            if (stream != null) {
+                var tag = NbtIo.readCompressed(stream, NbtAccounter.unlimitedHeap());
                 var snapshot = LuaSaveCodec.decode(tag, objects);
                 savedRefs = !snapshot.refs().isEmpty();
                 if (savedRefs) {

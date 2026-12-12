@@ -2,29 +2,29 @@ package org.blackhuhu.commandsystem.subsystem.database.file_web;
 
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceProvider;
+import org.blackhuhu.commandsystem.subsystem.database.command_system.CommandSystemFiles;
 
-import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
-import java.util.zip.ZipFile;
 
 /** 磁盘、ZIP 和本端资源管理器共用一套文件身份。磁盘路径以运行时指定的目录为根。 */
 final class FileSources {
-    private static final int MAX_BYTES = 4 * 1024 * 1024;
     private static final Pattern ZIP_PATH = Pattern.compile("\\.zip/", Pattern.CASE_INSENSITIVE);
     private final Path root;
+    private final CommandSystemFiles files;
     private final Supplier<ResourceProvider> resources;
+    // 文件网在一次图锁内先读父文件，再解析其直接引用。仅保留该次读取的边界，不持有 ZIP。
+    private record ZipParent(String path, String prefix) {}
+    private ZipParent lastParent;
 
     FileSources(Path root, Supplier<ResourceProvider> resources) {
-        this.root = real(root.toAbsolutePath().normalize());
+        this.root = CommandSystemFiles.identity(root.toAbsolutePath().normalize());
+        this.files = new CommandSystemFiles(this.root);
         this.resources = Objects.requireNonNull(resources);
     }
 
@@ -33,7 +33,7 @@ final class FileSources {
         if (name.startsWith("zip:")) {
             int split = name.indexOf("!/");
             if (split <= 4) throw new IllegalArgumentException("ZIP 路径应为 zip:归档路径!/文件路径");
-            return archive(disk(checked(name.substring(4, split))), name.substring(split + 2));
+            return archive(files.resolve(checked(name.substring(4, split))), name.substring(split + 2));
         }
         if (isResource(name)) {
             int colon = name.indexOf(':');
@@ -48,10 +48,14 @@ final class FileSources {
         // 先定位归档边界，再归一化内部路径，不能让 zip/../foo 退回磁盘。
         var zip = ZIP_PATH.matcher(name);
         while (zip.find()) {
-            Path file = disk(name.substring(0, zip.end() - 1));
-            if (!Files.isDirectory(file)) return archive(file, name.substring(zip.end()));
+            Path file = files.resolve(name.substring(0, zip.end() - 1));
+            try {
+                if (!files.directory(file)) return archive(file, name.substring(zip.end()));
+            } catch (IOException failure) {
+                throw new IllegalArgumentException("无法识别归档路径 " + file, failure);
+            }
         }
-        return disk(name).toString();
+        return files.resolve(name).toString();
     }
 
     /** 已规范化的父文件决定来源及包根，import 只能给出相对文件名。 */
@@ -65,7 +69,14 @@ final class FileSources {
             int start = zip ? parent.indexOf("!/") + 2 : parent.indexOf(':') + 1;
             int folder = Math.max(start, parent.lastIndexOf('/') + 1);
             String result = normalize(parent.substring(0, folder) + relative);
-            if (!zip && parent.startsWith("controlpacks/", start)) {
+            if (zip) {
+                // 只有跨首段目录的引用才可能越过单层包装目录。普通归档沿用原来的根。
+                int end = parent.indexOf('/', start);
+                if (end >= 0 && !result.startsWith(parent.substring(0, end + 1))) {
+                    String prefix = zipRoot(parent);
+                    if (!result.startsWith(prefix)) throw new SecurityException("import 越出 ZIP 控制包 " + child);
+                }
+            } else if (parent.startsWith("controlpacks/", start)) {
                 int end = parent.indexOf('/', start + "controlpacks/".length());
                 if (end >= 0 && !result.startsWith(parent.substring(0, end + 1))) {
                     throw new SecurityException("import 越出资源包 " + child);
@@ -90,49 +101,37 @@ final class FileSources {
     }
 
     byte[] read(String canonical) throws IOException {
+        lastParent = null;
         Path file = watchedFile(canonical);
-        if (file == null) {
-            ResourceProvider provider = resources.get();
-            if (provider == null) throw new IOException("本端资源管理器尚未就绪");
-            return limited(provider.open(ResourceLocation.parse(canonical)), canonical);
-        }
-        // 已发布的路径也要复查，防止热更新期间被替换成指向别处的链接。
-        if (!file.startsWith(root) || !file.equals(file.toRealPath())) {
-            throw new SecurityException("文件已越界或身份发生变化 " + file);
-        }
-        if (!Files.isRegularFile(file)) throw new FileNotFoundException(canonical);
-        if (!canonical.startsWith("zip:")) return limited(Files.newInputStream(file), canonical);
-        try (var zip = new ZipFile(file.toFile())) {
-            var entry = zip.getEntry(canonical.substring(canonical.indexOf("!/") + 2));
-            if (entry == null || entry.isDirectory()) throw new FileNotFoundException(canonical);
-            return limited(zip.getInputStream(entry), canonical);
-        }
-    }
-
-    private static byte[] limited(InputStream stream, String name) throws IOException {
-        try (stream) {
-            byte[] data = stream.readNBytes(MAX_BYTES + 1);
-            if (data.length > MAX_BYTES) throw new IOException("文件超过 4 MiB " + name);
+        if (file == null) return CommandSystemFiles.read(resources.get(), ResourceLocation.parse(canonical));
+        if (!canonical.startsWith("zip:")) return files.read(file, CommandSystemFiles.SOURCE_LIMIT);
+        try (var zip = files.archive(file)) {
+            String name = canonical.substring(canonical.indexOf("!/") + 2);
+            byte[] data = zip.read(name);
+            lastParent = new ZipParent(canonical, zipRoot(canonical, file, zip));
             return data;
         }
     }
 
-    private Path disk(String name) {
-        Path path = real(root.resolve(name).normalize());
-        if (!path.startsWith(root)) throw new SecurityException("文件越出根目录 " + name);
-        return path;
+    private String zipRoot(String parent) {
+        if (lastParent != null && lastParent.path().equals(parent)) return lastParent.prefix();
+        Path file = watchedFile(parent);
+        try (var zip = files.archive(file)) {
+            return zipRoot(parent, file, zip);
+        } catch (IOException failure) {
+            throw new IllegalArgumentException("无法确认 ZIP 包根 " + file, failure);
+        }
     }
 
-    /** 文件删除后仍可按原路径查询节点。解析最近的现存祖先，避免链接绕过根目录检查。 */
-    private static Path real(Path path) {
-        Path existing = path;
-        while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) existing = existing.getParent();
-        if (existing == null) throw new IllegalArgumentException("文件系统根不存在 " + path);
-        try {
-            return existing.toRealPath().resolve(existing.relativize(path));
-        } catch (IOException failure) {
-            throw new IllegalArgumentException("无法解析文件真实路径 " + path, failure);
+    private String zipRoot(String parent, Path file, CommandSystemFiles.Archive zip) throws IOException {
+        String base = parent.substring(0, parent.indexOf("!/") + 2);
+        Path local = root.relativize(file);
+        if (local.getNameCount() == 2 && (local.startsWith("custom") || local.startsWith("builtin"))
+                && file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            String prefix = zip.prefix("pack.json");
+            if (prefix != null && parent.startsWith(base + prefix)) return base + prefix;
         }
+        return base;
     }
 
     private static String archive(Path file, String entry) {

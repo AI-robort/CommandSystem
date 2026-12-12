@@ -1,9 +1,11 @@
 package org.blackhuhu.commandsystem.subsystem.database.file_web;
 
 import net.minecraft.server.packs.resources.ResourceProvider;
+import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNode;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
+import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -17,6 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -28,7 +31,27 @@ public final class FileWebRuntime implements AutoCloseable {
     private final FileWatches watches = new FileWatches();
     private final Function<String, WebNodeFactory<?>> factories;
     private final Map<String, FileNode<?>> nodes = new LinkedHashMap<>();
+    private final Map<String, Prepared> prepared = new LinkedHashMap<>();
+    private long ticks;
     private boolean closed;
+
+    /** 键只是本次选择下的别名。依赖图仍按真实来源、包根和路径共享。 */
+    private static final class Prepared {
+        final FileNode<?> node;
+        final BooleanSupplier valid;
+        final long expires;
+        boolean reserved = true;
+
+        Prepared(FileNode<?> node, BooleanSupplier valid, long expires) {
+            this.node = node;
+            this.valid = valid;
+            this.expires = expires;
+        }
+
+        boolean available() {
+            return node.holds > 0 && valid.getAsBoolean();
+        }
+    }
 
     public FileWebRuntime(Path root, Supplier<ResourceProvider> resources,
                           Function<String, WebNodeFactory<?>> factories) {
@@ -42,7 +65,30 @@ public final class FileWebRuntime implements AutoCloseable {
 
     synchronized Optional<WebNode<?>> find(String path) {
         checkOpen();
+        if (path != null && path.startsWith("pack://")) {
+            var item = prepared.get(path);
+            return item != null && item.available() ? Optional.of(item.node) : Optional.empty();
+        }
         return Optional.ofNullable(nodes.get(files.normalize(path)));
+    }
+
+    /** 仅在本地准备请求的工作线程调用。新入口发布前先完整建图，归还旧持有时不占用图锁。 */
+    public boolean prepare(String key, String path, Class<?> type, BooleanSupplier valid) throws IOException {
+        if (!key.startsWith("pack://")) throw new IllegalArgumentException("无效的控制包文件键");
+        FileNode<?> previous = null;
+        boolean success;
+        synchronized (this) {
+            checkOpen();
+            if (!valid.getAsBoolean()) return false;
+            var node = (FileNode<?>) retain(path, type);
+            success = valid.getAsBoolean();
+            if (success) {
+                var old = prepared.put(key, new Prepared(node, valid, ticks + 200));
+                if (old != null && old.reserved) previous = old.node;
+            } else previous = node;
+        }
+        if (previous != null) release(previous);
+        return success;
     }
 
     synchronized byte[] read(String path) throws IOException {
@@ -52,6 +98,14 @@ public final class FileWebRuntime implements AutoCloseable {
 
     synchronized WebNode<?> retain(String path, Class<?> type) throws IOException {
         checkOpen();
+        if (path != null && path.startsWith("pack://")) {
+            var item = prepared.get(path);
+            if (item == null || !item.available()) throw new IOException("控制包文件未准备或已失效 " + path);
+            if (type != null && type != item.node.factory.type()) throw new IllegalArgumentException("文件数据类型不匹配 " + path);
+            if (item.reserved) item.reserved = false;
+            else item.node.holds++;
+            return item.node;
+        }
         String id = files.normalize(path);
         FileNode<?> root = nodes.get(id);
         if (root == null) root = newNode(id);
@@ -128,11 +182,16 @@ public final class FileWebRuntime implements AutoCloseable {
                     links.put(relative, dependency(files.resolve(path, relative)));
                 }
             }
-            if (node.snapshot != null && Objects.deepEquals(node.snapshot.data(), data)
+            if (node.snapshot != null && same(node.snapshot.data(), data)
                     && List.copyOf(node.children.entrySet()).equals(List.copyOf(links.entrySet()))) {
                 return;
             }
             publish.add(() -> node.publish(data, Collections.unmodifiableMap(links)));
+        }
+
+        private static boolean same(Object left, Object right) {
+            return left instanceof DataObject a && right instanceof DataObject b
+                    ? DataObjectContents.same(a, b) : Objects.deepEquals(left, right);
         }
     }
 
@@ -184,6 +243,7 @@ public final class FileWebRuntime implements AutoCloseable {
         synchronized (this) {
             if (!(root instanceof FileNode<?> node) || node.owner != this || node.holds == 0) return;
             if (--node.holds != 0) return;
+            prepared.values().removeIf(item -> item.node == node);
             sweep(dirty);
             pruneWatches();
         }
@@ -238,16 +298,28 @@ public final class FileWebRuntime implements AutoCloseable {
 
     /** 只处理文件系统实际报告过变化的路径。一次保存产生的多个通知合并到同一轮。 */
     public void tick() {
-        Set<DirtyMarkTransfer> dirty;
+        var dirty = new HashSet<DirtyMarkTransfer>();
         synchronized (this) {
             if (closed) return;
+            ticks++;
+            boolean collect = false;
+            var entries = prepared.values().iterator();
+            while (entries.hasNext()) {
+                var item = entries.next();
+                if (item.available() && (!item.reserved || ticks < item.expires)) continue;
+                entries.remove();
+                if (item.reserved && --item.node.holds == 0) collect = true;
+            }
+            if (collect) {
+                sweep(dirty);
+                pruneWatches();
+            }
             var events = watches.poll();
-            if (events.isEmpty()) return;
-            var batch = nodes.values().stream().filter(node -> affected(node.watched, events)
-                    || node.retryFiles.stream().anyMatch(path -> affected(path, events))).toList();
-            if (batch.isEmpty()) return;
-            dirty = new HashSet<>();
-            refresh(batch, dirty);
+            if (!events.isEmpty()) {
+                var batch = nodes.values().stream().filter(node -> affected(node.watched, events)
+                        || node.retryFiles.stream().anyMatch(path -> affected(path, events))).toList();
+                if (!batch.isEmpty()) refresh(batch, dirty);
+            }
         }
         dirty.forEach(DirtyMarkTransfer::markDirty);
     }
@@ -276,6 +348,7 @@ public final class FileWebRuntime implements AutoCloseable {
         synchronized (this) {
             if (closed) return;
             closed = true;
+            prepared.clear();
             for (var node : nodes.values()) node.holds = 0;
             sweep(dirty);
             watches.retain(Set.of());

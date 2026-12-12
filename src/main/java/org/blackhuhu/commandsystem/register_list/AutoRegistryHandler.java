@@ -9,14 +9,22 @@ import org.blackhuhu.commandsystem.api.backend.lua.LuaApiHost;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.cache.RegisterResourceCaches;
+import org.blackhuhu.commandsystem.api.database.command_system.RegisterCommandSystemData;
+import org.blackhuhu.commandsystem.api.database.control_pack.RegisterControlPackMethod;
+import org.blackhuhu.commandsystem.api.database.control_pack.render.RegisterControlPackRender;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.file_web.RegisterWebNodeFactory;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.cache.ResourceCacheRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.command_system.CommandSystemDataRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.control_pack.ControlPackRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.gui_vm.GuiRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectCodecImpl;
 
+import java.nio.file.Path;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -26,6 +34,9 @@ public final class AutoRegistryHandler {
     private static final BackendMethodRegister BACKENDS = new BackendMethodRegister();
     private static final DatabaseMethodRegister DATABASES = new DatabaseMethodRegister();
     private static final WebNodeFactoryRegister WEB_NODE_FACTORIES = new WebNodeFactoryRegister();
+    private static final ResourceCacheMethodRegister RESOURCE_CACHE = new ResourceCacheMethodRegister();
+    private static final ControlPackMethodRegister CONTROL_PACKS = new ControlPackMethodRegister();
+    private static final CommandSystemDataMethodRegister COMMAND_SYSTEM_DATA = new CommandSystemDataMethodRegister();
 
     private AutoRegistryHandler() {
     }
@@ -62,6 +73,26 @@ public final class AutoRegistryHandler {
         return WEB_NODE_FACTORIES.create(side);
     }
 
+    /** 每个数据库主表一份。宿主补齐本端私有存储后再冻结。 */
+    public static ResourceCacheRegistryImpl createResourceCache(Side side, Path root, DataObjectCodec codec) {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return RESOURCE_CACHE.create(side, root, codec);
+    }
+
+    /** 每个逻辑运行时装配一次，各账号共享本端的内容方法和静态外观索引。 */
+    public static ControlPackRegistryImpl createControlPacks(Side side) {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return CONTROL_PACKS.create(side);
+    }
+
+    /** 复用文件网、控制包和缓存的本端登记结果，只为额外的业务键装配一次。 */
+    public static CommandSystemDataRegistryImpl createCommandSystemData(Side side, ControlPackRegistryImpl packs,
+                                                                        ResourceCacheRegistryImpl cache,
+                                                                        Function<String, WebNodeFactory<?>> factories) {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return COMMAND_SYSTEM_DATA.create(side, packs, cache, factories);
+    }
+
     /** 由 {@link AutoRegistry#init()} 手动装配。只登记独立注册项，桥接方法由所属实例绑定。 */
     public static void registerAll() {
         // 双端通用规则（包括单人游戏的内置服务端）
@@ -70,6 +101,10 @@ public final class AutoRegistryHandler {
         AutoRegistry.registerVersionedHandler(LuaApiHost.class, LuaApiHostRegister.INSTANCE);
         AutoRegistry.registerVersionedHandler(RegisterDatabase.class, DATABASES);
         AutoRegistry.registerVersionedHandler(RegisterWebNodeFactory.class, WEB_NODE_FACTORIES);
+        AutoRegistry.registerVersionedHandler(RegisterResourceCaches.class, RESOURCE_CACHE);
+        AutoRegistry.registerVersionedHandler(RegisterCommandSystemData.class, COMMAND_SYSTEM_DATA);
+        AutoRegistry.registerVersionedHandler(RegisterControlPackMethod.class, CONTROL_PACKS);
+        AutoRegistry.registerVersionedHandler(RegisterControlPackRender.class, CONTROL_PACKS);
 
         if (FMLEnvironment.dist == Dist.CLIENT) {
             // 物理端筛选先于注册桥的加载，独立服务端不解析 GUI 的胜出类。

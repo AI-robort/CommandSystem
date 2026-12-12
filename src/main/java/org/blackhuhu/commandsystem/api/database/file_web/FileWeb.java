@@ -15,6 +15,10 @@ import java.util.Optional;
  * <p>路径在本端允许读取的资源根内解析。以来源、包根和规范化路径确定文件身份。
  * import 相对于引用文件解析，不能越出所属包根。以下方法不作为跨端文件读取入口。
  * 路径为空白或格式非法时抛出 {@link IllegalArgumentException}，越界时抛出 {@link SecurityException}。
+ *
+ * <p>客户端通过 {@link org.blackhuhu.commandsystem.api.database.command_system.CommandSystemData#PREPARE}
+ * 准备的 pack:// 逻辑键只用于 getNode 和 retainRoot。查询不接管临时持有。
+ * 持有时若已过期或尚未准备则抛出 {@link IOException}，不会同步读盘或尝试其他来源。
  */
 public interface FileWeb extends Module {
     /** 数据库存储键。 */

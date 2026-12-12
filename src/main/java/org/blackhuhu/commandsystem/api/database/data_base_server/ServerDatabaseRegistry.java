@@ -43,6 +43,12 @@ public interface ServerDatabaseRegistry extends DatabaseRegistry {
     String PLAYER_ID = "playerId";
 
     /**
+     * 账号快照中选定的控制包键，例如 {@code custom.demo}。缺少字段表示尚未选择，
+     * 包括未记录选包的旧存档。仅保存稳定键，不保存路径、文件内容或烘焙缓存。
+     */
+    String CONTROL_PACK_KEY = "controlPackKey";
+
+    /**
      * 按本次调用已验证的账号绑定从账号索引读取快照，与 get 和 read 使用同一账号。
      * @throws SecurityException 没有有效账号绑定或无权读取
      */
@@ -91,9 +97,14 @@ public interface ServerDatabaseRegistry extends DatabaseRegistry {
      * 更新当前账号时原子替换两个索引中的快照，更新非当前账号时只替换账号索引。
      * 失败时两条索引均保持原状。更新资料不改变绑定版本，也不替换账号存储。
      *
+     * <p>选包由服务端管理逻辑校验后写入 {@link #CONTROL_PACK_KEY}。提供该字段时必须是
+     * 非空白字符串。恢复存档时保留暂时不可用的键，不隐式改选。当前账号选包发生变化时，
+     * 在原绑定内更新选包版本、使旧包读取失效并通知该玩家。相同键重复写入、其他资料更新
+     * 或非当前账号的选包变化都不触发当前玩家换包。切号时随新绑定交付目标账号的选择。
+     *
      * @param accountId 服务端确认的目标账号 UUID
      * @param account 包含 {@link #ACCOUNT_ID} 和 {@link #PLAYER_ID} 的完整账号快照
-     * @throws IllegalArgumentException 标识缺失、类型错误、账号与键不一致或试图更改所属玩家
+     * @throws IllegalArgumentException 标识缺失、类型错误、账号与键不一致、试图更改所属玩家或选包键非法
      * @throws SecurityException 无写权限或目标绑定已失效
      */
     void putAccount(UUID accountId, DataObject account);

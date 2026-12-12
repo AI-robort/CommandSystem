@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry.CONTROL_PACK_KEY;
+
 /** 用原版压缩 NBT 往返验证多账号绑定，无需创建真实世界。 */
 public final class AccountSavedDataCheck {
     public static void main(String[] args) throws IOException {
@@ -35,7 +37,11 @@ public final class AccountSavedDataCheck {
         legacy.putInt("format", 1);
         try (var old = new AccountSavedData(objects, legacy).database()) {
             check(old.snapshot().lua().isEmpty() && old.forPlayer(player).account().getInt("level") == 21);
+            check(old.forPlayer(player).account().get(CONTROL_PACK_KEY).isEmpty());
         }
+        // 不装配控制包模块，缺少对应内容时也必须保留账号选择。
+        first.putAccount(b, first.account(b).orElseThrow().with(CONTROL_PACK_KEY, "custom.missing"));
+        check(data.isDirty());
         var lua = luaSnapshot(objects);
         first.restoreLua(a, lua);
         var bytes = new ByteArrayOutputStream();
@@ -48,6 +54,7 @@ public final class AccountSavedDataCheck {
         check(!loaded.isDirty());
         check(second.accountByPlayer(player).orElseThrow() == second.account(b).orElseThrow());
         check(second.forPlayer(player).account().getInt("level") == 21);
+        check(second.forPlayer(player).account().getString(CONTROL_PACK_KEY).equals("custom.missing"));
         check(second.account(a).orElseThrow().revision().equals(snapshot.revision()));
         check(second.snapshot().lua().keySet().equals(java.util.Set.of(a)));
         second.bindAccount(player, a);
@@ -56,6 +63,8 @@ public final class AccountSavedDataCheck {
         var savedAgain = loaded.save(new CompoundTag(), null);
         try (var third = new AccountSavedData(objects, savedAgain).database()) {
             verifyLua(lua, third.snapshot().lua().get(a));
+            check(third.forPlayer(player).account().get(CONTROL_PACK_KEY).isEmpty());
+            check(third.account(b).orElseThrow().getString(CONTROL_PACK_KEY).equals("custom.missing"));
         }
         rejectCorruption(lua, objects);
         second.close();

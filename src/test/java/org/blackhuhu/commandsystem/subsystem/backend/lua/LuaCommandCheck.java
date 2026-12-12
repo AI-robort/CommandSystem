@@ -3,6 +3,9 @@ package org.blackhuhu.commandsystem.subsystem.backend.lua;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.lua.LuaExecutor;
 import org.blackhuhu.commandsystem.api.data.DataValue;
+import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemData;
+import org.blackhuhu.commandsystem.api.database.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaRef;
 import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaSaveCodec;
@@ -44,6 +47,17 @@ final class LuaCommandCheck {
                 if not ok then reason = err end
             end
             function inspect() return first, second, reason end
+            function readData()
+                local pack = command.read("manifest")
+                local icon = command.read("icons", "tower")
+                return pack.name, icon.info.label
+            end
+            function badReads()
+                assert(not pcall(command.read))
+                assert(not pcall(command.read, 1))
+                assert(not pcall(command.read, "icons", false))
+                assert(not pcall(command.read, "icons", "tower", "extra"))
+            end
             """;
 
     static void run(Path dir) throws Exception {
@@ -63,6 +77,7 @@ final class LuaCommandCheck {
             try (var db = open(kernel, dir)) {
                 var lib = db.get(LuaCodeLibrary.KEY, LuaCodeLibrary.class).orElseThrow();
                 try (var ref = lib.instantiate("orders.lua")) {
+                    readData(kernel, db, ref);
                     for (String input : List.of("下单", "待确认")) {
                         expectError(ref.call("forbidden", CODEC.registry().fromJava(input)), "共享操作");
                         check(sent.isEmpty(), "共享操作被拒绝前已经发送指令");
@@ -86,6 +101,45 @@ final class LuaCommandCheck {
             result = restore(kernel, dir, unknown);
             check(CODEC.registry().toJava(result.get(2), String.class).contains("不一致")
                     && sent.size() == 3, "代码改变后误用了旧步骤");
+        }
+    }
+
+    /** 由当前数据库的异步读取方法控制回包时机，同一 Lua 协程须分两次挂起并恢复。 */
+    private static void readData(LuaKernelImpl kernel, DatabaseRegistry db, LuaRef ref) throws Exception {
+        var calls = new CopyOnWriteArrayList<DataObject>();
+        var manifest = new CompletableFuture<DataObject>();
+        var icon = new CompletableFuture<DataObject>();
+        db.registerAsyncDataGetter(CommandSystemData.READ, FileWeb.KEY, (storage, args) -> {
+            calls.add(args);
+            return calls.size() == 1 ? manifest : icon;
+        });
+        var frame = ref.call("readData");
+        awaitRead(kernel, frame, calls, 1);
+        check(calls.getFirst().values().size() == 1 && calls.getFirst().getString("key").equals("manifest"),
+                "读取控制包只应传入业务键");
+        manifest.complete(CODEC.builder().put("name", "建造者").build());
+        awaitRead(kernel, frame, calls, 2);
+        var next = calls.getLast();
+        check(next.values().size() == 2 && next.getString("key").equals("icons") && next.getString("id").equals("tower"),
+                "读取多实例缓存时丢失键或实例名");
+        icon.complete(CODEC.builder().put("info.label", "塔").build());
+        var result = frame.results().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        check(result.size() == 2 && CODEC.registry().toJava(result.getFirst(), String.class).equals("建造者")
+                && CODEC.registry().toJava(result.getLast(), String.class).equals("塔"), "数据快照未恢复到原调用帧");
+        ref.call("badReads").results().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        check(calls.size() == 2, "错误的参数数量或类型不应发起数据库调用");
+    }
+
+    private static void awaitRead(LuaKernelImpl kernel, LuaRef.Frame frame, List<DataObject> calls, int count)
+            throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (calls.size() < count || kernel.executor().state(frame) != LuaExecutor.State.SUSPENDED) {
+            if (frame.results().toCompletableFuture().isDone()) {
+                frame.results().toCompletableFuture().get();
+                throw new AssertionError("数据返回前读取帧提前完成");
+            }
+            check(System.nanoTime() < deadline, "等待第 " + count + " 次数据读取挂起超时");
+            Thread.sleep(1);
         }
     }
 

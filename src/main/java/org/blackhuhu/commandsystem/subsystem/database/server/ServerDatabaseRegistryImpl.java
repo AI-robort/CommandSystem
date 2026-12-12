@@ -7,9 +7,16 @@ import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaCodeLibrary;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.PackChoice;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.PackSelection;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.PackState;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.DirtyListeners;
 import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaCodeLibraryImpl;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,6 +33,7 @@ import java.util.function.BooleanSupplier;
 /** 每个服务端一张主表。调用入口捕获绑定版本，异步返回时仍使用同一份授权。 */
 public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl implements ServerDatabaseRegistry {
     record Binding(UUID player, UUID account, long epoch) {}
+    record SessionState(Binding binding, PackChoice pack) {}
     record Index(long revision, Map<UUID, DataObject> accounts, Map<UUID, DataObject> players,
                  Map<UUID, LuaCodeLibrary.Snapshot> lua) {}
 
@@ -34,6 +42,11 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     private static final class Accounts {
         final Map<UUID, DataObject> byAccount = new HashMap<>();
         final Map<UUID, DataObject> byPlayer = new HashMap<>();
+        final Map<UUID, PackChoice> choices = new HashMap<>();
+        // 一个玩家的本次绑定可持有多个已授权的账号存储入口。切号时只撤销该玩家的入口。
+        final Map<UUID, Map<UUID, PackState>> playerPacks = new HashMap<>();
+        // 持久脚本固定在原账号，不跟随玩家切号。
+        final Map<UUID, PackState> scriptPacks = new HashMap<>();
         final Map<UUID, Storage> stores = new HashMap<>();
         final Map<UUID, LuaCodeLibrary.Snapshot> unloaded = new HashMap<>();
         final Set<UUID> replay = new LinkedHashSet<>();
@@ -46,6 +59,19 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             DataObject account = byPlayer.get(player);
             return new Binding(player, account == null ? null : account.get(ACCOUNT_ID, UUID.class),
                     epochs.getOrDefault(player, 0L));
+        }
+
+        void changePack(UUID player, UUID id, String key, List<DirtyListeners> notify) {
+            var old = choices.getOrDefault(id, PackChoice.NONE);
+            if (Objects.equals(old.key(), key)) return;
+            choices.put(id, new PackChoice(key, Math.incrementExact(old.version())));
+            var bound = playerPacks.get(player);
+            if (bound != null) retire(bound.remove(id), notify);
+            retire(scriptPacks.remove(id), notify);
+        }
+
+        static void retire(PackState state, List<DirtyListeners> notify) {
+            if (state != null) notify.add(state.retire());
         }
     }
 
@@ -81,6 +107,36 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         checkOwner();
         synchronized (accounts) {
             return accounts.current(Objects.requireNonNull(playerId));
+        }
+    }
+
+    /** 网络接收方一次取得匹配的账号绑定与选包版本，避免切号期间拼出混合快照。 */
+    SessionState sessionState(UUID playerId) {
+        checkOwner();
+        synchronized (accounts) {
+            var current = accounts.current(Objects.requireNonNull(playerId));
+            return new SessionState(current, accounts.choices.getOrDefault(current.account(), PackChoice.NONE));
+        }
+    }
+
+    /** 仅供持有主表的宿主按真实玩家检查跨端授权。 */
+    public Tag accountTag(UUID playerId) {
+        Binding current = current(playerId);
+        return current.account == null ? null : new Tag(current.account, current.epoch);
+    }
+
+    @Override
+    protected UUID cachePlayer() { return binding == null ? null : binding.player(); }
+
+    @Override
+    public PackSelection packSelection() {
+        synchronized (accounts) {
+            UUID id = selected();
+            String key = accounts.choices.getOrDefault(id, PackChoice.NONE).key();
+            if (key == null) throw new IllegalStateException("账号尚未选择控制包");
+            var states = scope == Scope.SCRIPT ? accounts.scriptPacks
+                    : accounts.playerPacks.computeIfAbsent(binding.player, ignored -> new HashMap<>());
+            return states.computeIfAbsent(id, ignored -> new PackState(key)).capture(this::valid);
         }
     }
 
@@ -243,6 +299,8 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         } catch (NoSuchElementException missing) {
             throw new IllegalArgumentException("账号缺少 UUID 字段", missing);
         }
+        String key = DatabaseProtocol.packKey(account);
+        var notify = new ArrayList<DirtyListeners>(2);
         synchronized (accounts) {
             manage(player);
             DataObject previous = accounts.byAccount.get(accountId);
@@ -250,6 +308,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
                 throw new IllegalArgumentException("不能更改账号归属");
             }
             DataObject current = accounts.byPlayer.get(player);
+            accounts.changePack(player, accountId, key, notify);
             accounts.byAccount.put(accountId, account);
             // 两个索引共享快照身份。旧账号的延迟更新不能覆盖已切换的玩家索引。
             if (current == previous) {
@@ -258,10 +317,12 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             }
             accounts.revision.incrementAndGet();
         }
+        notify.forEach(DirtyListeners::markDirty);
     }
 
     @Override
     public void bindAccount(UUID playerId, UUID accountId) {
+        var notify = new ArrayList<DirtyListeners>();
         synchronized (accounts) {
             manage(Objects.requireNonNull(playerId));
             DataObject account = accounts.byAccount.get(Objects.requireNonNull(accountId));
@@ -269,10 +330,13 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
                 throw new IllegalArgumentException("该玩家没有此账号");
             }
             if (accounts.byPlayer.get(playerId) == account) return;
+            var previous = accounts.playerPacks.remove(playerId);
+            if (previous != null) previous.values().forEach(state -> notify.add(state.retire()));
             accounts.epochs.merge(playerId, 1L, Long::sum);
             accounts.byPlayer.put(playerId, account);
             accounts.revision.incrementAndGet();
         }
+        notify.forEach(DirtyListeners::markDirty);
     }
 
     @Override
@@ -303,6 +367,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     @Override
     protected void closeStorages() {
         List<Storage> existing;
+        var notify = new ArrayList<DirtyListeners>();
         synchronized (accounts) {
             existing = List.copyOf(accounts.stores.values());
             accounts.stores.clear();
@@ -310,8 +375,14 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             accounts.replay.clear();
             accounts.byPlayer.clear();
             accounts.byAccount.clear();
+            accounts.choices.clear();
+            accounts.playerPacks.values().forEach(packs -> packs.values().forEach(state -> notify.add(state.retire())));
+            accounts.playerPacks.clear();
+            accounts.scriptPacks.values().forEach(state -> notify.add(state.retire()));
+            accounts.scriptPacks.clear();
             accounts.epochs.clear();
         }
+        notify.forEach(DirtyListeners::markDirty);
         existing.forEach(Storage::close);
     }
 }

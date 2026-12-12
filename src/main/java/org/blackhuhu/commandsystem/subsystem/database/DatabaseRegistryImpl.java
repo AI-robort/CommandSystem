@@ -10,6 +10,14 @@ import org.blackhuhu.commandsystem.api.database.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.subsystem.database.cache.ResourceCacheImpl;
+import org.blackhuhu.commandsystem.subsystem.database.cache.ResourceCacheRuntime;
+import org.blackhuhu.commandsystem.subsystem.database.command_system.CommandSystemDataImpl;
+import org.blackhuhu.commandsystem.subsystem.database.command_system.CommandSystemRuntime;
+import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionClient;
+import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionViewImpl;
+import org.blackhuhu.commandsystem.subsystem.database.control_pack.ControlPackDataImpl;
+import org.blackhuhu.commandsystem.subsystem.database.control_pack.ControlPackRuntime;
 import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebImpl;
 import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebRuntime;
 import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaCodeLibraryImpl;
@@ -20,6 +28,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,6 +44,10 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         final Map<String, Getter> getters = new ConcurrentHashMap<>();
         final Set<String> common = ConcurrentHashMap.newKeySet();
         volatile FileWebRuntime fileWeb;
+        volatile ResourceCacheRuntime cache;
+        volatile CommandSystemRuntime data;
+        volatile ControlPackRuntime packs;
+        volatile ConstructionClient construction;
         volatile LuaRuntime lua;
         volatile boolean closed;
     }
@@ -42,6 +55,9 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     private final Catalog catalog;
     private final boolean owner;
     private final Storage local;
+    private ControlPackDataImpl packAccess;
+    private ResourceCacheImpl cacheAccess;
+    private CommandSystemDataImpl dataAccess;
 
     public DatabaseRegistryImpl() {
         this(false);
@@ -70,6 +86,49 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         checkOwner();
         if (catalog.fileWeb != null) throw new IllegalStateException("文件网已装配");
         catalog.fileWeb = Objects.requireNonNull(runtime);
+    }
+
+    public final synchronized void attachResourceCache(ResourceCacheRuntime runtime) {
+        checkOwner();
+        if (catalog.cache != null) throw new IllegalStateException("资源缓存已装配");
+        runtime.attach();
+        catalog.cache = runtime;
+    }
+
+    public final synchronized void attachControlPacks(ControlPackRuntime runtime) {
+        checkOwner();
+        if (catalog.packs != null) throw new IllegalStateException("控制包已装配");
+        catalog.packs = Objects.requireNonNull(runtime);
+    }
+
+    public final synchronized void attachCommandSystem(CommandSystemRuntime runtime) {
+        checkOwner();
+        if (catalog.data != null) throw new IllegalStateException("通用数据读取已装配");
+        catalog.data = Objects.requireNonNull(runtime);
+    }
+
+    public final synchronized void attachConstruction(ConstructionClient client) {
+        checkOwner();
+        if (local == null || catalog.construction != null) throw new IllegalStateException("施工视图仅在客户端装配一次");
+        catalog.construction = Objects.requireNonNull(client);
+    }
+
+    protected DatabaseProtocol.PackSelection packSelection() {
+        throw new SecurityException("当前数据库未绑定账号");
+    }
+
+    private synchronized ControlPackDataImpl scoped(ControlPackDataImpl module) {
+        return packAccess = module.scoped(packAccess, catalog.packs, this::packSelection);
+    }
+
+    protected UUID cachePlayer() { return null; }
+
+    private synchronized ResourceCacheImpl scoped(ResourceCacheImpl module) {
+        return cacheAccess = module.scoped(cacheAccess, catalog.cache, this::valid, cachePlayer());
+    }
+
+    private synchronized CommandSystemDataImpl scoped(CommandSystemDataImpl module) {
+        return dataAccess = module.scoped(dataAccess, catalog.data, this, cachePlayer(), this::valid, this::packSelection);
     }
 
     /** 只装配本端共享的后端。此时不创建账号存储、代码库或脚本。 */
@@ -201,6 +260,10 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
             var bind = luaBinder(slot);
             instance = bind == null ? slot.get() : slot.getLua(bind);
             if (instance instanceof FileWebImpl files) files.bind(catalog.fileWeb);
+            if (instance instanceof ControlPackDataImpl packs) instance = scoped(packs);
+            if (instance instanceof ResourceCacheImpl cache) instance = scoped(cache);
+            if (instance instanceof CommandSystemDataImpl data) instance = scoped(data);
+            if (instance instanceof ConstructionViewImpl view) view.bind(catalog.construction);
         } catch (IllegalStateException failure) {
             throw new IllegalStateException("存储加载失败 " + key, failure);
         }
@@ -238,6 +301,14 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
             if (dirty != null && !getter.watch) throw new UnsupportedOperationException("不支持监听 " + key);
             if (getter.call == null) return request(key, args, dirty);
             var slot = slot(getter.module);
+            if (slot.handle.type() == ControlPackDataImpl.class || slot.handle.type() == CommandSystemDataImpl.class) {
+                // 选包有独立的失效期。把原始弱标记交给选包和内容共同管理，跨账号切换时仍能发出最后一次通知。
+                return slot.read(key, args, null, (module, input, ignored) -> {
+                    Module access = module instanceof ControlPackDataImpl pack ? scoped(pack)
+                            : scoped((CommandSystemDataImpl) module);
+                    return getter.call.read(access, input, dirty);
+                }, this::valid, null);
+            }
             return slot.read(key, args, dirty, getter.call, this::valid, luaBinder(slot));
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
@@ -275,7 +346,20 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         try {
             closeStorages();
         } finally {
-            if (catalog.fileWeb != null) catalog.fileWeb.close();
+            try {
+                if (catalog.construction != null) catalog.construction.reset();
+                try {
+                    if (catalog.data != null) catalog.data.close();
+                } finally {
+                    if (catalog.packs != null) catalog.packs.close();
+                }
+            } finally {
+                try {
+                    if (catalog.cache != null) catalog.cache.close();
+                } finally {
+                    if (catalog.fileWeb != null) catalog.fileWeb.close();
+                }
+            }
         }
     }
 
