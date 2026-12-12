@@ -1,7 +1,12 @@
-package org.blackhuhu.commandsystem.subsystem.database.file_web;
+package org.blackhuhu.commandsystem.subsystem.database.file_source;
 
+import com.google.common.hash.Hashing;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceProvider;
+import org.blackhuhu.commandsystem.api.database.FileSource;
+import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -9,23 +14,145 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayDeque;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
 
-/** 磁盘、ZIP 和本端资源管理器共用一套文件身份。磁盘路径以运行时指定的目录为根。 */
+/** 文件来源内部的磁盘、ZIP 和本端资源路径处理。只在指定的资源根内读取。 */
 final class FileSources {
     private static final int MAX_BYTES = 4 * 1024 * 1024;
     private static final Pattern ZIP_PATH = Pattern.compile("\\.zip/", Pattern.CASE_INSENSITIVE);
     private final Path root;
     private final Supplier<ResourceProvider> resources;
+    private final Map<String, Entry> entries = new ConcurrentHashMap<>();
 
     FileSources(Path root, Supplier<ResourceProvider> resources) {
         this.root = real(root.toAbsolutePath().normalize());
         this.resources = Objects.requireNonNull(resources);
+    }
+
+    /** 同一来源的别名共用一个入口。这里只保存文件身份和判新信息，正文及成品归数据库缓存管理。 */
+    Entry source(String fullKey) {
+        int split = fullKey.indexOf(':');
+        if (split <= 0 || fullKey.substring(0, split).isBlank()) throw new IllegalArgumentException("缺少文件来源键");
+        String canonical = normalize(fullKey.substring(split + 1));
+        Path file = watchedFile(canonical);
+        String name = canonical;
+        if (file != null) {
+            name = root.relativize(file).toString().replace('\\', '/');
+            if (name.isEmpty()) throw new IllegalArgumentException("缺少文件名");
+            if (canonical.startsWith("zip:")) name = "zip:" + name + canonical.substring(canonical.indexOf("!/"));
+        }
+        String key = fullKey.substring(0, split + 1) + name;
+        return entries.computeIfAbsent(key, ignored -> new Entry(key, canonical, file));
+    }
+
+    private record Metadata(FileTime modified, long size, Object fileKey, FileTime created) {}
+
+    private static final class Identity implements FileSource.Identity {}
+
+    private record Revision(long value) implements Stamp {
+        @Override public boolean same(Stamp other) { return other != null && value == other.value(); }
+    }
+
+    private record Frame(FileSource.Identity identity, Stamp stamp, byte[] bytes, String fingerprint)
+            implements FileSource.Snapshot {
+        @Override public byte[] bytes() { return bytes.clone(); }
+    }
+
+    /** 由 Cache 在后台调用。ZIP 按外层归档判新，每个条目按自己的内容核对本地成品。 */
+    final class Entry implements Cache.PersistentSource<FileSource.Snapshot> {
+        private final String key;
+        private final String canonical;
+        private final Path file;
+        private final ProducerStamp clock = new ProducerStamp();
+        private Identity identity = new Identity();
+        private Metadata metadata;
+        private Revision revision;
+        private String fingerprint;
+
+        private Entry(String key, String canonical, Path file) {
+            this.key = key;
+            this.canonical = canonical;
+            this.file = file;
+        }
+
+        @Override public String key() { return key; }
+
+        /** 文件监听或资源重载通知先使原戳失效，即使时间与大小完全没变。 */
+        synchronized void invalidate() {
+            revision = null;
+            fingerprint = null;
+        }
+
+        @Override public synchronized Stamp stamp() throws IOException {
+            if (file != null) {
+                Metadata next;
+                try {
+                    next = metadata(file);
+                } catch (IOException | SecurityException failure) {
+                    invalidate();
+                    metadata = null;
+                    identity = new Identity();
+                    throw failure;
+                }
+                if (!next.equals(metadata)) {
+                    if (metadata != null && (!Objects.equals(next.fileKey(), metadata.fileKey())
+                            || !next.created().equals(metadata.created()))) identity = new Identity();
+                    metadata = next;
+                    invalidate();
+                }
+            }
+            if (revision == null) {
+                clock.now();
+                revision = new Revision(clock.value());
+            }
+            return revision;
+        }
+
+        @Override public String fingerprint(Stamp expected) throws IOException {
+            synchronized (this) {
+                verify(expected);
+                if (fingerprint != null) return fingerprint;
+            }
+            return snapshot(expected).fingerprint();
+        }
+
+        @Override public CompletionStage<FileSource.Snapshot> load(Stamp expected) {
+            try {
+                return CompletableFuture.completedFuture(snapshot(expected));
+            } catch (IOException | RuntimeException failure) {
+                return CompletableFuture.failedFuture(failure);
+            }
+        }
+
+        private Frame snapshot(Stamp expected) throws IOException {
+            verify(expected);
+            byte[] bytes = read(canonical);
+            String digest = Hashing.sha256().hashBytes(bytes).toString();
+            synchronized (this) {
+                verify(expected);
+                if (fingerprint != null && !fingerprint.equals(digest)) {
+                    invalidate();
+                    throw new IOException("校验指纹后文件已变化 " + key);
+                }
+                fingerprint = digest;
+                return new Frame(identity, revision, bytes, digest);
+            }
+        }
+
+        private void verify(Stamp expected) throws IOException {
+            if (!stamp().same(expected)) throw new IOException("文件版本已变化 " + key);
+        }
     }
 
     String normalize(String path) {
@@ -92,18 +219,22 @@ final class FileSources {
             if (provider == null) throw new IOException("本端资源管理器尚未就绪");
             return limited(provider.open(ResourceLocation.parse(canonical)), canonical);
         }
-        // 已发布的路径也要复查，防止热更新期间被替换成指向别处的链接。
-        checkVisible(file);
-        if (!file.equals(file.toRealPath())) {
-            throw new SecurityException("文件已越界或身份发生变化 " + file);
-        }
-        if (!Files.isRegularFile(file)) throw new FileNotFoundException(canonical);
-        if (!canonical.startsWith("zip:")) return limited(Files.newInputStream(file), canonical);
+        metadata(file);
+        if (!canonical.startsWith("zip:")) return limited(Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS), canonical);
         try (var zip = new ZipFile(file.toFile())) {
             var entry = zip.getEntry(canonical.substring(canonical.indexOf("!/") + 2));
             if (entry == null || entry.isDirectory()) throw new FileNotFoundException(canonical);
             return limited(zip.getInputStream(entry), canonical);
         }
+    }
+
+    /** 检查版本和加载正文共用同一套路径校验，已发布的文件也可能被替换成链接。 */
+    private Metadata metadata(Path file) throws IOException {
+        checkVisible(file);
+        if (!file.equals(file.toRealPath())) throw new SecurityException("文件已越界或身份发生变化 " + file);
+        var attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isRegularFile()) throw new FileNotFoundException(file.toString());
+        return new Metadata(attributes.lastModifiedTime(), attributes.size(), attributes.fileKey(), attributes.creationTime());
     }
 
     private static byte[] limited(InputStream stream, String name) throws IOException {

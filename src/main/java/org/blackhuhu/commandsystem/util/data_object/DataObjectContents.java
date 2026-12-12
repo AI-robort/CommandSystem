@@ -4,9 +4,16 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 
+import java.util.Optional;
+
 /** 比较字段顺序、类型和内容。嵌套对象每次构建产生的随机修订号不属于业务内容。 */
 public final class DataObjectContents {
     private DataObjectContents() {}
+
+    /** 沿用初始化快照所在逻辑端的类型索引和编解码限额。 */
+    public static Optional<DataObjectCodec> codecOf(DataObject object) {
+        return object instanceof ObjectSnapshot snapshot ? Optional.of(snapshot.codec) : Optional.empty();
+    }
 
     public static boolean same(DataObject left, DataObject right) {
         if (left instanceof ObjectSnapshot snapshot) return same(snapshot.codec, left, right);

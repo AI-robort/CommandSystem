@@ -1,14 +1,19 @@
 package org.blackhuhu.commandsystem.api;
 
+import net.neoforged.api.distmarker.Dist;
+import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
+import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
+import org.blackhuhu.commandsystem.util.Side;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -25,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 public final class DatabaseFileCheck {
     private static final String FIRST = "raw:demo:asset.bin";
     private static final String SECOND = "other:asset.bin";
+    private static final DataGetter.File<Source> FILE = Source::readFile;
     private static final Cache.Baker<FileSource.Snapshot, Integer> LENGTH = file -> file.bytes().length;
     private static int created;
 
@@ -37,21 +43,29 @@ public final class DatabaseFileCheck {
         @Override public boolean release(String key) { return false; }
     }
 
-    private record Frame(Stamp stamp) implements FileSource.Snapshot {
-        @Override public byte[] bytes() { return new byte[]{1, 2, 3}; }
+    private record Revision(long value) implements Stamp {
+        @Override public boolean same(Stamp other) { return equals(other); }
     }
 
+    private record Frame(FileSource.Identity identity, Stamp stamp) implements FileSource.Snapshot {
+        @Override public byte[] bytes() { return new byte[]{1, 2, (byte) stamp.value()}; }
+    }
+
+    @Version("1") @RegisterDatabase(key = "raw", side = Side.COMMON)
     private static final class Source extends Plain implements FileSource {
         private final Map<String, Map<DirtyMarkTransfer, Boolean>> listeners = new HashMap<>();
+        private final Map<String, Frame> frames = new HashMap<>();
         private CompletableFuture<Void> gate;
-        private Frame frame = new Frame(new ProducerStamp());
         private String lastKey;
         private DirtyMarkTransfer lastMark;
 
+        private Frame frame(String path) {
+            return frames.computeIfAbsent(path, ignored -> new Frame(new Identity() {}, new Revision(1)));
+        }
+
         void change(String path) {
-            var stamp = new ProducerStamp();
-            stamp.now();
-            frame = new Frame(stamp);
+            Frame old = frame(path);
+            frames.put(path, new Frame(old.identity(), new Revision(old.stamp().value() + 1)));
             listeners.getOrDefault(path, Map.of()).keySet().forEach(DirtyMarkTransfer::markDirty);
         }
 
@@ -59,7 +73,7 @@ public final class DatabaseFileCheck {
             lastKey = key;
             lastMark = dirty;
             if (dirty != null) listeners.computeIfAbsent(key, ignored -> new WeakHashMap<>()).put(dirty, true);
-            var captured = frame;
+            var captured = frame(key);
             if (gate == null) return CompletableFuture.completedFuture(captured);
             var pending = gate;
             gate = null;
@@ -68,7 +82,7 @@ public final class DatabaseFileCheck {
 
         @Override public <T> CompletionStage<T> bakeFile(String key, Cache.Baker<Snapshot, T> baker,
                                                          DirtyMarkTransfer dirty) {
-            return readFile(key, dirty).thenCompose(snapshot -> {
+            return FILE.read(this, key, dirty).thenCompose(snapshot -> {
                 try {
                     return CompletableFuture.completedFuture(baker.bake(snapshot));
                 } catch (Exception ex) {
@@ -86,12 +100,27 @@ public final class DatabaseFileCheck {
     }
 
     public static void main(String[] args) throws Exception {
-        try (var db = new DatabaseRegistryImpl()) {
+        var bridge = new DatabaseMethodRegister();
+        AutoRegistry.scan(VersionRegistrationCheck.read(Source.class), Dist.CLIENT, "test",
+                Map.of(RegisterDatabase.class.getName(), bridge));
+        var empty = DataObjectTypeRegister.builtins().create().builder().build();
+        try (var db = new DatabaseRegistryImpl(); var server = new DatabaseRegistryImpl()) {
+            bridge.install(Side.CLIENT, db);
+            bridge.install(Side.SERVER, server);
             db.registerDatabaseMethod("plain", () -> Plain.class);
-            db.registerDatabaseMethod("raw", () -> Source.class);
             db.registerDatabaseMethod("other", () -> Source.class);
-            db.init(DataObjectTypeRegister.builtins().create().builder().build());
+            db.init(empty);
+            server.init(empty);
             var mark = new DirtyMarkTransfer();
+            check(!server.isCommon(FIRST) && !db.supportsWatch(FIRST), "双端存储的文件获取方法不生成网络读取入口");
+            reject(server.read(FIRST, empty));
+            reject(db.read(FIRST, empty, mark));
+            try {
+                server.exposeCommon(FIRST);
+                throw new AssertionError("不能把动态文件路径导出为 COMMON");
+            } catch (IllegalArgumentException expected) {
+                check(!server.isCommon(FIRST), "拒绝导出后不能留下跨端入口");
+            }
             for (String key : new String[]{"raw", ":x", "raw:", "raw:  ", "unknown:x", "plain:x"}) {
                 reject(db.readFile(key, mark));
                 reject(db.bakeFile(key, LENGTH, mark));
@@ -102,9 +131,13 @@ public final class DatabaseFileCheck {
             var first = result(db.readFile(FIRST, mark));
             check(created == 1, "首次读取只加载实际来源");
             Source raw = (Source) db.get("raw", FileSource.class).orElseThrow();
-            check(first.stamp().same(raw.frame.stamp()) && Arrays.equals(first.bytes(), raw.frame.bytes()),
-                    "原文读取应交付实际来源的快照");
+            var actual = raw.frame("demo:asset.bin");
+            check(first.identity() == actual.identity() && first.stamp().same(actual.stamp())
+                    && Arrays.equals(first.bytes(), actual.bytes()), "读取应保留实际来源的身份、版本和原文");
             check("demo:asset.bin".equals(raw.lastKey) && raw.lastMark == mark, "只切第一个冒号并转交原标记");
+            check(result(server.readFile(FIRST, null)).identity() != first.identity(), "两端只读各自的本地文件");
+            check(result(db.readFile("raw:demo:another.bin", null)).identity() != first.identity(),
+                    "不同文件即使版本戳相等也有独立身份");
             check(result(db.bakeFile(SECOND, LENGTH, mark)) == 3, "应返回调用方指定的烘焙结果");
             Source other = (Source) db.get("other", FileSource.class).orElseThrow();
             check(other != raw && "asset.bin".equals(other.lastKey) && other.lastMark == mark, "烘焙应分派给第二个来源");
@@ -121,11 +154,38 @@ public final class DatabaseFileCheck {
             check("asset.bin".equals(other.lastKey) && other.lastMark == mark, "解除须使用内部键和原标记");
             other.change("asset.bin");
             check(!mark.isDirty() && db.release("other"), "单独解除后停止通知并允许释放");
+            independentMarks(db, raw, mark);
             failedAndStale(db, raw, mark);
             cancelledRead(db, raw, mark);
             lateUnwatch(db, raw, mark);
         }
         System.out.println("DatabaseFileCheck OK");
+    }
+
+    private static void independentMarks(DatabaseRegistry db, Source raw, DirtyMarkTransfer mark) throws Exception {
+        var another = new DirtyMarkTransfer();
+        var old = result(db.readFile(FIRST, another));
+        var repeat = result(db.readFile(FIRST, another));
+        check(raw.lastMark == another && old.identity() == repeat.identity() && old.stamp().same(repeat.stamp()),
+                "同一文件再次读取保留身份、版本和调用方标记");
+        raw.change("demo:asset.bin");
+        check(mark.isDirty() && another.isDirty(), "同一文件变化要通知两个标记");
+        var updated = result(db.readFile(FIRST, another));
+        check(updated.identity() == old.identity() && !updated.stamp().same(old.stamp())
+                && !Arrays.equals(updated.bytes(), old.bytes()), "文件更新只替换版本和内容，旧快照保持不变");
+        check(db.markCleanIfCurrent(another) && !another.isDirty() && mark.isDirty(), "一个标记确认不影响其他标记");
+        result(db.readFile(FIRST, mark));
+        raw.change("demo:asset.bin");
+        check(!db.markCleanIfCurrent(mark) && mark.isDirty() && another.isDirty(), "交付之后、确认之前的变化不能被清掉");
+        result(db.readFile(FIRST, another));
+        check(db.markCleanIfCurrent(another), "第二个标记可单独刷新");
+        db.unwatchFile(FIRST, another);
+        result(db.readFile(FIRST, mark));
+        check(db.markCleanIfCurrent(mark), "第一个标记仍可确认");
+        raw.change("demo:asset.bin");
+        check(mark.isDirty() && !another.isDirty(), "解除一个标记不应撤销另一个标记");
+        result(db.readFile(FIRST, mark));
+        check(db.markCleanIfCurrent(mark), "保留的监听继续有效");
     }
 
     private static void failedAndStale(DatabaseRegistry db, Source raw, DirtyMarkTransfer mark) throws Exception {

@@ -4,13 +4,16 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
+import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -20,6 +23,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /** 一份存储的句柄和持续监听。查询以参数内容区分，快照的修订号不参与去重。 */
 final class StorageSlot {
@@ -38,15 +42,24 @@ final class StorageSlot {
     final ModuleHandle<?> handle;
     private final String key;
     private final FileSubscriptions files;
+    private final List<FileProcessor> processors;
+    private final Supplier<DataObject> initial;
     private volatile BakeBatch batch;
     private final Map<DirtyMarkTransfer, Map<Query, Watch>> watches = new WeakHashMap<>();
     private volatile Module loaded;
     private volatile boolean closing;
 
-    StorageSlot(String key, ModuleHandle<?> handle, FileSubscriptions files) {
+    StorageSlot(String key, ModuleHandle<?> handle, FileSubscriptions files,
+                List<FileProcessor> processors, Supplier<DataObject> initial) {
         this.key = key;
         this.handle = handle;
         this.files = files;
+        this.processors = processors;
+        this.initial = initial;
+    }
+
+    Cache.Baker<FileSource.Snapshot, DataObject> baker(FileProcessor processor) {
+        return batch.baker(processor);
     }
 
     Module get(CacheImpl cache, BooleanSupplier valid) {
@@ -71,7 +84,7 @@ final class StorageSlot {
         BakeBatch first;
         synchronized (handle) {
             if (loaded == instance) return;
-            first = new BakeBatch(instance.getClass(), () -> !cache.isClosed() && valid.getAsBoolean());
+            first = new BakeBatch(instance, initial.get(), processors, () -> !cache.isClosed() && valid.getAsBoolean());
             batch = first;
             loaded = instance;
         }

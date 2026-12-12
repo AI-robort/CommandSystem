@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.api;
 import net.neoforged.api.distmarker.Dist;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
@@ -47,6 +48,32 @@ public final class DatabaseBridgeCheck {
         @Override public <T> Optional<T> get(String key, Class<T> type, Class<?>... required) { return Optional.empty(); }
         @Override public void saveOnRelease() {}
         @Override public boolean release(String key) { return false; }
+    }
+
+    /** 测试通过父类和 Indexed 间接实现 FileSource，装配期间不应访问任何文件。 */
+    private abstract static class Files extends Storage implements FileSource.Indexed {
+        @Override public Iterable<String> fileKeys() { throw new AssertionError("登记时不能枚举文件"); }
+        @Override public CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty) {
+            throw new AssertionError("登记时不能读取文件");
+        }
+        @Override public <T> CompletionStage<T> bakeFile(String key, Cache.Baker<Snapshot, T> baker,
+                                                         DirtyMarkTransfer dirty) {
+            throw new AssertionError("登记时不能烘焙文件");
+        }
+        @Override public void unwatchFile(String key, DirtyMarkTransfer dirty) {}
+    }
+
+    @Version("1") @RegisterDatabase(key = "files", side = Side.COMMON)
+    private static final class UnusedFiles extends Files {
+        @Bake @DataGetter(key = "one", side = Side.SERVER, pattern = "docs/.*[.]txt")
+        private DataObject one(Snapshot file) { throw new AssertionError("未访问的来源不预热"); }
+
+        @Bake(preload = false, persistent = false, version = 2)
+        @DataGetter(key = "two", side = Side.CLIENT, pattern = "docs/.*[.]txt")
+        private DataObject two(Snapshot file) { throw new AssertionError("未访问的来源不预热"); }
+
+        @DataGetter(key = "three", side = Side.SERVER, pattern = "docs/.*[.]txt")
+        private DataObject three(Snapshot file) { throw new AssertionError("未访问的来源不读取"); }
     }
 
     @Version("1") @RegisterDatabase(key = "role", side = Side.COMMON)
@@ -126,6 +153,14 @@ public final class DatabaseBridgeCheck {
         CompletionStage<String> a(DataObject args) { return CompletableFuture.completedFuture("bad"); }
     }
 
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.COMMON)
+    private static final class ExportFile extends Storage {
+        @DataGetter(key = "file", side = Side.COMMON)
+        CompletionStage<FileSource.Snapshot> readFile(String key, DirtyMarkTransfer dirty) {
+            throw new AssertionError("文件快照不能导出为跨端业务读取");
+        }
+    }
+
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
     private static final class Raw extends Storage {
         @SuppressWarnings("rawtypes")
@@ -177,8 +212,78 @@ public final class DatabaseBridgeCheck {
         DataObject read(DataObject args) { return args; }
     }
 
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class BadRegex extends Files {
+        @DataGetter(key = "valid", side = Side.SERVER, pattern = ".*")
+        DataObject valid(Snapshot file) { return initial; }
+        @DataGetter(key = "bad", side = Side.SERVER, pattern = "[")
+        DataObject bad(Snapshot file) { return initial; }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class BlankRegex extends Files {
+        @DataGetter(key = "bad", side = Side.SERVER, pattern = "  ")
+        DataObject read(Snapshot file) { return initial; }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class NotFileSource extends Storage {
+        @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+        DataObject read(FileSource.Snapshot file) { return initial; }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.COMMON)
+    private static final class ExportProcessor extends Files {
+        @DataGetter(key = "bad", side = Side.COMMON, pattern = ".*")
+        DataObject read(Snapshot file) { return initial; }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class StaticProcessor extends Files {
+        @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+        static DataObject read(Snapshot file) { throw new AssertionError(); }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class AsyncProcessor extends Files {
+        @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+        CompletionStage<DataObject> read(Snapshot file) { return CompletableFuture.completedFuture(initial); }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class WatchProcessor extends Files {
+        @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+        DataObject read(Snapshot file, DirtyMarkTransfer dirty) { return initial; }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class BusinessPattern extends Files {
+        @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+        DataObject read(DataObject args) { return args; }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class DuplicateProcessor extends Files {
+        @DataGetter(key = "same", side = Side.SERVER, pattern = ".*")
+        DataObject file(Snapshot file) { return initial; }
+        @DataGetter(key = "same", side = Side.SERVER)
+        DataObject business(DataObject args) { return args; }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class ZeroVersion extends Files {
+        @Bake(version = 0) @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+        DataObject read(Snapshot file) { return initial; }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class NegativeVersion extends Storage {
+        @Bake(version = -1)
+        CompletionStage<Void> prepare(Cache cache) { return CompletableFuture.completedFuture(null); }
+    }
+
     public static void main(String[] args) throws Exception {
-        var bridge = scan(Dist.CLIENT, Remote.class, Local.class, Old.class, ServerOnly.class);
+        var bridge = scan(Dist.CLIENT, Remote.class, Local.class, Old.class, ServerOnly.class, UnusedFiles.class);
         var client = new DatabaseRegistryImpl();
         var server = new DatabaseRegistryImpl();
         var thread = Thread.currentThread();
@@ -201,12 +306,19 @@ public final class DatabaseBridgeCheck {
         check(client.supportsWatch("role:watch") && client.supportsWatch("role:asyncWatch"), "代理须采用服务端胜出版本");
         check(server.isCommon("secret:watch") && !client.supportsWatch("secret:watch"), "同名内部键应按所属存储区分");
         check(server.bakeProgress("secret").isEmpty(), "未访问存储不能出现烘焙进度");
+        check(server.bakeProgress("files").isEmpty() && client.bakeProgress("files").isEmpty()
+                && !server.isCommon("files:one"), "文件处理方法不能提前预热或跨端导出");
+        check(server.supportsWatch("files:one") && server.supportsWatch("files:three")
+                && client.supportsWatch("files:two") && !client.supportsWatch("files:one")
+                && !server.supportsWatch("files:two"), "相同匹配规则可按不同键登记，仅在声明端提供文件监听");
         check(!server.isCommon("role:plain") && server.isCommon("role:async") && server.isCommon("role:watch"), "跨端可见性");
         unknown(client, "role:plain", empty);
         unknown(server, "role:local", empty);
         unknown(server, "role:removed", empty);
         unknown(server, "plain", empty);
         unknown(client, "role:role:local", empty);
+        unknown(client, "files:one", empty);
+        unknown(server, "files:two", empty);
         check(clientLoader.requested.isEmpty() && serverLoader.requested.isEmpty(),
                 "登记、初始化、进度查询和无效读取都不应加载实现类");
         check(created == 0, "无效读取不能触发懒加载");
@@ -223,20 +335,25 @@ public final class DatabaseBridgeCheck {
         check(server.read("role:asyncWatch", empty, dirty).toCompletableFuture().join().getBoolean("watch"), "异步监听");
         check(clientLoader.requested.equals(Set.of(Local.class.getName())), "客户端只能解析自己的胜出类");
         check(serverLoader.requested.equals(Set.of(Remote.class.getName())), "服务端只能解析访问过的胜出类");
-        for (Class<?> bad : new Class<?>[]{Account.class, AccountWatch.class, Static.class, WrongReturn.class,
+        for (Class<?> bad : new Class<?>[]{Account.class, AccountWatch.class, Static.class, WrongReturn.class, ExportFile.class,
                 Raw.class, WrongSide.class, Duplicate.class, InvalidKey.class, StaticBake.class, RawBake.class,
-                WrongBakeResult.class, WrongBakeArgument.class, Mixed.class}) {
+                WrongBakeResult.class, WrongBakeArgument.class, Mixed.class, BadRegex.class, BlankRegex.class,
+                NotFileSource.class, ExportProcessor.class, StaticProcessor.class, AsyncProcessor.class,
+                WatchProcessor.class, BusinessPattern.class, DuplicateProcessor.class, ZeroVersion.class, NegativeVersion.class}) {
             var invalid = scan(Dist.DEDICATED_SERVER, bad);
             var invalidLoader = new TrackingLoader(original);
+            var table = new DatabaseRegistryImpl();
             try {
                 thread.setContextClassLoader(invalidLoader);
-                invalid.install(Side.SERVER, new DatabaseRegistryImpl());
+                invalid.install(Side.SERVER, table);
                 throw new AssertionError("不该接受无效声明 " + bad);
             } catch (IllegalArgumentException expected) {
                 check(expected.getMessage().contains(bad.getName()), "失败应保留错误类名");
+                check(!table.has("bad", Module.class), "整类校验失败不能残留存储 " + bad);
                 check(invalidLoader.requested.isEmpty(), "拒绝无效声明时不应加载实现类 " + bad);
             } finally {
                 thread.setContextClassLoader(original);
+                table.close();
             }
         }
         System.out.println("DatabaseBridgeCheck passed");

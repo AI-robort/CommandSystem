@@ -1,54 +1,86 @@
 package org.blackhuhu.commandsystem.subsystem.database.file_web;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.file_web.FileWeb;
+import org.blackhuhu.commandsystem.api.database.file_web.FileWebReader;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNode;
 import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
-import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 
-/** 账号只持有轻量入口。节点、后缀工厂、持有计数和监听均归本端运行时所有。 */
+/** 同端共享文件图。每次对外提供的视图固定使用请求时的数据库绑定。 */
 @Version("1.0.0")
 @RegisterDatabase(key = FileWeb.KEY, side = Side.COMMON)
-public final class FileWebImpl implements FileWeb {
-    private volatile FileWebRuntime web;
+public final class FileWebImpl implements FileWebReader {
+    private final FileWebRuntime web;
+    final DatabaseRegistryImpl database;
+    final BooleanSupplier valid;
+    final Object scope;
 
-    public synchronized void bind(FileWebRuntime runtime) {
+    /** 注册表中持有的无状态实例，不授予文件访问权限。 */
+    public FileWebImpl() {
+        web = null;
+        database = null;
+        valid = () -> false;
+        scope = null;
+    }
+
+    private FileWebImpl(FileWebRuntime web, DatabaseRegistryImpl database) {
+        this.web = web;
+        this.database = database;
+        valid = database.fileBinding();
+        scope = database.fileScope();
+        checkAccess();
+    }
+
+    public FileWebImpl bound(FileWebRuntime runtime, DatabaseRegistryImpl database) {
         if (runtime == null) throw new IllegalStateException("数据库尚未装配文件网");
-        if (web != null && web != runtime) throw new IllegalStateException("文件网不能跨运行时使用");
-        web = runtime;
+        return new FileWebImpl(runtime, database);
     }
 
-    @Override public Optional<WebNode<?>> getNode(String path) { return web.find(path); }
-
-    @Override
-    public WebNode<?> retainRoot(String path) throws IOException {
-        return web.retain(path, null);
+    void checkAccess() {
+        if (!valid.getAsBoolean()) throw new SecurityException("文件网绑定已失效");
     }
 
     @Override
-    @SuppressWarnings("unchecked") // retain 在增加持有次数前核对工厂声明的完整类型。
-    public <T> WebNode<T> retainRoot(String path, Class<T> type) throws IOException {
-        return (WebNode<T>) web.retain(path, Objects.requireNonNull(type));
+    public Optional<WebNode<?>> getNode(String path) {
+        checkAccess();
+        return web.find(this, path);
     }
-
-    @Override public void releaseRoot(WebNode<?> root) { web.release(root); }
-    @Override public int collect() { return web.collect(); }
 
     @Override
-    public String readText(String path) throws IOException {
-        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(readBytes(path))).toString();
+    public CompletionStage<WebNode<?>> retainRoot(String path, DirtyMarkTransfer dirty) {
+        checkAccess();
+        return web.retain(this, path, null, dirty, root -> root);
     }
 
-    @Override public byte[] readBytes(String path) throws IOException { return web.read(path); }
+    @Override
+    @SuppressWarnings("unchecked") // 文件网在读取前检查后缀工厂声明的类型。
+    public <T> CompletionStage<WebNode<T>> retainRoot(String path, Class<T> type, DirtyMarkTransfer dirty) {
+        checkAccess();
+        return web.retain(this, path, Objects.requireNonNull(type), dirty, root -> (WebNode<T>) root);
+    }
 
-    // 工厂由运行时按后缀管理。账号入口没有下属模块和需要单独存盘的数据。
+    @Override
+    public <T> CompletionStage<WebNode.Snapshot<T>> read(WebNode<T> root, DirtyMarkTransfer dirty) {
+        checkAccess();
+        return web.read(this, root, dirty);
+    }
+
+    @Override
+    public void releaseRoot(WebNode<?> root, DirtyMarkTransfer dirty) {
+        checkAccess();
+        web.release(this, root, dirty);
+    }
+
+    @Override public int collect() { checkAccess(); return web.collect(); }
     @Override public void init(DataObject data) {}
     @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
     @Override public <T> Optional<T> get(String key, Class<T> type, Class<?>... required) { return Optional.empty(); }

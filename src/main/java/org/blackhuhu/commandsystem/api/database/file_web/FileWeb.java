@@ -1,67 +1,66 @@
 package org.blackhuhu.commandsystem.api.database.file_web;
 
+import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
-import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.module.Module;
 
-import java.io.IOException;
 import java.util.Optional;
+import java.util.concurrent.CompletionStage;
 
 /**
- * 文件网是通过 {@code database.get(FileWeb.KEY, FileWeb.class)} 取得的本端数据库方法。
- * 实现类以 {@link RegisterDatabase} 登记在两端。同一服务端的所有账号入口共用一张静态文件网，
- * 同一文件只建一个节点、监听一次。客户端、内置服务端和不同服务器运行时彼此独立。
- * 单个账号入口的释放不能清空共享图。文件网不保存账号状态。
+ * 本端文件网。通过 {@code database.get(FileWeb.KEY, FileWebReader.class)} 取得。
+ * 客户端和服务端各自维护文件图。同一运行时只有来源、实际包根、规范路径和有效文件身份
+ * 相同的节点才可复用。调用方的访问权限和订阅按绑定隔离。
  *
- * <p>入口路径采用 {@code 注册键:内部键}，例如 {@code controlPack:pages/main.html}
- * 或 {@code command_system:pages/main.html}。读盘统一通过 {@link DatabaseRegistry#readFile}，
- * 由数据库按注册键选择来源。import 路径相对于引用文件解析，继承其来源和实际包根，
- * 不得切换来源或越出包根。以下方法不作为跨端文件读取入口。
- * 路径为空白或格式非法时抛出 {@link IllegalArgumentException}，越界时抛出 {@link SecurityException}。
+ * <p>入口使用完整文件键，例如 {@code controlPack:pages/main.html}。依赖路径相对于引用文件
+ * 解析，继承来源及实际包根，不能切换来源或越界。所有文件内容及文件戳都只能通过
+ * {@link DatabaseRegistry#readFile} 调用 {@link DataGetter.File} 获取。文件网不直接读盘、
+ * 监听目录或在收到变更后自行重建。
  *
- * <p>按来源、实际包根和规范化路径确定文件身份。后台读取保留发起时的绑定，
- * 交付前复核账号和选包。旧绑定失效后不得交付旧结果，也不影响其他账号仍可访问的节点。
+ * <p>每个独立刷新的根由调用方分配并强持有一个 {@link DirtyMarkTransfer}。
+ * 同一根的不同调用方也可以各用自己的标记。以对象身份区分标记，禁止用同一个标记
+ * 同时持有不同根。所有需要标记的操作均在读取或修改状态前拒绝 null。
  */
 public interface FileWeb extends Module {
     /** 数据库存储键。 */
     String KEY = "file_web";
 
-    /** 只查已发布的节点，包含普通依赖。未命中时返回空，不读文件、不增加持有次数。 */
+    /** 只查当前绑定已发布的节点，不读取文件、不建立订阅，也不授予读取快照的权限。 */
     Optional<WebNode<?>> getNode(String path);
 
     /**
-     * 持有一次入口。首次访问按后缀解析文件并构建可达的依赖图，已有节点直接复用。
-     * 同一实际文件并发首次访问共享一次成功构建。普通依赖也可以同时成为入口。
-     * 每次成功调用都须用返回的节点配对调用 {@link #releaseRoot(WebNode)}。
+     * 首次持有根，按 {@link FileWebReader#read} 的规则读取并订阅完整依赖图。
+     * 即使节点已经被别的根持有，也必须将本次标记传给每个可达文件。
+     * 成功后增加一次该根与标记的持有计数。失败或取消时不增加持有，不遗留本轮新增的监听。
      *
-     * @throws IOException 文件或依赖读取、解析失败。保留旧图，不增加持有次数，不遗留新监听
-     * @throws IllegalArgumentException 文件后缀没有登记对应的工厂
+     * @param path 完整入口键
+     * @param dirty 此根独立持有的非空标记
+     * @return 成功发布的根节点。读取、授权或构建失败时异常完成
      */
-    WebNode<?> retainRoot(String path) throws IOException;
+    CompletionStage<WebNode<?>> retainRoot(String path, DirtyMarkTransfer dirty);
 
     /**
-     * 按工厂声明的快照数据类型持有入口。与无类型入口共用同一节点和持有计数。
+     * 按后缀工厂的快照类型持有根，与无类型入口共享图和计数。类型不符时在读文件前拒绝。
      *
-     * @throws IllegalArgumentException 工厂不存在或数据类型不匹配，不增加持有次数
-     * @throws IOException 文件或依赖读取、解析失败
+     * @param path 完整入口键
+     * @param type 期望的快照数据类型
+     * @param dirty 此根独立持有的非空标记
+     * @param <T> 工厂的解析结果类型
+     * @return 成功发布的类型化根节点
      */
-    <T> WebNode<T> retainRoot(String path, Class<T> type) throws IOException;
+    <T> CompletionStage<WebNode<T>> retainRoot(String path, Class<T> type, DirtyMarkTransfer dirty);
 
     /**
-     * 按节点身份归还一次持有，旧节点不能释放同路径的新节点。
-     * 最后一次归还时撤销根身份并回收不可达节点。其他根仍能到达的依赖保持可用。
+     * 按绑定、根节点身份和原标记归还一次持有。最后一次归还同时解除此标记的全部关联，
+     * 不清除脏状态，也不影响其他根。过期配对无副作用，迟到的结果不能恢复监听。
+     * 仅作为依赖仍被引用的节点可以继续存活。
+     *
+     * @param root 成功持有的根节点
+     * @param dirty 对应的原标记
      */
-    void releaseRoot(WebNode<?> root);
+    void releaseRoot(WebNode<?> root, DirtyMarkTransfer dirty);
 
-    /**
-     * 从所有仍被持有的入口沿直接依赖标记可达节点，回收其余节点并注销文件监听。
-     * 无根可达的循环引用也会回收。返回本次回收的节点数。
-     */
+    /** 回收从所有存活根都不可达的节点，包括无根的循环引用，返回回收数。 */
     int collect();
-
-    /** 一次性读取 UTF-8 原文，保留 import 声明。无需后缀工厂，不建图、不登记监听。 */
-    String readText(String path) throws IOException;
-
-    /** 一次性读取文件字节的独立副本。与 {@link #readText(String)} 使用相同的路径和大小限制。 */
-    byte[] readBytes(String path) throws IOException;
 }

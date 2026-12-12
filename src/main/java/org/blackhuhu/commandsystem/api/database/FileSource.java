@@ -7,7 +7,7 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * 数据库与文件来源共用的本地读取接口。调用方给 {@link DatabaseRegistry} 传入完整读取键，
- * 例如 {@code controlPack:pages/main.html}。数据库按注册键找到实现本接口的存储，
+ * 例如 {@code controlPack:pages/main.html}。数据库按注册键找到本端存储的 {@link DataGetter.File}，
  * 向它传入内部键 {@code pages/main.html} 和原脏标记。烘焙和解除监听使用相同的路由。
  * 未登记或不支持文件读取的来源直接拒绝，禁止回退到其他目录或跨端请求。
  *
@@ -21,8 +21,9 @@ import java.util.concurrent.CompletionStage;
  * 命中缓存、合并并发请求或标记已经为脏时，仍须为每个调用方登记监听。
  * 监听覆盖所交付版本之后的变化。失败不新增监听，也不撤销已有监听。
  *
- * <p>实际监听者确认文件变更后，更新来源版本并对所有有效标记调用
- * {@link DirtyMarkTransfer#markDirty()}。只通知，不主动重读或烘焙。
+ * <p>实际监听者确认文件变更、删除或替换后，先更新文件戳，再对该文件关联的每个有效标记调用
+ * {@link DirtyMarkTransfer#markDirty()}。即使标记已经为脏，后续变更仍须通知。
+ * 通知只触发置脏，不主动重读、构建节点、烘焙或置净。
  * 数据库按文件和标记记录成功交付覆盖的变更，供调用方通过
  * {@link DatabaseRegistry#markCleanIfCurrent} 确认整组数据。登记、读取、交付和写入缓存都不置净。
  * 置净不取消监听，缓存淘汰和模块空闲释放不得丢失有效监听。
@@ -31,6 +32,15 @@ import java.util.concurrent.CompletionStage;
  * 保留失败原因。键格式非法或目标类型不符时，在构造存储实例前拒绝分派。
  */
 public interface FileSource {
+    /**
+     * 可以列出文件的来源。由数据库在后台按实例枚举，复用 {@link DataGetter#pattern()} 筛选预热项。
+     * 不提供列表的来源仍可按需读取和烘焙。枚举不加载正文、不注册监听。
+     */
+    interface Indexed extends FileSource {
+        /** 当前绑定可读取的规范内部文件键快照。未选包时返回空集合。 */
+        Iterable<String> fileKeys();
+    }
+
     /**
      * 取得文件原文。缓存未命中时读完即可交付，不等待后台写入缓存。
      * @param key 数据库接收完整读取键，具体来源接收内部键
@@ -55,9 +65,25 @@ public interface FileSource {
      */
     void unwatchFile(String key, DirtyMarkTransfer dirty);
 
+    /** 实际文件的本地身份，由来源提供。只用于区分节点，不包含读取能力或账号凭据。 */
+    interface Identity {}
+
     /** 一次成功读取的不可变快照。后续文件修改不会改变已取得的内容或版本。 */
     interface Snapshot {
-        /** 本次内容对应的版本，仅在同一来源、同一文件的生命周期内比较。 */
+        /**
+         * 同一来源和实际包根下的同一规范文件在其生命周期内复用同一个身份对象，
+         * 不同入口别名也复用。不同实际文件或文件生命周期不能共用身份。
+         * 节点通过对象身份区分文件，再比较文件戳。该身份不作为持久缓存键。
+         *
+         * @return 来源提供的非空文件身份
+         */
+        Identity identity();
+
+        /**
+         * 本次字节对应的不可变文件戳。来源必须在同一文件生命周期内为同版内容提供同版戳，
+         * 文件更新后提供新戳。不得返回后续会被原地修改的生产戳。
+         * 只在相同来源、实际包根和文件身份下用 {@link Stamp#same} 判断同版。
+         */
         Stamp stamp();
 
         /** 原始文件字节的独立副本。 */

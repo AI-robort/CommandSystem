@@ -11,8 +11,10 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.WeakHashMap;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** 按调用方的原标记记录整组文件的交付进度。只有调用方显式确认时才尝试置净。 */
@@ -23,7 +25,11 @@ final class FileSubscriptions {
         final FileSource source;
         final BooleanSupplier valid;
         int pending;
-        long delivered = -1;
+        boolean lastFailed;
+        FileSource.Identity identity;
+        // 同一物理文件只登记一次监听，但共享标记的不同处理方法需要分别交付。
+        final Map<String, Long> delivered = new HashMap<>();
+        Graph deliveredGraph;
 
         Watch(FileSource source, BooleanSupplier valid) {
             this.source = source;
@@ -31,22 +37,75 @@ final class FileSubscriptions {
         }
     }
 
-    private final Map<DirtyMarkTransfer, Map<String, Watch>> groups = new WeakHashMap<>();
+    /** 同一代次也可能发生多轮刷新。较早的异步结果不能替新一轮确认。 */
+    private final class Graph implements DatabaseRegistryImpl.FileGraph {
+        final WeakReference<DirtyMarkTransfer> mark;
+        final BooleanSupplier valid;
+        final long generation;
+        int pending;
+        boolean delivered;
+        boolean failed;
+        boolean published;
 
-    <T> CompletionStage<T> read(String key, DirtyMarkTransfer dirty, BooleanSupplier valid,
-                                FileSource source, BooleanSupplier cancelled, Supplier<CompletionStage<T>> call) {
-        if (dirty == null) return call.get().thenApply(value -> checked(value, valid));
+        Graph(DirtyMarkTransfer dirty, BooleanSupplier valid) {
+            mark = new WeakReference<>(dirty);
+            this.valid = valid;
+            generation = DirtyMarkTransfer.Link.generation(dirty);
+        }
+
+        @Override
+        public boolean current() {
+            synchronized (FileSubscriptions.this) {
+                DirtyMarkTransfer dirty = mark.get();
+                return dirty != null && graphs.get(dirty) == this && valid.getAsBoolean()
+                        && generation == DirtyMarkTransfer.Link.generation(dirty);
+            }
+        }
+
+        @Override
+        public boolean published() {
+            synchronized (FileSubscriptions.this) {
+                if (pending != 0 || !delivered || failed || !current()) return false;
+                published = true;
+                return true;
+            }
+        }
+    }
+
+    private record Read(Watch watch, Graph graph, long generation, String processor) {}
+
+    private final Map<DirtyMarkTransfer, Map<String, Watch>> groups = new WeakHashMap<>();
+    private final Map<DirtyMarkTransfer, Graph> graphs = new WeakHashMap<>();
+
+    synchronized DatabaseRegistryImpl.FileGraph beginGraph(DirtyMarkTransfer dirty, BooleanSupplier valid) {
+        Graph graph = new Graph(dirty, valid);
+        graphs.put(dirty, graph);
+        return graph;
+    }
+
+    <S, T> CompletionStage<T> read(String key, String processor, DirtyMarkTransfer dirty, BooleanSupplier valid,
+                                   FileSource source, BooleanSupplier cancelled, Supplier<CompletionStage<S>> call,
+                                   Function<S, T> convert) {
+        if (dirty == null) return call.get().thenApply(value -> checked(convert.apply(checked(value, valid)), valid));
 
         var reference = new WeakReference<>(dirty);
-        Watch watch = begin(key, dirty, source, valid);
-        // 只承认读取开始前已知的变更。读取期间的新通知必须留给调用方的下一轮。
-        long generation = DirtyMarkTransfer.Link.generation(dirty);
+        Read read = begin(key, processor, dirty, source, valid);
         try {
-            return call.get().thenApply(value -> checked(value, valid))
-                    .whenComplete((value, failure) -> finish(key, reference.get(), watch, generation,
-                            failure == null && !cancelled.getAsBoolean()));
+            return call.get().handle((value, failure) -> {
+                boolean delivered = false;
+                try {
+                    if (failure instanceof CompletionException wrapped) throw wrapped;
+                    if (failure != null) throw new CompletionException(failure);
+                    T result = checked(convert.apply(checked(value, valid)), valid);
+                    delivered = !cancelled.getAsBoolean();
+                    return result;
+                } finally {
+                    // 用原文记录实际文件身份，处理方法成功之后才确认本轮交付。
+                    finish(key, reference.get(), read, value, delivered);
+                }
+            });
         } catch (RuntimeException | Error failure) {
-            finish(key, dirty, watch, generation, false);
+            finish(key, dirty, read, null, false);
             throw failure;
         }
     }
@@ -56,7 +115,8 @@ final class FileSubscriptions {
         return Objects.requireNonNull(value, "文件来源返回了空引用");
     }
 
-    private synchronized Watch begin(String key, DirtyMarkTransfer dirty, FileSource source, BooleanSupplier valid) {
+    private synchronized Read begin(String key, String processor, DirtyMarkTransfer dirty,
+                                    FileSource source, BooleanSupplier valid) {
         Map<String, Watch> group = groups.computeIfAbsent(dirty, ignored -> new HashMap<>());
         Watch watch = group.get(key);
         if (watch == null || !watch.valid.getAsBoolean()) {
@@ -64,18 +124,42 @@ final class FileSubscriptions {
             group.put(key, watch);
         }
         watch.pending++;
-        return watch;
+        Graph graph = graphs.get(dirty);
+        if (graph != null) graph.pending++;
+        return new Read(watch, graph, DirtyMarkTransfer.Link.generation(dirty), processor);
     }
 
-    private void finish(String key, DirtyMarkTransfer dirty, Watch watch, long generation, boolean success) {
+    private void finish(String key, DirtyMarkTransfer dirty, Read read, Object value, boolean success) {
+        Watch watch = read.watch;
         synchronized (this) {
             Map<String, Watch> group = groups.get(dirty);
-            if (group == null || group.get(key) != watch) return;
+            boolean attached = group != null && group.get(key) == watch;
+            if (read.graph != null) {
+                read.graph.pending--;
+                if (attached && success) read.graph.delivered = true;
+                else read.graph.failed = true;
+            }
+            if (!attached) return;
             watch.pending--;
-            if (success) watch.delivered = Math.max(watch.delivered, generation);
-            if (watch.pending != 0 || watch.delivered != -1) return;
+            if (graphs.get(dirty) == read.graph) {
+                // 失败保留已有监听，但本次不能拿上次交付的版本来置净。
+                watch.lastFailed = !success;
+                if (success) {
+                    if (value instanceof FileSource.Snapshot file) watch.identity = file.identity();
+                    watch.delivered.put(read.processor, read.generation);
+                } else {
+                    // 首次失败的处理方法没有加入订阅，不能永久挡住原有处理方法下一轮的确认。
+                    watch.delivered.replace(read.processor, -1L);
+                }
+                watch.deliveredGraph = read.graph;
+            }
+            if (watch.pending != 0 || !watch.delivered.isEmpty()) return;
             group.remove(key);
-            if (group.isEmpty()) groups.remove(dirty);
+            if (group.isEmpty()) {
+                groups.remove(dirty);
+                // 首次读取即失败时没有根订阅，原标记应可重新用于普通读取。
+                graphs.remove(dirty, read.graph);
+            }
         }
         detach(watch, internal(key), dirty);
     }
@@ -83,9 +167,14 @@ final class FileSubscriptions {
     synchronized boolean confirm(DirtyMarkTransfer dirty) {
         Map<String, Watch> group = groups.get(dirty);
         if (group == null || group.isEmpty()) return false;
+        Graph graph = graphs.get(dirty);
         long generation = DirtyMarkTransfer.Link.generation(dirty);
+        // 先前已取消的轮次可以仍在等待底层文件。它不能阻止本轮确认，也不能改写本轮交付。
+        if (graph != null && (!graph.published || graph.pending != 0 || graph.failed || !graph.current())) return false;
         for (Watch watch : group.values()) {
-            if (watch.pending != 0 || watch.delivered != generation || !watch.valid.getAsBoolean()) return false;
+            if ((graph == null && watch.pending != 0) || watch.lastFailed || watch.deliveredGraph != graph
+                    || !watch.valid.getAsBoolean()) return false;
+            for (long delivered : watch.delivered.values()) if (delivered != generation) return false;
         }
         return DirtyMarkTransfer.Link.confirm(dirty, generation);
     }
@@ -104,8 +193,21 @@ final class FileSubscriptions {
         Watch watch;
         synchronized (this) {
             Map<String, Watch> group = groups.get(dirty);
-            if (group == null || (watch = group.remove(key)) == null) return;
-            if (group.isEmpty()) groups.remove(dirty);
+            if (group == null) {
+                graphs.remove(dirty);
+                return;
+            }
+            if ((watch = group.remove(key)) == null) return;
+            // 来源按实际文件和原标记去重。还有路径别名时，只撤销本地的这一条登记。
+            if (watch.identity != null) {
+                for (Watch remaining : group.values()) {
+                    if (remaining.source == watch.source && remaining.identity == watch.identity) return;
+                }
+            }
+            if (group.isEmpty()) {
+                groups.remove(dirty);
+                graphs.remove(dirty);
+            }
         }
         watch.source.unwatchFile(internal(key), dirty);
     }
@@ -114,6 +216,7 @@ final class FileSubscriptions {
     void removeExpired() {
         var removals = new ArrayList<Runnable>();
         synchronized (this) {
+            graphs.values().removeIf(graph -> !graph.valid.getAsBoolean());
             groups.forEach((dirty, group) -> group.entrySet().removeIf(entry -> {
                 Watch watch = entry.getValue();
                 if (watch.valid.getAsBoolean()) return false;

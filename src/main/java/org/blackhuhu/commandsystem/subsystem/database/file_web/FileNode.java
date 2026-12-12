@@ -1,49 +1,46 @@
 package org.blackhuhu.commandsystem.subsystem.database.file_web;
 
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.file_web.ImportWebNode;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNode;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
-import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 
-import java.io.IOException;
 import java.lang.reflect.Array;
-import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
 
-/** 节点身份稳定。所有可变状态与父子关系统一由所属文件网的锁保护。 */
+/** 数据、文件戳和引用关系由所属文件网一次发布。每个根持有各自的原标记。 */
 class FileNode<T> implements WebNode<T> {
     final FileWebRuntime owner;
+    final FileSource.Identity identity;
     final WebNodeFactory<T> factory;
-    final String canonical;
-    final Path watched;
+    final String path;
     final Set<Branch<?>> parents = new LinkedHashSet<>();
     final Set<DirtyMarkTransfer> listeners = Collections.newSetFromMap(new WeakHashMap<>());
     Map<String, WebNode<?>> children = Map.of();
-    Set<Path> retryFiles = Set.of();
     WebNode.Snapshot<T> snapshot;
     Throwable error;
-    int holds;
 
-    private FileNode(FileWebRuntime owner, String path, WebNodeFactory<T> factory) {
+    private FileNode(FileWebRuntime owner, FileSource.Identity identity, String path, WebNodeFactory<T> factory) {
         this.owner = owner;
-        this.canonical = path;
+        this.identity = identity;
+        this.path = path;
         this.factory = factory;
-        watched = FileSources.watchedFile(path);
     }
 
-    static <T> FileNode<T> create(FileWebRuntime owner, String path, WebNodeFactory<T> factory) {
+    static <T> FileNode<T> create(FileWebRuntime owner, FileSource.Identity identity, String path, WebNodeFactory<T> factory) {
         return factory instanceof WebNodeFactory.WithImports<T> imports
-                ? new Branch<>(owner, path, imports) : new FileNode<>(owner, path, factory);
+                ? new Branch<>(owner, identity, path, imports) : new FileNode<>(owner, identity, path, factory);
     }
 
-    @Override public String path() { return FileWebRuntime.FILE_PREFIX + canonical; }
+    @Override public String path() { return path; }
 
     @Override
     public Set<ImportWebNode<?>> parents() {
@@ -52,13 +49,20 @@ class FileNode<T> implements WebNode<T> {
         }
     }
 
-    @Override public WebNode.Snapshot<T> read() { return read(null); }
+    @Override
+    public boolean needsRebuild(Stamp fileStamp) {
+        Objects.requireNonNull(fileStamp);
+        synchronized (owner) {
+            return snapshot == null || !snapshot.stamp().same(fileStamp);
+        }
+    }
 
     @Override
     public WebNode.Snapshot<T> read(DirtyMarkTransfer dirty) {
+        Objects.requireNonNull(dirty);
         synchronized (owner) {
-            if (snapshot == null) throw new IllegalStateException("节点已回收 " + path());
-            if (dirty != null) listeners.add(dirty);
+            if (snapshot == null) throw new IllegalStateException("节点已回收 " + path);
+            owner.checkSubscription(this, dirty);
             return snapshot;
         }
     }
@@ -70,13 +74,12 @@ class FileNode<T> implements WebNode<T> {
         }
     }
 
-    @Override public void retryReload() throws IOException { owner.reload(this); }
-
-    void publish(T data, Map<String, WebNode<?>> links) {
-        snapshot = new LeafSnapshot<>(data, Revision.next());
+    /** 创建候选快照时完成类型检查及复制，提交阶段只修改引用。 */
+    Runnable prepare(Object data, Stamp stamp, Map<String, WebNode<?>> links) {
+        var next = new LeafSnapshot<>(factory.type().cast(data), stamp);
+        return () -> snapshot = next;
     }
 
-    /** 二进制等数组既不能由工厂在发布后改写，也不能在读取时泄露给其他账号。 */
     @SuppressWarnings("unchecked")
     private static <T> T copyArray(T data) {
         if (!data.getClass().isArray()) return data;
@@ -102,36 +105,26 @@ class FileNode<T> implements WebNode<T> {
         @Override public T data() { return copyArray(data); }
     }
 
-    /** 只保留本次发布的刻度，调用方无法把生产戳强转后推进。 */
-    private record Revision(long value) implements Stamp {
-        static Revision next() {
-            var stamp = new ProducerStamp();
-            stamp.now();
-            return new Revision(stamp.value());
-        }
-
-        @Override public boolean same(Stamp other) { return other != null && other.value() == value; }
-    }
-
     static final class Branch<T> extends FileNode<T> implements ImportWebNode<T> {
-        private Branch(FileWebRuntime owner, String path, WebNodeFactory.WithImports<T> factory) {
-            super(owner, path, factory);
+        private Branch(FileWebRuntime owner, FileSource.Identity identity, String path, WebNodeFactory<T> factory) {
+            super(owner, identity, path, factory);
         }
 
         @Override
-        void publish(T data, Map<String, WebNode<?>> links) {
-            unlink();
-            children = links;
-            for (var child : links.values()) ((FileNode<?>) child).parents.add(this);
-            snapshot = new BranchSnapshot<>(data, Revision.next(), links);
+        Runnable prepare(Object data, Stamp stamp, Map<String, WebNode<?>> links) {
+            var next = new BranchSnapshot<>(factory.type().cast(data), stamp, links);
+            return () -> {
+                unlink();
+                children = links;
+                for (var child : links.values()) ((FileNode<?>) child).parents.add(this);
+                snapshot = next;
+            };
         }
 
         void unlink() {
             for (var child : children.values()) ((FileNode<?>) child).parents.remove(this);
             children = Map.of();
         }
-
-        @Override public ImportWebNode.Snapshot<T> read() { return read(null); }
 
         @Override
         public ImportWebNode.Snapshot<T> read(DirtyMarkTransfer dirty) {

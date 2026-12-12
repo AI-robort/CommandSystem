@@ -1,297 +1,431 @@
 package org.blackhuhu.commandsystem.subsystem.database.file_web;
 
-import net.minecraft.server.packs.resources.ResourceProvider;
-import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.database.command_system.CommandSystem;
+import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNode;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
-import org.blackhuhu.commandsystem.api.util.file_watch.FileWatcher;
-import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
-import org.blackhuhu.commandsystem.util.infrastructure.file_watch.FileWatcherImpl;
+import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 
 import java.io.IOException;
-import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
-/** 每个运行时一张图。构建时先按路径占位，再逐个解析，最后在同一次提交中发布数据和双向边。 */
+/** 每端一张图。节点按来源提供的身份共享，每个根独立维护上一次成功交付的路径集合。 */
 public final class FileWebRuntime implements AutoCloseable {
-    static final String FILE_PREFIX = CommandSystem.KEY + ":";
     private static final int MAX_NODES = 4096;
     private static final int MAX_IMPORTS = 256;
-    private final FileSources files;
-    private final FileWatcher watches = new FileWatcherImpl();
+    private static final System.Logger LOGGER = System.getLogger(FileWebRuntime.class.getName());
     private final Function<String, WebNodeFactory<?>> factories;
-    private final Map<String, FileNode<?>> nodes = new LinkedHashMap<>();
+    private final Map<FileSource.Identity, FileNode<?>> nodes = new IdentityHashMap<>();
+    private final Map<DirtyMarkTransfer, Root> roots = new WeakHashMap<>();
+    private final Map<FileSource.Identity, Parsing> parsing = new IdentityHashMap<>();
     private boolean closed;
 
-    public FileWebRuntime(Path root, Supplier<ResourceProvider> resources,
-                          Function<String, WebNodeFactory<?>> factories) {
-        this.files = new FileSources(root, resources);
+    public FileWebRuntime(Function<String, WebNodeFactory<?>> factories) {
         this.factories = Objects.requireNonNull(factories);
     }
+
+    /** 不强持有脏标记。即使其他根更新了共享节点，也不能提前丢弃本根的旧订阅。 */
+    private static final class Root {
+        final FileWebImpl access;
+        final String key;
+        final CompletableFuture<Void> ended = new CompletableFuture<>();
+        Map<String, FileNode<?>> paths = Map.of();
+        int holds;
+        boolean busy;
+        boolean releasing;
+
+        Root(FileWebImpl access, String key) {
+            this.access = access;
+            this.key = key;
+        }
+
+        FileNode<?> node() { return paths.get(key); }
+
+        boolean live() { return !ended.isDone() && access.valid.getAsBoolean(); }
+
+        void end(DirtyMarkTransfer dirty) {
+            ended.cancel(false);
+            for (FileNode<?> file : paths.values()) file.listeners.remove(dirty);
+        }
+    }
+
+    /** 发布和主动取消只能有一个成功。取消等待不会中断其他根共享的读取或解析。 */
+    private static final class Delivery<R> extends CompletableFuture<R> {
+        private final AtomicBoolean sealed = new AtomicBoolean();
+
+        @Override public boolean cancel(boolean interrupt) {
+            return sealed.compareAndSet(false, true) ? super.cancel(false) : isCancelled();
+        }
+    }
+
+    private record Body(Object data, List<String> imports) {}
+    private record Parsing(Stamp stamp, CompletableFuture<Body> result) {}
+    private record Plan(FileSource.Identity identity, String key, WebNodeFactory<?> factory, Stamp stamp,
+                        WebNode.Snapshot<?> before, Body body, Map<String, String> links) {}
 
     private void checkOpen() {
         if (closed) throw new IllegalStateException("文件网已关闭");
     }
 
-    /** 仅在入口拆分数据库键。ZIP、资源命名空间、盘符中的冒号由原有文件来源解析。 */
-    private String canonical(String key) {
-        if (key == null || !key.startsWith(FILE_PREFIX)) {
-            throw new IllegalArgumentException("文件网不支持该来源或缺少注册键 " + key);
-        }
-        return files.normalize(key.substring(FILE_PREFIX.length()));
-    }
-
-    synchronized Optional<WebNode<?>> find(String path) {
+    synchronized Optional<WebNode<?>> find(FileWebImpl access, String path) {
         checkOpen();
-        return Optional.ofNullable(nodes.get(canonical(path)));
-    }
-
-    synchronized byte[] read(String path) throws IOException {
-        checkOpen();
-        return files.read(canonical(path));
-    }
-
-    synchronized WebNode<?> retain(String path, Class<?> type) throws IOException {
-        checkOpen();
-        String id = canonical(path);
-        FileNode<?> root = nodes.get(id);
-        if (root == null) root = newNode(id);
-        if (type != null && !type.equals(root.factory.type())) {
-            throw new IllegalArgumentException("文件数据类型不匹配 " + id + " / " + type.getName());
+        String key = FileKey.normalize(path);
+        for (Root root : roots.values()) {
+            if (root.access.scope != access.scope || !root.live()) continue;
+            FileNode<?> node = root.paths.get(key);
+            if (node != null) return Optional.of(node);
         }
-        if (root.snapshot == null) {
-            try {
-                new Load().commit(root);
-            } catch (IOException | RuntimeException failure) {
-                pruneWatches();
-                throw failure;
-            }
-        }
-        root.holds++;
-        return root;
+        return Optional.empty();
     }
 
-    private FileNode<?> newNode(String path) {
-        int dot = path.lastIndexOf('.');
-        int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-        var factory = dot > slash && dot < path.length() - 1 ? factories.apply(path.substring(dot + 1)) : null;
+    void checkSubscription(FileNode<?> node, DirtyMarkTransfer dirty) {
+        checkOpen();
+        Root root = roots.get(dirty);
+        if (root == null || !root.live() || !node.listeners.contains(dirty)) {
+            throw new SecurityException("该根标记无权访问节点 " + node.path);
+        }
+    }
+
+    private WebNodeFactory<?> factory(String path) {
+        WebNodeFactory<?> factory = factories.apply(FileKey.suffix(path));
         if (factory == null) throw new IllegalArgumentException("文件后缀没有登记工厂 " + path);
-        return FileNode.create(this, path, factory);
+        return factory;
     }
 
-    private final class Load {
-        final Map<String, FileNode<?>> pending = new LinkedHashMap<>();
-        final ArrayDeque<FileNode<?>> queue = new ArrayDeque<>();
-        final List<Runnable> publish = new ArrayList<>();
-        final Set<Path> attempted = new HashSet<>();
-
-        private FileNode<?> enqueue(FileNode<?> node) throws IOException {
-            if (nodes.size() + pending.size() >= MAX_NODES) throw new IOException("文件网节点数超过 " + MAX_NODES);
-            pending.put(node.canonical, node);
-            queue.add(node);
-            return node;
+    <R> CompletionStage<R> retain(FileWebImpl access, String path, Class<?> type, DirtyMarkTransfer dirty,
+                                  Function<FileNode<?>, R> result) {
+        Objects.requireNonNull(dirty);
+        String key = FileKey.normalize(path);
+        WebNodeFactory<?> factory = factory(key);
+        if (type != null && !type.equals(factory.type())) {
+            throw new IllegalArgumentException("文件数据类型不匹配 " + key + " / " + type.getName());
         }
-
-        private FileNode<?> dependency(String id) throws IOException {
-            FileNode<?> found = nodes.get(id);
-            if (found == null) found = pending.get(id);
-            return found == null ? enqueue(newNode(id)) : found;
-        }
-
-        boolean commit(FileNode<?> root) throws IOException {
-            if (root.snapshot == null) enqueue(root);
-            else queue.add(root);
-            while (!queue.isEmpty()) {
-                var node = queue.remove();
-                try {
-                    prepare(node);
-                } catch (SecurityException outside) {
-                    throw outside;
-                } catch (IOException | RuntimeException failure) {
-                    throw new IOException("加载文件失败 " + node.path() + " / " + failure.getMessage(), failure);
-                }
-            }
-            nodes.putAll(pending);
-            publish.forEach(Runnable::run);
-            return !publish.isEmpty();
-        }
-
-        private <T> void prepare(FileNode<T> node) throws IOException {
-            String path = node.canonical;
-            if (node.watched != null && attempted.add(node.watched)) watches.watch(node.watched);
-            T data = Objects.requireNonNull(node.factory.parse(node.path(), files.read(path)), "工厂返回空数据");
-            node.factory.type().cast(data);
-            var links = new LinkedHashMap<String, WebNode<?>>();
-            if (node.factory instanceof WebNodeFactory.WithImports<T> factory) {
-                for (String relative : factory.imports(data)) {
-                    if (links.containsKey(relative)) continue;
-                    if (links.size() >= MAX_IMPORTS) throw new IOException("单个文件的依赖数超过 " + MAX_IMPORTS);
-                    links.put(relative, dependency(files.resolve(path, relative)));
-                }
-            }
-            if (node.snapshot != null && same(node.snapshot.data(), data)
-                    && List.copyOf(node.children.entrySet()).equals(List.copyOf(links.entrySet()))) {
-                return;
-            }
-            publish.add(() -> node.publish(data, Collections.unmodifiableMap(links)));
-        }
-
-        private static boolean same(Object left, Object right) {
-            return left instanceof DataObject a && right instanceof DataObject b
-                    ? DataObjectContents.same(a, b) : Objects.deepEquals(left, right);
-        }
+        return start(access, key, null, dirty, result);
     }
 
-    void reload(FileNode<?> node) throws IOException {
-        var dirty = new HashSet<DirtyMarkTransfer>();
-        Exception failure;
+    <T> CompletionStage<WebNode.Snapshot<T>> read(FileWebImpl access, WebNode<T> node, DirtyMarkTransfer dirty) {
+        Objects.requireNonNull(dirty);
+        Objects.requireNonNull(node);
+        return start(access, null, node, dirty, current -> node.read(dirty));
+    }
+
+    private <R> CompletionStage<R> start(FileWebImpl access, String key, WebNode<?> held,
+                                          DirtyMarkTransfer dirty, Function<FileNode<?>, R> result) {
+        Load<R> load;
         synchronized (this) {
             checkOpen();
-            if (node.snapshot == null) throw new IllegalStateException("节点已回收 " + node.path());
-            failure = refresh(List.of(node), dirty);
+            access.checkAccess();
+            Root root = roots.get(dirty);
+            if (root == null) {
+                if (held != null) throw new IllegalStateException("未持有文件网入口");
+                root = new Root(access, key);
+            } else {
+                if (!root.live() || root.access.scope != access.scope) throw new SecurityException("根标记绑定已失效");
+                if (root.busy) throw new IllegalStateException("同一根标记已有读取在途");
+                if (held == null ? !root.key.equals(key) : root.node() != held) {
+                    throw new IllegalArgumentException("标记与文件网入口不匹配");
+                }
+            }
+            // 在交还异步任务之前记录代次，避免漏掉线程调度期间到达的变更。
+            load = new Load<>(root, dirty, held == null, result);
+            roots.put(dirty, root);
+            root.busy = true;
         }
-        dirty.forEach(DirtyMarkTransfer::markDirty);
-        if (failure instanceof SecurityException outside) throw outside;
-        if (failure instanceof IOException io) throw io;
+        Thread.ofVirtual().name("file-web-read").start(load);
+        return load.delivery;
     }
 
-    /** 每个入口独立提交或回滚。同一批磁盘或资源事件只遍历一次反向边、回收一次。 */
-    private Exception refresh(List<FileNode<?>> batch, Set<DirtyMarkTransfer> dirty) {
-        var changed = new ArrayDeque<FileNode<?>>();
-        Exception error = null;
-        for (var node : batch) {
-            var load = new Load();
+    /** 一轮读取。文件交付和工厂解析都在图锁外进行，最终只在锁内核对并发布。 */
+    private final class Load<R> implements Runnable {
+        final Root root;
+        final DirtyMarkTransfer dirty;
+        final boolean retain;
+        final Function<FileNode<?>, R> result;
+        final Delivery<R> delivery = new Delivery<>();
+        final Set<String> attempted = new HashSet<>();
+        final Map<String, Plan> paths = new LinkedHashMap<>();
+        final Map<FileSource.Identity, Plan> plans = new IdentityHashMap<>();
+        final Map<FileSource.Identity, Parsing> owned = new IdentityHashMap<>();
+        final DatabaseRegistryImpl.FileGraph graph;
+        String currentKey;
+
+        Load(Root root, DirtyMarkTransfer dirty, boolean retain, Function<FileNode<?>, R> result) {
+            this.root = root;
+            this.dirty = dirty;
+            this.retain = retain;
+            this.result = result;
+            graph = root.access.database.beginFileGraph(dirty);
+        }
+
+        @Override public void run() {
+            R value = null;
+            Throwable failure = null;
+            Set<String> remove;
             try {
-                if (load.commit(node)) changed.add(node);
-                node.error = null;
-                node.retryFiles = Set.of();
-            } catch (IOException | SecurityException failure) {
-                error = failure;
-                node.error = failure;
-                node.retryFiles = Set.copyOf(load.attempted);
+                build();
+                synchronized (FileWebRuntime.this) {
+                    checkCurrent();
+                    remove = new HashSet<>(root.paths.keySet());
+                    remove.removeAll(paths.keySet());
+                    publish();
+                    value = result.apply(root.node());
+                }
+            } catch (Throwable error) {
+                failure = error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
+                synchronized (FileWebRuntime.this) {
+                    remove = new HashSet<>(attempted);
+                    if (root.live()) remove.removeAll(root.paths.keySet());
+                    if (root.live() && root.node() != null && !(failure instanceof CancellationException)) {
+                        root.node().error = failure;
+                        FileNode<?> failed = root.paths.get(currentKey);
+                        if (failed != null) failed.error = failure;
+                    }
+                }
+            }
+            synchronized (FileWebRuntime.this) {
+                owned.forEach((identity, work) -> parsing.remove(identity, work));
+            }
+            detach(root, dirty, remove);
+            synchronized (FileWebRuntime.this) {
+                root.busy = false;
+                if (root.holds == 0 && !root.releasing) roots.remove(dirty, root);
+                if (failure == null && !root.live()) failure = new CancellationException("文件网入口已释放");
+            }
+            if (failure == null) delivery.complete(value);
+            else delivery.completeExceptionally(failure);
+        }
+
+        void checkCurrent() {
+            if (!root.live() || delivery.isCancelled() || !graph.current()) {
+                throw new CancellationException("文件网读取已过期 " + root.key);
             }
         }
-        if (!changed.isEmpty()) {
-            var seen = new HashSet<FileNode<?>>();
-            while (!changed.isEmpty()) {
-                var current = changed.remove();
-                if (!seen.add(current)) continue;
-                dirty.addAll(current.listeners);
-                changed.addAll(current.parents);
+
+        <T> T await(CompletableFuture<T> pending) {
+            if (!pending.isDone()) CompletableFuture.anyOf(pending, delivery, root.ended).join();
+            checkCurrent();
+            return pending.join();
+        }
+
+        void build() throws IOException {
+            var queue = new ArrayDeque<String>();
+            queue.add(root.key);
+            while (!queue.isEmpty()) {
+                currentKey = queue.remove();
+                if (!attempted.add(currentKey)) continue;
+                if (attempted.size() > MAX_NODES) throw new IOException("文件网读取超过 " + MAX_NODES + " 个文件");
+                checkCurrent();
+                WebNodeFactory<?> factory = factory(currentKey);
+                var file = await(root.access.database.readFile(currentKey, dirty).toCompletableFuture());
+                var identity = Objects.requireNonNull(file.identity(), "缺少文件身份");
+                Stamp stamp = Objects.requireNonNull(file.stamp(), "缺少文件戳");
+                Plan plan = plans.get(identity);
+                if (plan == null) {
+                    plan = plan(identity, factory, file, stamp);
+                    plans.put(identity, plan);
+                    queue.addAll(plan.links.values());
+                } else if (!plan.stamp.same(stamp) || !plan.factory.type().equals(factory.type())) {
+                    throw new IOException("同一文件在本轮中版本或类型不一致 " + currentKey);
+                }
+                paths.put(currentKey, plan);
             }
-            sweep(dirty);
         }
-        pruneWatches();
-        return error;
+
+        Plan plan(FileSource.Identity id, WebNodeFactory<?> factory, FileSource.Snapshot file, Stamp stamp)
+                throws IOException {
+            WebNode.Snapshot<?> before;
+            Body body;
+            Parsing work = null;
+            synchronized (FileWebRuntime.this) {
+                FileNode<?> node = nodes.get(id);
+                before = node == null ? null : node.snapshot;
+                if (node != null && !node.needsRebuild(stamp)) {
+                    // 跳过解析，不跳过下属依赖的读取与原标记登记。
+                    body = new Body(null, List.copyOf(node.children.keySet()));
+                } else {
+                    body = null;
+                    work = parsing.get(id);
+                    if (work == null || !work.stamp.same(stamp)) {
+                        work = new Parsing(stamp, new CompletableFuture<>());
+                        parsing.put(id, work);
+                        owned.put(id, work);
+                    }
+                }
+            }
+            if (work != null) {
+                if (owned.get(id) == work) {
+                    try {
+                        work.result.complete(parse(factory, file.bytes()));
+                    } catch (Throwable error) {
+                        work.result.completeExceptionally(error);
+                    }
+                }
+                body = await(work.result);
+            }
+            var links = new LinkedHashMap<String, String>();
+            for (String relative : body.imports) {
+                links.putIfAbsent(relative, FileKey.resolve(currentKey, relative));
+                if (links.size() > MAX_IMPORTS) throw new IOException("单个文件的依赖数超过 " + MAX_IMPORTS);
+            }
+            return new Plan(id, currentKey, factory, stamp, before, body, links);
+        }
+
+        private <T> Body parse(WebNodeFactory<T> factory, byte[] bytes) throws IOException {
+            T data = Objects.requireNonNull(factory.parse(currentKey, bytes), "工厂返回空数据");
+            factory.type().cast(data);
+            List<String> imports = factory instanceof WebNodeFactory.WithImports<T> branch
+                    ? List.copyOf(branch.imports(data)) : List.of();
+            return new Body(data, imports);
+        }
+
+        void publish() throws IOException {
+            var selected = new IdentityHashMap<FileSource.Identity, FileNode<?>>();
+            int added = 0;
+            for (Plan plan : plans.values()) {
+                FileNode<?> node = nodes.get(plan.identity);
+                if (node == null) {
+                    if (nodes.size() + ++added > MAX_NODES) throw new IOException("文件网节点数超过 " + MAX_NODES);
+                    node = FileNode.create(FileWebRuntime.this, plan.identity, plan.key, plan.factory);
+                } else if (node.snapshot != plan.before && node.needsRebuild(plan.stamp)) {
+                    throw new IOException("其他根已更新此文件 " + plan.key);
+                }
+                if (!node.factory.type().equals(plan.factory.type())) throw new IOException("文件类型不一致 " + plan.key);
+                selected.put(plan.identity, node);
+            }
+            var next = new LinkedHashMap<String, FileNode<?>>();
+            paths.forEach((key, plan) -> next.put(key, selected.get(plan.identity)));
+            if (root.node() != null && root.node() != next.get(root.key)) {
+                throw new IllegalStateException("根文件身份已改变，请归还后重新持有 " + root.key);
+            }
+
+            var changes = new ArrayList<Runnable>();
+            for (Plan plan : plans.values()) {
+                FileNode<?> node = selected.get(plan.identity);
+                var links = new LinkedHashMap<String, WebNode<?>>();
+                plan.links.forEach((relative, key) -> links.put(relative, next.get(key)));
+                // 子文件身份被替换时，刷新引用关系，父文件仍保留原文件戳。
+                if (node.needsRebuild(plan.stamp) || !node.children.equals(links)) {
+                    Object data = plan.body.data != null ? plan.body.data : plan.before.data();
+                    changes.add(node.prepare(data, plan.stamp, Collections.unmodifiableMap(links)));
+                }
+            }
+            if (!delivery.sealed.compareAndSet(false, true) || !graph.published()) {
+                throw new CancellationException("文件图在发布前已失效");
+            }
+            nodes.putAll(selected);
+            changes.forEach(Runnable::run);
+            for (FileNode<?> previous : root.paths.values()) previous.listeners.remove(dirty);
+            for (FileNode<?> current : next.values()) {
+                current.listeners.add(dirty);
+                current.error = null;
+            }
+            root.paths = next;
+            if (retain) root.holds++;
+            sweep();
+        }
     }
 
-    void release(WebNode<?> root) {
-        var dirty = new HashSet<DirtyMarkTransfer>();
+    void release(FileWebImpl access, WebNode<?> node, DirtyMarkTransfer dirty) {
+        Objects.requireNonNull(dirty);
+        Objects.requireNonNull(node);
+        Root root;
         synchronized (this) {
-            if (!(root instanceof FileNode<?> node) || node.owner != this || node.holds == 0) return;
-            if (--node.holds != 0) return;
-            sweep(dirty);
-            pruneWatches();
+            root = roots.get(dirty);
+            if (root == null || root.access.scope != access.scope || root.node() != node || root.holds == 0) return;
+            if (--root.holds != 0) return;
+            // 在途请求可能同时结束。旧监听全部撤销之前不可把原标记交给下一次持有。
+            root.releasing = true;
+            root.end(dirty);
+            sweep();
         }
-        dirty.forEach(DirtyMarkTransfer::markDirty);
-    }
-
-    int collect() {
-        int count;
-        var dirty = new HashSet<DirtyMarkTransfer>();
+        detach(root, dirty, root.paths.keySet());
         synchronized (this) {
-            checkOpen();
-            count = sweep(dirty);
-            pruneWatches();
+            root.releasing = false;
+            if (!root.busy) roots.remove(dirty, root);
         }
-        dirty.forEach(DirtyMarkTransfer::markDirty);
-        return count;
     }
 
-    /** 从全部持有中的根开始遍历。父节点数量不作为存活条件，断开的环也能整批回收。 */
-    private int sweep(Set<DirtyMarkTransfer> dirty) {
-        var live = new HashSet<WebNode<?>>();
-        var next = new ArrayDeque<FileNode<?>>();
-        for (var node : nodes.values()) if (node.holds > 0) next.add(node);
-        while (!next.isEmpty()) {
-            var current = next.remove();
-            if (!live.add(current)) continue;
-            for (var child : current.children.values()) next.add((FileNode<?>) child);
+    private static void detach(Root root, DirtyMarkTransfer dirty, Set<String> paths) {
+        for (String path : paths) {
+            if (!root.access.valid.getAsBoolean()) return;
+            try {
+                root.access.database.unwatchFile(path, dirty);
+            } catch (RuntimeException failure) {
+                LOGGER.log(System.Logger.Level.WARNING, "解除文件网监听失败 " + path, failure);
+            }
+        }
+    }
+
+    synchronized int collect() {
+        checkOpen();
+        return sweep();
+    }
+
+    /** 切号或断连后，数据库已解除来源监听，此处撤销图上的引用。 */
+    public synchronized void removeExpired() {
+        roots.entrySet().removeIf(entry -> {
+            if (entry.getValue().live()) return false;
+            entry.getValue().end(entry.getKey());
+            return true;
+        });
+        sweep();
+    }
+
+    private int sweep() {
+        Set<FileNode<?>> live = new HashSet<>();
+        for (Root root : roots.values()) {
+            if (root.live()) live.addAll(root.paths.values());
+        }
+        // 未刷新的根仍持有之前的路径集合，共享节点也可能已经指向其他根刚发布的新依赖。
+        var queue = new ArrayDeque<>(live);
+        while (!queue.isEmpty()) {
+            for (WebNode<?> child : queue.remove().children.values()) {
+                if (live.add((FileNode<?>) child)) queue.add((FileNode<?>) child);
+            }
         }
         int before = nodes.size();
         nodes.values().removeIf(node -> {
             if (live.contains(node)) return false;
             if (node instanceof FileNode.Branch<?> branch) branch.unlink();
-            dirty.addAll(node.listeners);
             node.listeners.clear();
             node.parents.clear();
             node.snapshot = null;
             node.error = null;
-            node.retryFiles = Set.of();
             return true;
         });
         return before - nodes.size();
     }
 
-    private void pruneWatches() {
-        var paths = new HashSet<Path>();
-        for (var node : nodes.values()) {
-            if (node.watched != null) paths.add(node.watched);
-            paths.addAll(node.retryFiles);
-        }
-        watches.retain(paths);
-    }
-
-    /** 只处理文件系统实际报告过变化的路径。一次保存产生的多个通知合并到同一轮。 */
-    public void tick() {
-        Set<DirtyMarkTransfer> dirty;
-        synchronized (this) {
-            if (closed) return;
-            var events = watches.poll();
-            if (events.isEmpty()) return;
-            var batch = nodes.values().stream().filter(node -> (node.watched != null && events.contains(node.watched))
-                    || node.retryFiles.stream().anyMatch(events::contains)).toList();
-            if (batch.isEmpty()) return;
-            dirty = new HashSet<>();
-            refresh(batch, dirty);
-        }
-        dirty.forEach(DirtyMarkTransfer::markDirty);
-    }
-
-    /** 资源管理器替换完成后，重新读取当前在网的资源。 */
-    public void reloadResources() {
-        var dirty = new HashSet<DirtyMarkTransfer>();
-        synchronized (this) {
-            var resources = nodes.values().stream().filter(node -> node.watched == null).toList();
-            if (resources.isEmpty()) return;
-            refresh(resources, dirty);
-        }
-        dirty.forEach(DirtyMarkTransfer::markDirty);
-    }
-
     @Override
     public void close() {
-        var dirty = new HashSet<DirtyMarkTransfer>();
+        Map<DirtyMarkTransfer, Root> closing;
         synchronized (this) {
             if (closed) return;
             closed = true;
-            for (var node : nodes.values()) node.holds = 0;
-            sweep(dirty);
-            watches.close();
+            closing = new IdentityHashMap<>(roots);
+            closing.forEach((dirty, root) -> root.end(dirty));
+            roots.clear();
+            parsing.clear();
+            sweep();
         }
-        dirty.forEach(DirtyMarkTransfer::markDirty);
+        closing.forEach((dirty, root) -> detach(root, dirty, root.paths.keySet()));
     }
 }

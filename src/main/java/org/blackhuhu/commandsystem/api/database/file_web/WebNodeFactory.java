@@ -1,5 +1,7 @@
 package org.blackhuhu.commandsystem.api.database.file_web;
 
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+
 import java.io.IOException;
 import java.util.List;
 
@@ -11,16 +13,17 @@ import java.util.List;
  * @param <T> 节点快照中的数据类型
  */
 public interface WebNodeFactory<T> {
-    /** 用于 {@link FileWeb#retainRoot(String, Class)} 的类型校验，无需预读文件。 */
+    /** 用于 {@link FileWeb#retainRoot(String, Class, DirtyMarkTransfer)} 的类型校验，无需预读文件。 */
     Class<T> type();
 
     /**
-     * 从本次读取的文件字节生成完整的候选数据。解析期间不改变已发布的快照或文件图。
+     * 从数据库交付的本次文件快照生成候选数据。只在首次构建或文件戳不同时解析。
+     * 解析期间不自行读取文件、置净标记或改变已发布的快照和文件图。
      *
      * @param path 本文件的规范化身份路径，用于定位解析错误
      * @param bytes 本次读取的文件内容
      * @return 非空的解析结果。快照对数组做防御性复制，其他对象和数组中的对象元素应由工厂
-     *         提供不可变值，并按内容实现相等性判断，供重载时识别实际变化
+     *         提供不可变值。解析结果相等也不能代替文件戳比较
      * @throws IOException 文件内容无法解析
      */
     T parse(String path, byte[] bytes) throws IOException;

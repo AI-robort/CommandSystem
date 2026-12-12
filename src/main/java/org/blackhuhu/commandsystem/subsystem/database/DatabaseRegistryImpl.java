@@ -29,13 +29,36 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /** 本端只登记一份类型和未绑定的读取函数。每个实际存储范围独立持有已访问的句柄。 */
 public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
-    private record Getter(String module, boolean watch, DataGetter.Watch<Module, CompletionStage<DataObject>> call) {}
+    private record Getter(String module, boolean watch, DataGetter.Watch<Module, CompletionStage<DataObject>> call,
+                          FileProcessor processor) {}
+
+    /** 文件获取方法属于本地类型声明，不进入业务读取表和跨端代理表。 */
+    private record Registration(Class<? extends Module> type, FileGetter<?> file) {
+        @SuppressWarnings("unchecked") // 先确认存储同时实现 Module 和 FileSource，再绑定交叉类型。
+        static <T extends Module & FileSource> Registration resolve(Class<? extends Module> type) {
+            FileGetter<?> getter = FileSource.class.isAssignableFrom(type)
+                    ? new FileGetter<>((Class<T>) type, FileSource::readFile) : null;
+            return new Registration(type, getter);
+        }
+    }
+
+    private record FileGetter<T extends Module & FileSource>(Class<T> type, DataGetter.File<T> method) {
+        CompletionStage<Snapshot> read(Module instance, String path, DirtyMarkTransfer dirty) {
+            return method.read(type.cast(instance), path, dirty);
+        }
+    }
+
+    @FunctionalInterface
+    private interface FileOperation<R> {
+        CompletionStage<R> apply(StorageSlot slot, FileGetter<?> getter, Module instance, String path);
+    }
 
     private static final class Catalog {
-        final Map<String, Lazy<Class<? extends Module>>> types = new ConcurrentHashMap<>();
+        final Map<String, Lazy<Registration>> types = new ConcurrentHashMap<>();
         final Map<String, Getter> getters = new ConcurrentHashMap<>();
         final Set<String> common = ConcurrentHashMap.newKeySet();
         volatile FileWebRuntime fileWeb;
@@ -117,7 +140,35 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         CacheImpl previous = local.cache;
         local.cache = new CacheImpl(directory);
         previous.close();
-        local.files.removeExpired();
+        local.removeExpiredWatches();
+    }
+
+    /** 文件网视图持有本次访问的有效性检查，不能在换号后重新取得新绑定。 */
+    public final BooleanSupplier fileBinding() {
+        return fileBinding(storage(true));
+    }
+
+    private BooleanSupplier fileBinding(Storage store) {
+        CacheImpl cache = store.cache;
+        return () -> valid() && store.cache == cache && !cache.isClosed();
+    }
+
+    /** 同一绑定下的账号入口共用身份；绑定过期后不再使用旧身份。 */
+    public final Object fileScope() {
+        Storage store = storage(true);
+        return store.fileScope(fileBinding(store));
+    }
+
+    /** 文件网内部使用。单个文件交付成功不能代替整组图发布。 */
+    public interface FileGraph {
+        boolean current();
+        boolean published();
+    }
+
+    public final FileGraph beginFileGraph(DirtyMarkTransfer dirty) {
+        Objects.requireNonNull(dirty);
+        Storage store = storage(true);
+        return store.files.beginGraph(dirty, fileBinding(store));
     }
 
     @Override
@@ -150,7 +201,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         checkKey(key);
         if (key.indexOf(':') >= 0) throw new IllegalArgumentException("存储键不能含冒号 " + key);
         Objects.requireNonNull(type);
-        if (catalog.types.putIfAbsent(key, Lazy.of(type)) != null) {
+        if (catalog.types.putIfAbsent(key, Lazy.of(() -> Registration.resolve(type.get()))) != null) {
             throw new IllegalArgumentException("存储键重复 " + key);
         }
     }
@@ -186,7 +237,18 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         checkOwner();
         String moduleKey = prefix(key);
         if (!catalog.types.containsKey(moduleKey)) throw new IllegalArgumentException("未登记的存储 " + moduleKey);
-        put(key, new Getter(moduleKey, watch, (s, a, d) -> method.read((T) s, a, d)));
+        put(key, new Getter(moduleKey, watch, (s, a, d) -> method.read((T) s, a, d), null));
+    }
+
+    /** 注册桥只提交声明和未绑定的处理函数，具体烘焙器跟随存储实例的生命周期。 */
+    public final void registerFileProcessor(String key, Pattern pattern, boolean bake, boolean preload,
+                                            boolean persistent, int version, String provider,
+                                            BiFunction<Module, Snapshot, DataObject> method) {
+        checkOwner();
+        String module = prefix(key);
+        if (!catalog.types.containsKey(module)) throw new IllegalArgumentException("未登记的文件来源 " + module);
+        var processor = new FileProcessor(key, pattern, bake, preload, persistent, version, provider, method);
+        put(key, new Getter(module, true, null, processor));
     }
 
     private void put(String key, Getter getter) {
@@ -197,7 +259,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     public final void registerProxy(String key, boolean watch) {
         checkOwner();
         prefix(key);
-        put(key, new Getter(null, watch, null));
+        put(key, new Getter(null, watch, null, null));
     }
 
     public final void exposeCommon(String key) {
@@ -221,7 +283,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         checkAccess();
         checkKey(key);
         var registered = catalog.types.get(key);
-        Class<?> actual = registered == null ? null : registered.get();
+        Class<?> actual = registered == null ? null : registered.get().type;
         boolean matches = matches(actual, type);
         for (Class<?> other : required) matches &= matches(actual, other);
         return matches;
@@ -239,7 +301,10 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         try {
             Storage store = storage(true);
             instance = slot(store, key).get(store.cache, this::valid);
-            if (instance instanceof FileWebImpl files) files.bind(catalog.fileWeb);
+            if (instance instanceof FileWebImpl files) {
+                store.fileWeb = catalog.fileWeb;
+                instance = files.bound(store.fileWeb, this);
+            }
             if (instance instanceof ConstructionViewImpl view) view.bind(catalog.construction);
         } catch (IllegalStateException failure) {
             throw new IllegalStateException("存储加载失败 " + key, failure);
@@ -249,7 +314,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     }
 
     private StorageSlot slot(Storage store, String key) {
-        return store.slot(key, catalog.types.get(key).get());
+        return store.slot(key, catalog.types.get(key).get().type, catalog);
     }
 
     @Override
@@ -266,6 +331,18 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
             Getter getter = catalog.getters.get(key);
             if (getter == null) throw new IllegalArgumentException("未知读取键 " + key);
             if (dirty != null && !getter.watch) throw new UnsupportedOperationException("不支持监听 " + key);
+            if (getter.processor != null) {
+                FileProcessor processor = getter.processor;
+                String path = processor.path(args);
+                // 走文件交付流程，命中成品也要传递本次原标记，处理失败不能确认原文已交付。
+                String fileKey = getter.module + ":" + path;
+                if (!processor.bake()) {
+                    return file(fileKey, key, dirty, (slot, source, instance, internal) ->
+                            source.read(instance, internal, dirty), processor::process);
+                }
+                return file(fileKey, key, dirty, (slot, source, instance, internal) ->
+                        ((FileSource) instance).bakeFile(internal, slot.baker(processor), dirty));
+            }
             if (getter.call == null) return request(key, args, dirty);
             Storage store = storage(true);
             return slot(store, getter.module).read(key, args, dirty, getter.call, store.cache, this::valid);
@@ -280,30 +357,38 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
     @Override
     public CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty) {
-        return file(key, dirty, (source, internal) -> source.readFile(internal, dirty));
+        return file(key, null, dirty, (slot, getter, instance, internal) -> getter.read(instance, internal, dirty));
     }
 
     @Override
     public <T> CompletionStage<T> bakeFile(String key, Cache.Baker<Snapshot, T> baker, DirtyMarkTransfer dirty) {
         if (baker == null) return CompletableFuture.failedFuture(new NullPointerException("烘焙器不能为空"));
-        return file(key, dirty, (source, internal) -> source.bakeFile(internal, baker, dirty));
+        return file(key, null, dirty, (slot, getter, instance, internal) ->
+                getter.type.cast(instance).bakeFile(internal, baker, dirty));
     }
 
-    private <T> CompletionStage<T> file(String key, DirtyMarkTransfer dirty,
-                                         BiFunction<FileSource, String, CompletionStage<T>> operation) {
+    private <T> CompletionStage<T> file(String key, String processor, DirtyMarkTransfer dirty, FileOperation<T> operation) {
+        return file(key, processor, dirty, operation, (instance, value) -> value);
+    }
+
+    private <S, T> CompletionStage<T> file(String key, String processor, DirtyMarkTransfer dirty,
+                                            FileOperation<S> operation, BiFunction<Module, S, T> convert) {
         try {
             checkAccess();
             String module = prefix(key);
-            if (!has(module, FileSource.class)) throw new IllegalArgumentException("未知文件来源 " + module);
+            var registered = catalog.types.get(module);
+            FileGetter<?> getter = registered == null ? null : registered.get().file;
+            if (getter == null) throw new IllegalArgumentException("未知文件来源 " + module);
             String internal = key.substring(module.length() + 1);
             Storage store = storage(true);
             CacheImpl cache = store.cache;
-            BooleanSupplier current = () -> valid() && store.cache == cache;
+            BooleanSupplier current = () -> valid() && store.cache == cache && !cache.isClosed();
             // 取消外层等待不能中断共享加载或提前释放句柄，也不能记成一次成功交付。
             var delivery = new CompletableFuture<T>();
-            slot(store, module).invoke(cache, current, instance ->
-                    store.files.read(key, dirty, current, (FileSource) instance, delivery::isCancelled,
-                            () -> operation.apply((FileSource) instance, internal)))
+            StorageSlot slot = store.slot(module, getter.type, catalog);
+            slot.invoke(cache, current, instance ->
+                    store.files.read(key, processor, dirty, current, (FileSource) instance, delivery::isCancelled,
+                            () -> operation.apply(slot, getter, instance, internal), input -> convert.apply(instance, input)))
                     .whenComplete((value, failure) -> {
                         if (failure == null) delivery.complete(value);
                         else delivery.completeExceptionally(failure);
@@ -379,22 +464,35 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         private final Map<String, StorageSlot> slots = new HashMap<>();
         private final FileSubscriptions files = new FileSubscriptions();
         private volatile CacheImpl cache;
-        private DataObject initial;
+        private volatile FileWebRuntime fileWeb;
+        private Object scope;
+        private BooleanSupplier scopeValid;
+        private volatile DataObject initial;
 
         public Storage(Path directory) {
             cache = new CacheImpl(directory);
         }
 
-        private synchronized StorageSlot register(String key, ModuleHandle<?> handle) {
-            if (initial != null) handle.init(initial);
-            var slot = new StorageSlot(key, handle, files);
-            slots.put(key, slot);
-            return slot;
+        private synchronized Object fileScope(BooleanSupplier valid) {
+            if (!valid.getAsBoolean()) throw new SecurityException("文件访问绑定已过期");
+            if (scope == null || !scopeValid.getAsBoolean()) {
+                scope = new Object();
+                scopeValid = valid;
+            }
+            return scope;
         }
 
-        private synchronized StorageSlot slot(String key, Class<? extends Module> type) {
+        private synchronized StorageSlot slot(String key, Class<? extends Module> type, Catalog catalog) {
             StorageSlot slot = slots.get(key);
-            return slot != null ? slot : register(key, new ModuleHandle<>(type));
+            if (slot != null) return slot;
+            var handle = new ModuleHandle<>(type);
+            if (initial != null) handle.init(initial);
+            List<FileProcessor> processors = catalog.getters.values().stream()
+                    .filter(g -> key.equals(g.module) && g.processor != null && g.processor.bake())
+                    .map(Getter::processor).toList();
+            slot = new StorageSlot(key, handle, files, processors, () -> initial);
+            slots.put(key, slot);
+            return slot;
         }
 
         private synchronized StorageSlot existing(String key) {
@@ -422,6 +520,8 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
         public void removeExpiredWatches() {
             files.removeExpired();
+            FileWebRuntime web = fileWeb;
+            if (web != null) web.removeExpired();
         }
 
         public void close() {

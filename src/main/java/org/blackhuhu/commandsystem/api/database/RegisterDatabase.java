@@ -17,8 +17,8 @@ import java.lang.annotation.Target;
  *
  * <p>例如代码页库可以提供接收文件名、直接返回代码页对象的 load 方法。
  * 对外提供快照的下属方法标注 {@link DataGetter}，可按需接收 {@link DirtyMarkTransfer}。
- * 本地文件来源实现 {@link FileSource}，与其他存储平级登记。标有 {@link Bake} 的方法
- * 随所属存储的新实例就绪各触发一次。未声明任何数据获取方法的存储类也可按接口取用。
+ * 本地文件来源实现 {@link FileSource}，与其他存储平级登记。新实例就绪后按 {@link Bake}
+ * 声明启动独立预热和匹配文件的预热。未声明任何数据获取方法的存储类也可按接口取用。
  *
  * <p>自动注册按逻辑端及模块键选择 {@link org.blackhuhu.commandsystem.api.util.version.Version}
  * 胜出类。注册桥只向本端 {@link DatabaseRegistry} 主表登记一次。

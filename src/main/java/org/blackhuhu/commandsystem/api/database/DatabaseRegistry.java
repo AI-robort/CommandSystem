@@ -20,9 +20,15 @@ import java.util.function.Supplier;
  * 继续只接受注册键。相同注册键的读取、烘焙和直接访问共用当前范围内的同一个句柄。
  *
  * <p>{@code read("role:health", args, dirty)} 按 {@link DataGetter} 声明读取业务快照。
- * {@code readFile("controlPack:pages/main.html", dirty)} 按 {@link FileSource} 读取本地文件，
- * 只向来源传入内部键和原标记。两种入口独立校验类型和权限，不互相回退。
+ * {@code readFile("controlPack:pages/main.html", dirty)} 调用本地 {@link DataGetter.File}，
+ * 只向来源传入内部键和原标记。两种获取方法独立校验类型和权限，不互相回退。
  * 网络请求只允许访问显式导出的 COMMON 数据获取方法，不能借助前缀访问本地文件。
+ *
+ * <p>带 {@link DataGetter#pattern()} 的文件处理方法用同一 {@code read} 入口，
+ * 例如 {@code read("pack:html", args, dirty)}，{@code args} 只包含字符串字段 {@code path}。
+ * 本地按该读取键选定处理方法，再完整匹配内部路径。未命中范围时拒绝请求，不回退到其他方法。
+ * 带 {@link Bake} 时自动复用同版成品。命中也须通过所属来源登记原标记，
+ * 由调用方应用后确认。解除监听使用完整文件键和原标记，和 {@link #readFile} 共用关联。
  *
  * <p>注册桥按 {@link DataGetter} 的方法签名选择普通或带监听的同步、异步入口。
  * 四种登记共用完整读取键空间。不同存储允许同名内部键。键格式非法、完整键重复、
@@ -35,7 +41,7 @@ import java.util.function.Supplier;
  * 保留已有内容，再更新初始化快照和已有句柄。无法创建目录或同名文件占用路径时初始化失败。
  * 即使未创建存储实例或尚未绑定账号，也会准备这两个目录。登记、初始化、查询进度和取得缓存均不会
  * 为烘焙创建存储。只有实际访问使某个存储产生新实例且首次初始化成功，才触发该实例的
- * 全部 {@link Bake} 方法。并发首次访问只创建一个可用实例，只触发一轮。
+ * 独立 {@link Bake} 方法及启用预热的文件处理方法。并发首次访问只创建一个可用实例，只触发一轮。
  *
  * <p>所有存储均按需加载。首次访问通过权限和类型检查后，按注册键原子取得或
  * 创建句柄，新句柄先接收最近一次成功的初始化快照。检查和释放不补建存储，
@@ -61,12 +67,26 @@ public interface DatabaseRegistry extends Module, FileSource {
      * 注册桥按本端胜出的 {@link RegisterDatabase} 类登记一次。用扫描元数据校验并索引
      * {@link Bake} 和 {@link DataGetter} 声明，自动登记的读取函数延迟解析目标方法。
      * 登记期间不调用类型提供方，不创建句柄或实例。需要判断接口或创建句柄时只解析目标类型。
+     * 对实现 {@link FileSource} 的胜出类，按模块登记唯一的 {@link DataGetter.File}，
+     * 延迟绑定其 {@link FileSource#readFile}，无需逐个登记路径，禁止为文件获取方法建立跨端请求桩。
      *
      * @param key 存储类的注册键
      * @param type 依据本地注册声明延迟解析的存储类型，不捕获实例或账号
      * @throws IllegalArgumentException 键为空白、含冒号、在本端重复或烘焙函数签名非法
      */
     void registerDatabaseMethod(String key, Supplier<Class<? extends Module>> type);
+
+    /**
+     * 文件网获取原文和文件戳的唯一入口。按完整键选择已登记的 {@link DataGetter.File}，
+     * 在已授权的存储句柄上执行。根、各级依赖、重试和缓存命中都必须携带该根原有的标记。
+     * 不能绕过文件获取方法直接访问文件、归档、资源管理器、存储实例或缓存。
+     *
+     * @param key 完整文件键
+     * @param dirty 原标记，只有文件网以外的单次无监听读取可传 null
+     * @return 经权限和版本复核的文件快照
+     */
+    @Override
+    CompletionStage<FileSource.Snapshot> readFile(String key, DirtyMarkTransfer dirty);
 
     /**
      * 登记同步普通读取，例如 {@code registerDataGetter("role:name", RoleStorage::name)}。
@@ -123,7 +143,9 @@ public interface DatabaseRegistry extends Module, FileSource {
      *
      * <p>此方法只由调用方显式调用，读取和烘焙完成时不会自动调用。即使已脏也要记录后续变更。
      * 只有整组文件都已覆盖最近的变更，调用方才能通过此方法将原标记原子置净。
-     * 不同来源可以共用一个标记，
+     * 文件网的一组是一个调用方持有的一个根和该根本轮的全部可达文件。
+     * 只有这一组的图成功发布、应用且仍为最新才能确认。任何一项未覆盖、失败、取消，
+     * 或从本轮开始到确认之间收到过新通知，均不得清除。确认只作用于传入的原标记。
      * 同一标记只用于本数据库中一起刷新的文件，同一组各轮刷新不得重叠。
      *
      * @return 确认时全部为最新版本且标记已净时为 true，否则保留脏状态并返回 false

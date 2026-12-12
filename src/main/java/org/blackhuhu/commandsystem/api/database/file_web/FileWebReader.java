@@ -5,40 +5,36 @@ import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 
 import java.util.concurrent.CompletionStage;
 
-/**
- * 文件网供调用方按自身周期刷新数据的入口。通过
- * {@code database.get(FileWeb.KEY, FileWebReader.class)} 取得，与 {@link FileWeb}
- * 共用一张图。沿用原有的入口持有和归还规则。
- */
+/** 文件网的刷新入口。刷新时机由持有根的调用方决定。 */
 public interface FileWebReader extends FileWeb {
     /**
-     * 首次读取和后续刷新均由最终调用方发起。文件网通过 {@link DatabaseRegistry#readFile}
-     * 请求入口及各级依赖，例如 {@code database.readFile("controlPack:pages/main.html", dirty)}。
-     * 每次都将调用方的同一个标记原样传给实际监听者。即使复用已有图或命中缓存，也要为新标记登记依赖。
-     * 同一标记重复读取同一目标不增加监听次数。读取本身不重复持有入口。
+     * 按当前根和原标记刷新完整依赖图，不增加持有次数。只接受当前绑定中仍在持有的配对。
+     * 首次持有、后续刷新和失败重试均遵守以下规则。
      *
-     * <p>按文件快照解析正文，重建有变化的节点和引用关系。
-     * 整轮成功后一起发布并返回入口快照。未变化的节点和版本继续复用。
-     * 仅子文件变化时仍须交付更新后的依赖图。图锁内不得等待后台读取完成。
-     * 读取期间再次收到通知时，本轮结果不能覆盖更新的发布，也不得清除通知。
+     * <ol>
+     *   <li>从根到每个可达文件，逐一用完整键和同一个原标记调用 {@link DatabaseRegistry#readFile}。
+     *       同一轮按实际文件身份去重，菱形依赖只展开一次，遇到环不重复展开。
+     *       不同根可以共用同版计算，但每个根都必须完成自己的登记和交付确认。</li>
+     *   <li>各节点按 {@link WebNode#needsRebuild} 比较自己的文件戳。命中时只跳过本节点的解析，
+     *       仍沿已有依赖继续读取、登记和检查。不能用父节点同版推断整棵图同版。</li>
+     *   <li>变更节点用本次快照字节构建候选结果，沿新依赖继续读取。全部成功并复核绑定、
+     *       持有关系和版本后，一起发布数据、文件戳和引用关系。不得在图锁内等待异步读取。</li>
+     *   <li>只调整本根原标记的订阅。仅当从本根到文件的最后一条路径消失时才解除该关联。
+     *       其他根即使共用已更新的中间节点，也保留各自的订阅和待刷新状态，直到各自刷新或退出。</li>
+     * </ol>
      *
-     * <p>同一标记的多个根可共享依赖。成功后按新图调整监听，只有最后一个使用该依赖的根
-     * 断开引用后才解除对应来源的监听。
-     * 多个标记共用节点时，一个调用方的读取、置净或退出不影响其他调用方。
-     * 失败时保留上次成功的图和监听，记录 {@link WebNode#updateError()}，本次读取异常完成。
-     * 调用方按自身周期检查 {@link DirtyMarkTransfer#isDirty()}，整组读取并应用成功后调用
-     * {@link DatabaseRegistry#markCleanIfCurrent}。失败或仍有未交付的变化时，下个周期再试。
+     * <p>失败、取消或结果过期时保留上次成功的图、节点戳和订阅，撤回本轮独占的新监听。
+     * 迟到的结果不能覆盖较新的发布。失败原因通过 {@link WebNode#updateError()} 查询。
      *
-     * @param root 当前文件网已持有的入口
-     * @param dirty 调用方强持有的标记，文件网和数据源仅弱引用。传 null 只读取本次数据
-     * @param <T> 已登记的入口工厂产物类型
-     * @return 本次更新成功后的类型化快照。读取、解析、授权或持有失效时异常完成
+     * <p>任一文件变化时，实际来源将该文件上所有有效的根标记置脏。调用方按自身周期检查
+     * {@link DirtyMarkTransfer#isDirty()}，成功刷新并应用整组数据后，显式调用
+     * {@link DatabaseRegistry#markCleanIfCurrent} 确认自己的标记。共享节点被重建不会代替
+     * 其他根确认。刷新期间有新通知时宁可再读一轮，也不得吞掉通知。
+     *
+     * @param root 当前持有的入口
+     * @param dirty 持有此根时传入的非空原标记
+     * @param <T> 入口工厂的解析结果类型
+     * @return 本轮成功发布的根快照。仅依赖发生变化时，根自身的文件戳仍可保持不变
      */
     <T> CompletionStage<WebNode.Snapshot<T>> read(WebNode<T> root, DirtyMarkTransfer dirty);
-
-    /**
-     * 解除这对入口和标记的订阅，迟到的读取不能恢复订阅。重复解除无副作用。
-     * 不改变脏状态，不归还入口。调用方结束使用时仍须调用 {@link #releaseRoot(WebNode)}。
-     */
-    void unwatch(WebNode<?> root, DirtyMarkTransfer dirty);
 }

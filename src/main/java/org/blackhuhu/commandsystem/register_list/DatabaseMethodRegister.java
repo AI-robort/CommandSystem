@@ -8,6 +8,7 @@ import org.blackhuhu.commandsystem.api.AutoRegistry;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
@@ -24,11 +25,16 @@ import java.io.IOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 import static org.objectweb.asm.Opcodes.ACC_ABSTRACT;
 import static org.objectweb.asm.Opcodes.ACC_BRIDGE;
@@ -40,6 +46,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     private static final String GETTER = Type.getDescriptor(DataGetter.class);
     private static final String BAKE = Type.getDescriptor(Bake.class);
     private static final MethodType BAKE_TYPE = MethodType.methodType(CompletionStage.class, Cache.class);
+    private static final MethodType FILE_TYPE = MethodType.methodType(DataObject.class, FileSource.Snapshot.class);
 
     private static final class Declarations {
         final Map<String, VersionManager.Entry<Side>> entries = new LinkedHashMap<>();
@@ -52,6 +59,8 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
 
     private final Declarations client = new Declarations("client/database");
     private final Declarations server = new Declarations("server/database");
+    // 同一声明可能同时参与两端装配和请求桩检查，只保留编译过的不可变规则。
+    private final Map<String, Pattern> patterns = new ConcurrentHashMap<>();
 
     @Override
     public void register(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
@@ -73,8 +82,8 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     }
 
     /** COMMON 分支仅提取请求桩，不向客户端登记服务端类型提供方或方法句柄。 */
-    private static void install(DatabaseRegistryImpl registry, String moduleKey,
-                                VersionManager.Entry<Side> entry, Side target) {
+    private void install(DatabaseRegistryImpl registry, String moduleKey,
+                         VersionManager.Entry<Side> entry, Side target) {
         ClassLoader loader = Thread.currentThread().getContextClassLoader();
         String path = entry.member().replace('.', '/') + ".class";
         try (var stream = loader.getResourceAsStream(path)) {
@@ -83,6 +92,10 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             var node = new ClassNode();
             new ClassReader(stream).accept(node, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
             var getters = declarations(node, moduleKey, entry.declaration());
+            if (getters.values().stream().anyMatch(getter -> getter.pattern != null)
+                    && !fileSource(loader, node.interfaces, node.superName, new HashSet<>())) {
+                throw new IllegalArgumentException("文件处理方法所属存储须实现 FileSource");
+            }
             if (target == Side.COMMON) {
                 for (Getter getter : getters.values()) {
                     if (getter.side == Side.COMMON) registry.registerProxy(getter.key, getter.watch);
@@ -91,14 +104,34 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             }
             Lazy<Class<? extends Module>> type = Lazy.of(() -> resolve(entry.member(), loader));
             registry.registerDatabaseMethod(moduleKey, type::get);
+            String provider = entry.provider() + "@" + entry.implementationVersion() + "/" + entry.member();
             for (Getter getter : getters.values()) {
                 if (getter.side == target || target == Side.SERVER && getter.side == Side.COMMON) {
-                    getter.bind(registry, type);
+                    getter.bind(registry, type, provider);
                     if (getter.side == Side.COMMON) registry.exposeCommon(getter.key);
                 }
             }
         } catch (IOException | RuntimeException failure) {
             throw new IllegalArgumentException("装配数据库模块失败 " + moduleKey + " / " + entry.member(), failure);
+        }
+    }
+
+    /** 只读类型层次的类头，包含 Indexed 等间接实现，不解析或初始化实现类。 */
+    private static boolean fileSource(ClassLoader loader, Iterable<String> interfaces, String parent,
+                                      Set<String> seen) throws IOException {
+        for (String type : interfaces) {
+            if (fileSource(loader, type, seen)) return true;
+        }
+        return fileSource(loader, parent, seen);
+    }
+
+    private static boolean fileSource(ClassLoader loader, String type, Set<String> seen) throws IOException {
+        if (type == null || type.startsWith("java/") || !seen.add(type)) return false;
+        if (type.equals(Type.getInternalName(FileSource.class))) return true;
+        try (var stream = loader.getResourceAsStream(type + ".class")) {
+            if (stream == null) return false;
+            var header = new ClassReader(stream);
+            return fileSource(loader, List.of(header.getInterfaces()), header.getSuperName(), seen);
         }
     }
 
@@ -111,7 +144,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     }
 
     /** 先完成整类校验，再登记存储和入口，避免无效方法留下半套声明。 */
-    private static Map<String, Getter> declarations(ClassNode node, String moduleKey, Side storageSide) {
+    private Map<String, Getter> declarations(ClassNode node, String moduleKey, Side storageSide) {
         if ((node.access & ACC_ABSTRACT) != 0 || node.methods.stream()
                 .noneMatch(method -> method.name.equals("<init>") && method.desc.equals("()V"))) {
             throw new IllegalArgumentException("存储须为具有无参构造器的具体类");
@@ -120,16 +153,18 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
         for (MethodNode method : node.methods) {
             if (method.visibleAnnotations == null || (method.access & (ACC_SYNTHETIC | ACC_BRIDGE)) != 0) continue;
             AnnotationNode declaration = null;
-            boolean bake = false;
+            Baking bake = Baking.NONE;
             for (var annotation : method.visibleAnnotations) {
                 if (GETTER.equals(annotation.desc)) declaration = annotation;
-                if (BAKE.equals(annotation.desc)) bake = true;
+                if (BAKE.equals(annotation.desc)) bake = Baking.parse(annotation, method.name);
             }
-            if (bake && (declaration != null || !matches(method, BAKE_TYPE, Void.class))) {
-                throw new IllegalArgumentException("无效的烘焙声明 " + method.name + method.desc);
+            if (declaration == null) {
+                if (bake.enabled && !matches(method, BAKE_TYPE, Void.class)) {
+                    throw new IllegalArgumentException("无效的烘焙声明 " + method.name + method.desc);
+                }
+                continue;
             }
-            if (declaration == null) continue;
-            Getter getter = Getter.parse(moduleKey, method, declaration);
+            Getter getter = Getter.parse(moduleKey, method, declaration, bake, patterns);
             if (!getter.allowedOn(storageSide)) {
                 throw new IllegalArgumentException("读取方法与存储类归属端不兼容 " + method.name);
             }
@@ -151,25 +186,61 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
         return signature.equals(method.signature);
     }
 
-    private record Getter(String key, String name, Side side, boolean watch, MethodType type) {
-        static Getter parse(String moduleKey, MethodNode method, AnnotationNode annotation) {
+    /** ASM 只提供显式填写的属性，省略的值沿用 Bake 的默认值。 */
+    private record Baking(boolean enabled, boolean preload, boolean persistent, int version) {
+        static final Baking NONE = new Baking(false, false, false, 1);
+
+        static Baking parse(AnnotationNode annotation, String method) {
+            boolean preload = true;
+            boolean persistent = true;
+            int version = 1;
+            for (int i = 0; annotation.values != null && i < annotation.values.size(); i += 2) {
+                Object value = annotation.values.get(i + 1);
+                switch ((String) annotation.values.get(i)) {
+                    case "preload" -> preload = (boolean) value;
+                    case "persistent" -> persistent = (boolean) value;
+                    case "version" -> version = (int) value;
+                }
+            }
+            if (version <= 0) throw new IllegalArgumentException("烘焙版本须为正整数 " + method);
+            return new Baking(true, preload, persistent, version);
+        }
+    }
+
+    private record Getter(String key, String name, Side side, boolean watch, MethodType type,
+                          Pattern pattern, Baking bake) {
+        static Getter parse(String moduleKey, MethodNode method, AnnotationNode annotation, Baking bake,
+                            Map<String, Pattern> patterns) {
             String key = null;
+            String expression = "";
             Side side = null;
             for (int i = 0; i < annotation.values.size(); i += 2) {
                 Object value = annotation.values.get(i + 1);
                 switch ((String) annotation.values.get(i)) {
                     case "key" -> key = (String) value;
+                    case "pattern" -> expression = (String) value;
                     case "side" -> side = Side.valueOf(((String[]) value)[1]);
                 }
             }
+            if (key == null || key.isBlank() || side == null) {
+                throw new IllegalArgumentException("缺少读取键或归属端 " + method.name);
+            }
+            if (!expression.isEmpty()) {
+                if (expression.isBlank() || side == Side.COMMON || !matches(method, FILE_TYPE, DataObject.class)) {
+                    throw new IllegalArgumentException("无效的本地文件处理声明 " + method.name + method.desc);
+                }
+                return new Getter(moduleKey + ":" + key, method.name, side, false, FILE_TYPE,
+                        patterns.computeIfAbsent(expression, Pattern::compile), bake);
+            }
+            if (bake.enabled) throw new IllegalArgumentException("普通读取方法不能声明烘焙 " + method.name);
             boolean watch = Type.getArgumentCount(method.desc) == 2;
             boolean async = Type.getReturnType(method.desc).equals(Type.getType(CompletionStage.class));
             var type = MethodType.methodType(async ? CompletionStage.class : DataObject.class, DataObject.class);
             if (watch) type = type.appendParameterTypes(DirtyMarkTransfer.class);
-            if (key == null || key.isBlank() || side == null || !matches(method, type, DataObject.class)) {
+            if (!matches(method, type, DataObject.class)) {
                 throw new IllegalArgumentException("无效的数据获取声明 " + method.name + method.desc);
             }
-            return new Getter(moduleKey + ":" + key, method.name, side, watch, type);
+            return new Getter(moduleKey + ":" + key, method.name, side, watch, type, null, bake);
         }
 
         boolean allowedOn(Side storageSide) {
@@ -180,7 +251,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             };
         }
 
-        void bind(DatabaseRegistryImpl registry, Lazy<Class<? extends Module>> owner) {
+        void bind(DatabaseRegistryImpl registry, Lazy<Class<? extends Module>> owner, String provider) {
             Lazy<MethodHandle> method = Lazy.of(() -> {
                 var storage = owner.get();
                 try {
@@ -189,7 +260,10 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
                     throw new IllegalStateException("无法解析数据库读取方法 " + key + " / " + name, failure);
                 }
             });
-            if (type.returnType() == CompletionStage.class) {
+            if (pattern != null) {
+                registry.registerFileProcessor(key, pattern, bake.enabled, bake.preload, bake.persistent,
+                        bake.version, provider, (storage, file) -> call(method.get(), storage, file, null));
+            } else if (type.returnType() == CompletionStage.class) {
                 if (watch) registry.registerAsyncDataGetter(key, (s, a, d) -> call(method.get(), s, a, d));
                 else registry.registerAsyncDataGetter(key, (s, a) -> call(method.get(), s, a, null));
             } else {
@@ -200,7 +274,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
 
         /** 只捕获未绑定的方法句柄。接收实例由注册表在每次读取时选择。 */
         @SuppressWarnings("unchecked")
-        private <R> R call(MethodHandle method, Module storage, DataObject args, DirtyMarkTransfer dirty) {
+        private <R> R call(MethodHandle method, Module storage, Object args, DirtyMarkTransfer dirty) {
             try {
                 return (R) (watch ? method.invoke(storage, args, dirty) : method.invoke(storage, args));
             } catch (RuntimeException | Error failure) {
