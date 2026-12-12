@@ -12,7 +12,14 @@ import java.lang.annotation.Target;
  * 指令方法接收 DataObject，返回业务快照 DataObject 或 CompletionStage&lt;DataObject&gt;。
  * {@link BackendRegistry#execute(String)} 将业务快照放在结果的 {@code data} 字段中，
  * 统一填写 {@code code} 和 {@code message}。无需业务数据时返回空快照。
- * 服务端方法可在业务参数前声明由宿主绑定的 ServerDatabaseRegistry。
+ *
+ * <p>客户端本地指令可在 DataObject 前声明
+ * {@link org.blackhuhu.commandsystem.api.gui_vm.RenderContext}。宿主注入发起指令的界面上下文，
+ * 不占用模板参数。缺少来源界面时返回 {@link BackendRegistry.Code#FORBIDDEN}，
+ * 来源已失效时返回 {@link BackendRegistry.Code#UNAVAILABLE}，均不执行该方法。
+ * 跨层消息由处理方法检查目标层是否属于来源界面。缺少该层时停止投递。
+ *
+ * <p>服务端方法可在业务参数前声明由宿主绑定的 ServerDatabaseRegistry。
  * 玩家更改控制包时，后端方法将服务端分配的账号 UUID 和会话确认的玩家 UUID
  * 一起写入账号快照，交给服务端数据库保存。切换已有绑定时由后端调用 bindAccount。
  * 注入参数及目标账户由服务端确定，不能从网络或业务字段反序列化。

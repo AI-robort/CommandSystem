@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.backend.lua.LuaKernel;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaKernelImpl;
 import org.blackhuhu.commandsystem.util.Side;
@@ -117,7 +118,7 @@ public final class BackendRegistryImpl implements BackendRegistry {
     public void registerCommand(String template, String moduleKey, MethodHandle method) {
         checkKey(moduleKey);
         Template parsed = Template.parse(template);
-        var target = CommandTarget.resolve(moduleKey, parsed.parameters(), method);
+        var target = CommandTarget.resolve(moduleKey, parsed.parameters(), method, side);
         synchronized (root) {
             Node node = root;
             for (String word : parsed.path()) {
@@ -159,7 +160,19 @@ public final class BackendRegistryImpl implements BackendRegistry {
 
     @Override
     public CompletionStage<DataObject> execute(String input) {
-        return execute(input, source, database);
+        return execute(input, source, database, null);
+    }
+
+    /** 由客户端宿主绑定到单个 GuiVM。来源只跟随本次调用，不写入参数快照或共享模块。 */
+    public CompletionStage<DataObject> executeFromGui(RenderContext context, String input) {
+        if (context == null || side == Side.SERVER) return results.reject(Code.FORBIDDEN);
+        return executeClient(input, context);
+    }
+
+    private CompletionStage<DataObject> executeClient(String input, RenderContext context) {
+        return execute(input, () -> Side.CLIENT, () -> {
+            throw new SecurityException("客户端不能注入服务端数据库");
+        }, context);
     }
 
     /** 核心按端共享。每次从当前帧取得受限账号入口，不能借用其他调用的绑定或回退到主表。 */
@@ -171,16 +184,20 @@ public final class BackendRegistryImpl implements BackendRegistry {
             } catch (SecurityException denied) {
                 return results.reject(Code.FORBIDDEN);
             }
-            return execute(input, () -> local, () -> bound);
+            return execute(input, () -> local, () -> bound, null);
         }
         if (scope == null || scope instanceof ServerDatabaseRegistry) return results.reject(Code.FORBIDDEN);
-        return execute(input, () -> local, () -> { throw new SecurityException("客户端不能注入服务端数据库"); });
+        return executeClient(input, null);
     }
 
     private CompletionStage<DataObject> execute(String input, Supplier<Side> caller,
-                                                Supplier<ServerDatabaseRegistry> binding) {
+                                                Supplier<ServerDatabaseRegistry> binding, RenderContext context) {
         try {
-            return dispatch(input, caller, binding);
+            if (context != null) {
+                if (side == Side.COMMON && source.get() != Side.CLIENT) return results.reject(Code.FORBIDDEN);
+                if (!context.isOpen()) return results.reject(Code.UNAVAILABLE);
+            }
+            return dispatch(input, caller, binding, context);
         } catch (SecurityException denied) {
             return results.reject(Code.FORBIDDEN);
         } catch (RuntimeException failure) {
@@ -189,7 +206,7 @@ public final class BackendRegistryImpl implements BackendRegistry {
     }
 
     private CompletionStage<DataObject> dispatch(String input, Supplier<Side> caller,
-                                                 Supplier<ServerDatabaseRegistry> binding) {
+                                                 Supplier<ServerDatabaseRegistry> binding, RenderContext context) {
         if (initData == null) return results.reject(Code.UNAVAILABLE);
         if (input == null || input.isBlank()) return results.reject(Code.SYNTAX);
         var parser = new CommandInput(objects);
@@ -216,7 +233,7 @@ public final class BackendRegistryImpl implements BackendRegistry {
         } catch (IllegalArgumentException invalid) {
             return results.reject(Code.INVALID_ARGUMENT);
         }
-        return target.invoke(owner, bound, caller, binding, results);
+        return target.invoke(owner, bound, caller, binding, context, results);
     }
 
     @Override

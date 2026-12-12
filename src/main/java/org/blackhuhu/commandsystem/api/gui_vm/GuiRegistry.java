@@ -2,23 +2,82 @@ package org.blackhuhu.commandsystem.api.gui_vm;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.module.Module;
+import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 
 import java.util.List;
+import java.util.SequencedMap;
+import java.util.function.Supplier;
 
 /**
- * 客户端界面模块。每个渲染层按自己的键和类级版本独立登记，可用于多个界面。
- * 自动注册仅在逻辑客户端装配渲染工厂，专用服务端无需加载客户端类型。
+ * 每个逻辑客户端一份的界面注册表。注册桥按两类声明分别选出每个键的胜出版本，
+ * 再登记到当前运行时。专用服务端无需加载界面模块或渲染工厂类。
+ *
+ * <ul>
+ *     <li>{@link RegisterGuiModule} 登记共享子模块。继承的 {@link Module#has}、
+ *         {@link Module#get} 和 {@link Module#release} 只操作这些子模块。</li>
+ *     <li>{@link RegisterRenderLayer} 登记可复用的层工厂。{@link #renderLayers()} 查询声明，
+ *         {@link #create} 按需构造独立的界面和层实例。</li>
+ * </ul>
+ * 两张表的键均区分大小写，可以同名。例如共享资源模块和页面渲染层都可使用 {@code html}。
+ * 关闭一个界面不会释放共享模块或注销工厂。
+ *
+ * <p>注册桥在客户端装配期间串行登记。首次 {@link #init(DataObject)} 成功后结束登记，
+ * 后续初始化只刷新模块数据，保留注册项。登记和创建时，参数、声明字段及列表元素
+ * 为 null 均抛出 {@link NullPointerException}。
  */
 public interface GuiRegistry extends Module {
     /**
-     * 在客户端渲染线程创建独立界面。列表决定层的选择，胜出实现的 order 从小到大决定绘制顺序，
-     * 同序号按注册键排序。各层共用本次界面的身份及绑定该身份的指令入口。
+     * 单个胜出渲染层的只读声明。四项均来自同一个注册类及其所属模组。
+     *
+     * @param key {@link RegisterRenderLayer#key()} 声明的层键
+     * @param order {@link RegisterRenderLayer#order()} 声明的绘制顺序
+     * @param implementationVersion 工厂类上 {@link org.blackhuhu.commandsystem.api.util.version.Version} 的值
+     * @param provider 提供该工厂的模组 ID
+     */
+    record LayerInfo(String key, int order, String implementationVersion, String provider) {}
+
+    /**
+     * 登记直属界面子模块。登记本身不构造实例，同一客户端的各界面共享该句柄。
+     *
+     * @param key {@link RegisterGuiModule#key()} 声明的模块键
+     * @param handle 注册桥为当前客户端创建的模块句柄
+     * @throws IllegalArgumentException 模块键为空白或已登记
+     * @throws IllegalStateException 登记已结束
+     */
+    void registerGuiModule(String key, ModuleHandle<?> handle);
+
+    /**
+     * 将胜出层的声明和工厂构造入口一起登记。首次创建包含该键的界面时才构造工厂。
+     * 同一键复用成功构造的工厂，构造失败不缓存，下次创建可重试。
+     *
+     * @param info 选定的层声明
+     * @param factory 构造该层工厂的入口，须返回非空工厂
+     * @throws IllegalArgumentException 层键、实现版本或来源模组为空白，或层键已登记
+     * @throws IllegalStateException 登记已结束
+     */
+    void registerRenderLayer(LayerInfo info, Supplier<? extends RenderLayer.Factory> factory);
+
+    /**
+     * 查询已登记的渲染层，不构造工厂、子模块或界面。可用 {@code containsKey} 检查层是否存在。
+     *
+     * @return 以层键索引的不可变快照，按 order 升序、同序号按 {@link String#compareTo} 升序迭代
+     */
+    SequencedMap<String, LayerInfo> renderLayers();
+
+    /**
+     * 在客户端渲染线程创建独立界面。先校验完整列表，再为新 GuiVM 分配唯一的本地实例键，
+     * 创建一份 {@link RenderContext}。按 {@link #renderLayers()} 的顺序构造所选层，
+     * 各层收到同一份上下文和业务快照。列表只决定选取哪些层，空列表创建无层界面。
+     * 全部层构造成功后才允许通过上下文发出指令。
+     *
+     * <p>工厂构造或层创建失败时，先使本次上下文失效，再按构造的逆序关闭所有已返回的层。
+     * 单层清理失败不打断其他层的清理。保留失败层键和原始原因，清理异常作为附加异常。
      *
      * @param layerKeys 所需渲染层的注册键列表
-     * @param data 本次界面的业务数据
-     * @return 新建的 GuiVM，调用方在界面结束时关闭它
-     * @throws IllegalArgumentException 列表包含未注册或重复的层键
-     * @throws IllegalStateException 构造失败，已创建的层由工厂清理
+     * @param data 本次界面的业务快照，与模块初始化数据分开
+     * @return 新建的界面，由调用方在使用结束后调用 {@link GuiVM#close()}
+     * @throws IllegalArgumentException 列表包含空白、未注册或重复的层键
+     * @throws IllegalStateException 尚未初始化、调用线程错误、工厂或层构造失败或返回 null
      */
     GuiVM create(List<String> layerKeys, DataObject data);
 }

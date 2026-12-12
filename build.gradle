@@ -60,6 +60,9 @@ tasks.named('check') { dependsOn backendCommandCheck }
 
 def previousDatabaseCheck = backendCommandCheck
 [
+    guiRegistrationCheck: 'api.GuiRegistrationCheck',
+    guiCommandCheck: 'api.GuiCommandCheck',
+    guiVMCheck: 'subsystem.gui_vm.GuiVMCheck',
     databaseBridgeCheck: 'api.DatabaseBridgeCheck',
     databaseCheck: 'api.DatabaseCheck',
     accountSavedDataCheck: 'subsystem.database.server.AccountSavedDataCheck',

@@ -4,6 +4,7 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.Command;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.util.Side;
 
@@ -19,7 +20,8 @@ import java.util.function.Supplier;
 
 /** 不可变的指令入口。树中替换入口不影响已经匹配的调用，失效入口不再引用旧方法。 */
 record CommandTarget(String moduleKey, List<CommandInput.Parameter> parameters, MethodHandle method, Side caller) {
-    static CommandTarget resolve(String moduleKey, List<CommandInput.Parameter> parameters, MethodHandle method) {
+    static CommandTarget resolve(String moduleKey, List<CommandInput.Parameter> parameters, MethodHandle method,
+                                 Side execution) {
         var type = method.type();
         int count = type.parameterCount();
         if (count < 1 || count > 3 || type.parameterType(count - 1) != DataObject.class
@@ -29,15 +31,24 @@ record CommandTarget(String moduleKey, List<CommandInput.Parameter> parameters, 
         }
         // 由宿主提供的转发方法只接收参数快照。
         if (count == 1) return new CommandTarget(moduleKey, parameters, method, null);
-        if (count == 3 && type.parameterType(1) != ServerDatabaseRegistry.class) {
-            throw new IllegalArgumentException("无效的指令注入参数 " + type);
-        }
         Method declaration = MethodHandles.reflectAs(Method.class, method);
         if (Modifier.isStatic(declaration.getModifiers())) {
             throw new IllegalArgumentException("本地指令须为未绑定的实例方法 " + declaration);
         }
         Command command = declaration.getDeclaredAnnotation(Command.class);
-        return new CommandTarget(moduleKey, parameters, method, command == null ? null : command.side());
+        Side caller = command == null ? null : command.side();
+        if (count == 3) {
+            Class<?> injected = type.parameterType(1);
+            if (injected == RenderContext.class) {
+                if (execution == Side.SERVER || caller != null && caller != Side.CLIENT) {
+                    throw new IllegalArgumentException("只有客户端本地指令可注入渲染上下文 " + declaration);
+                }
+                caller = Side.CLIENT;
+            } else if (injected != ServerDatabaseRegistry.class || execution == Side.CLIENT) {
+                throw new IllegalArgumentException("无效的指令注入参数 " + declaration);
+            }
+        }
+        return new CommandTarget(moduleKey, parameters, method, caller);
     }
 
     boolean enabled() {
@@ -55,22 +66,30 @@ record CommandTarget(String moduleKey, List<CommandInput.Parameter> parameters, 
     }
 
     CompletionStage<DataObject> invoke(ModuleHandle<?> owner, DataObject args, Supplier<Side> source,
-                                      Supplier<ServerDatabaseRegistry> database, CommandResults results) {
+                                      Supplier<ServerDatabaseRegistry> database, RenderContext context,
+                                      CommandResults results) {
         if (caller != null && caller != source.get()) return results.reject(Code.FORBIDDEN);
+        if (context != null && !context.isOpen()) return results.reject(Code.UNAVAILABLE);
         if (method.type().parameterCount() == 1) return call(null, null, args, results);
-        ServerDatabaseRegistry bound = method.type().parameterCount() == 3
-                ? Objects.requireNonNull(database.get(), "缺少服务端数据库绑定") : null;
-        // 方法自身的失败在 call 内转为回执，句柄加载或初始化失败才属于 UNAVAILABLE。
-        return owner.invoke(instance -> call(instance, bound, args, results))
-                .exceptionally(failure -> results.failure(Code.UNAVAILABLE, moduleKey, failure));
+        Object injected;
+        if (method.type().parameterCount() == 2) injected = null;
+        else if (method.type().parameterType(1) == RenderContext.class) {
+            if (context == null) return results.reject(Code.FORBIDDEN);
+            injected = context;
+        } else injected = Objects.requireNonNull(database.get(), "缺少服务端数据库绑定");
+        return owner.invoke(instance -> {
+            // 首次加载模块可能触发界面关闭。交给实际方法前重新检查发起时绑定的上下文。
+            if (context != null && !context.isOpen()) return results.reject(Code.UNAVAILABLE);
+            return call(instance, injected, args, results);
+        }).exceptionally(failure -> results.failure(Code.UNAVAILABLE, moduleKey, failure));
     }
 
-    private CompletionStage<DataObject> call(Object instance, ServerDatabaseRegistry database,
+    private CompletionStage<DataObject> call(Object instance, Object injected,
                                             DataObject args, CommandResults results) {
         try {
             Object result;
             if (instance == null) result = method.invoke(args);
-            else if (database != null) result = method.invoke(instance, database, args);
+            else if (injected != null) result = method.invoke(instance, injected, args);
             else result = method.invoke(instance, args);
 
             CompletionStage<?> stage = result instanceof CompletionStage<?> pending

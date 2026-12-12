@@ -1,0 +1,40 @@
+// Gradle 8.8 --offline --no-configuration-cache -I src/test/gradle/gui-client-check.gradle runGuiClientCheck
+// 追加 -PguiCheckJar 时从构建的模组 JAR 及其内嵌 Cobalt 加载。
+// 让 FML 扫描专用探针，普通测试类和玩家的游戏目录均不参与。
+allprojects {
+    afterEvaluate {
+        def output = layout.buildDirectory.dir("gui-client-check/${System.currentTimeMillis()}").get().asFile
+        def game = new File(output, 'game')
+        def report = new File(output, 'result.txt')
+        def probe = sourceSets.create('guiClientCheck') {
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.runtimeClasspath
+        }
+        if (providers.gradleProperty('guiCheckJar').isPresent()) {
+            probe.runtimeClasspath -= sourceSets.main.output + files(tasks.named('cobaltGameLibrary'))
+            probe.output.dir(tasks.named('jar'))
+            neoForge.mods.named(project.mod_id) { modSourceSets.set([probe]) }
+        } else {
+            neoForge.mods.named(project.mod_id) { sourceSet(probe) }
+        }
+        neoForge.runs.register('guiClientCheck') {
+            client()
+            sourceSet = probe
+            gameDirectory = game
+            systemProperty 'commandsystem.guiCheck', report.absolutePath
+            logLevel = org.slf4j.event.Level.INFO
+        }
+        tasks.named('runGuiClientCheck') {
+            doFirst {
+                logger.lifecycle('GUI game check: {}', report)
+                game.mkdirs()
+                new File(game, 'options.txt').setText('onboardAccessibility:false\npauseOnLostFocus:false\nmaxFps:60\n', 'UTF-8')
+            }
+            doLast {
+                if (!report.isFile() || report.readLines('UTF-8').last() != 'PASS')
+                    throw new GradleException("GUI game check failed: ${report}")
+                logger.lifecycle('GUI game check passed: {}', report)
+            }
+        }
+    }
+}

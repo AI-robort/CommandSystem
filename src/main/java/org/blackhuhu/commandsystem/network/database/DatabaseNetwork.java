@@ -26,6 +26,7 @@ import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.lua.LuaKernel;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
@@ -34,6 +35,7 @@ import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.ClientLua
 import org.blackhuhu.commandsystem.subsystem.database.server.AccountSavedData;
 import org.blackhuhu.commandsystem.subsystem.database.server.DatabaseSession;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.gui_vm.GuiRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -247,6 +249,7 @@ public final class DatabaseNetwork {
         final ClientDatabaseRegistryImpl database;
         final FileWebRuntime files;
         final LuaRuntime lua;
+        final GuiRegistryImpl gui;
         final ClientLuaSave save = new ClientLuaSave(FMLPaths.GAMEDIR.get().resolve("commandsystem/client-lua.dat"), objects);
         volatile DatabaseChannel channel;
 
@@ -264,7 +267,14 @@ public final class DatabaseNetwork {
             try {
                 database.init(objects.builder().build());
                 lua = LuaRuntime.start(Side.CLIENT, objects, database);
-            } catch (RuntimeException failure) {
+                try {
+                    gui = AutoRegistryHandler.createGui(lua.backend());
+                    gui.init(objects.builder().build());
+                } catch (RuntimeException | Error failure) {
+                    lua.close();
+                    throw failure;
+                }
+            } catch (RuntimeException | Error failure) {
                 database.close();
                 throw failure;
             }
@@ -285,9 +295,13 @@ public final class DatabaseNetwork {
         }
 
         void close() {
-            save.save(database);
-            try {
-                lua.close();
+            // 层清理时仍可访问本地存储。界面清理失败也要保存脚本并停止后端。
+            try (lua) {
+                try {
+                    gui.close();
+                } finally {
+                    save.save(database);
+                }
             } finally {
                 disconnect(null);
                 database.close();
@@ -299,6 +313,13 @@ public final class DatabaseNetwork {
     @EventBusSubscriber(modid = Commandsystem.MODID, value = Dist.CLIENT)
     public static final class ClientEvents {
         private ClientEvents() {}
+
+        /** 客户端后端就绪后发布。创建出的界面由调用方绘制、分发输入并关闭。 */
+        public static GuiRegistry gui() {
+            ClientRuntime runtime = client;
+            if (runtime == null) throw new IllegalStateException("客户端界面尚未启动或已关闭");
+            return runtime.gui;
+        }
 
         @SubscribeEvent
         public static void setup(FMLClientSetupEvent event) {
@@ -345,8 +366,11 @@ public final class DatabaseNetwork {
         @SubscribeEvent
         public static void stop(GameShuttingDownEvent event) {
             ClientRuntime runtime = client;
-            client = null;
-            if (runtime != null) runtime.close();
+            try {
+                if (runtime != null) runtime.close();
+            } finally {
+                client = null;
+            }
         }
     }
 }

@@ -63,9 +63,7 @@ public final class BackendMethodRegister implements AutoRegistry.VersionedRegist
                         throw new IllegalArgumentException("指令须为实例方法，调用端须为 CLIENT 或 SERVER " + method);
                     }
                     if (entry.declaration() == Side.COMMON && command.side() != side) continue;
-                    if (side == Side.CLIENT && method.getParameterCount() > 1) {
-                        throw new IllegalArgumentException("客户端指令只接收业务快照 " + method);
-                    }
+                    // 交给本端注册表统一校验注入参数，手动登记也遵循相同的调用端和执行端限制。
                     registry.registerCommand(command.template(), key, lookup.unreflect(method));
                 }
             } catch (ReflectiveOperationException | RuntimeException failure) {

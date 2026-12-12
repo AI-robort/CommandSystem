@@ -13,6 +13,7 @@ import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseR
 import org.blackhuhu.commandsystem.api.database.file_web.RegisterWebNodeFactory;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.gui_vm.GuiRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectCodecImpl;
 
@@ -42,6 +43,13 @@ public final class AutoRegistryHandler {
         return BACKENDS.create(side, objects, source, database);
     }
 
+    /** 客户端后端就绪后装配界面注册表。由客户端宿主传入初始化数据。 */
+    public static GuiRegistryImpl createGui(BackendRegistry backend) {
+        if (FMLEnvironment.dist != Dist.CLIENT) throw new IllegalStateException("只能在客户端装配界面");
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return GuiMethodRegister.INSTANCE.create(backend);
+    }
+
     /** 每个运行时只向本端主表装配一次。服务端账号共用声明，不重新扫描。 */
     public static void installDatabase(Side side, DatabaseRegistryImpl registry) {
         if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
@@ -64,7 +72,8 @@ public final class AutoRegistryHandler {
         AutoRegistry.registerVersionedHandler(RegisterWebNodeFactory.class, WEB_NODE_FACTORIES);
 
         if (FMLEnvironment.dist == Dist.CLIENT) {
-            // 仅客户端规则
+            // 物理端筛选先于注册桥的加载，独立服务端不解析 GUI 的胜出类。
+            GuiMethodRegister.INSTANCE.registerHandlers();
         }
 
         if (FMLEnvironment.dist == Dist.DEDICATED_SERVER) {
