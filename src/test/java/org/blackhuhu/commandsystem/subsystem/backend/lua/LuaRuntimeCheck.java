@@ -57,6 +57,7 @@ public final class LuaRuntimeCheck {
                 edges(dir, kernel, db, lib);
                 LuaTableCheck.run(kernel, lib, dir);
                 LuaLifecycleCheck.run(kernel, lib, dir);
+                LuaGuiCheck.run(kernel, db, dir);
                 LuaCommandCheck.run(dir);
             }
             LuaHostCheck.clientSave(kernel, CODEC);

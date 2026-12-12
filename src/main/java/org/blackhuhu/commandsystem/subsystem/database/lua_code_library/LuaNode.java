@@ -161,6 +161,6 @@ public final class LuaNode implements LuaRef.ValueNode {
             }
         }
         fields.set(key, value);
-        owner.library.changed.run();
+        owner.changed.run();
     }
 }

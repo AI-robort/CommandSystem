@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.subsystem.database.lua_code_library;
 
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.*;
+import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaImage;
 import org.blackhuhu.commandsystem.util.infrastructure.MarkPool;
 
@@ -12,6 +13,8 @@ import java.util.function.BiFunction;
 public final class LuaRefImpl implements LuaRef {
     final LuaCodeLibraryImpl library;
     final LuaCodePageImpl page;
+    final Runnable changed;
+    private final RenderContext renderContext;
     private final UUID key;
     private final int id = MarkPool.next(this);
     private final String address = "lua:" + id + ":" + UUID.randomUUID();
@@ -22,15 +25,19 @@ public final class LuaRefImpl implements LuaRef {
     private Invocation replaying;
     int active;
 
-    LuaRefImpl(LuaCodeLibraryImpl library, LuaCodePageImpl page, Snapshot saved) {
+    LuaRefImpl(LuaCodeLibraryImpl library, LuaCodePageImpl page, Snapshot saved, RenderContext context) {
         this.library = library;
         this.page = page;
+        this.renderContext = context;
+        changed = context == null ? library.changed : () -> {};
         key = saved == null ? UUID.randomUUID() : saved.refKey();
         closing = LuaSnapshots.Ref.isClosing(saved);
         root = new LuaNode(this, page.current, List.of(), null, saved == null ? null : saved.root(), new int[1]);
     }
 
     public LuaCodeLibraryImpl library() { return library; }
+    /** 非空时永久绑定这一份界面身份，即使失效也不允许回退到普通指令入口。 */
+    public RenderContext renderContext() { return renderContext; }
     @Override public UUID refKey() { return key; }
     @Override public int id() { return id; }
     @Override public String address() { return address; }
@@ -106,7 +113,7 @@ public final class LuaRefImpl implements LuaRef {
             if (!image.version().functions().contains(call.function())) throw new IllegalArgumentException("函数不存在 " + call.function());
             T binding = factory.apply(page.current, root);
             synchronized (this) {
-                library.register(call);
+                library.register(this, call);
                 active++;
             }
             return binding;
@@ -156,7 +163,7 @@ public final class LuaRefImpl implements LuaRef {
                 }
                 root.migrate(next);
                 root = next;
-                library.changed.run();
+                changed.run();
                 return LuaCodeLibrary.UpdateResult.UPDATED;
             } catch (RuntimeException failure) {
                 problem = failure;

@@ -8,10 +8,12 @@ allprojects {
         def full = providers.gradleProperty('luaFullLoad').isPresent()
         def burst = providers.gradleProperty('luaBurst').isPresent()
         if (full && burst) throw new GradleException('请选择一种 Lua 压测模式')
-        // 模组和 Cobalt 来自发行包，只有探针随本次运行加载。
+        // 模组、Cobalt 和 jsoup 来自发行包，只有探针随本次运行加载。
+        def extra = configurations.additionalRuntimeClasspath
+        extra.setExtendsFrom(extra.extendsFrom - [configurations.htmlParser])
         def probe = sourceSets.create('luaServerCheck') {
             compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
-            runtimeClasspath += sourceSets.main.runtimeClasspath - sourceSets.main.output - files(tasks.named('cobaltGameLibrary'))
+            runtimeClasspath += sourceSets.main.runtimeClasspath - sourceSets.main.output - files(tasks.named('cobaltGameLibrary')) - configurations.htmlParser
             output.dir(tasks.named('jar'))
         }
         neoForge.mods.named(project.mod_id) { modSourceSets.set([probe]) }

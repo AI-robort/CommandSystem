@@ -11,7 +11,9 @@ allprojects {
             runtimeClasspath += sourceSets.main.runtimeClasspath
         }
         if (providers.gradleProperty('luaCheckJar').isPresent()) {
-            probe.runtimeClasspath -= sourceSets.main.output + files(tasks.named('cobaltGameLibrary'))
+            def extra = configurations.additionalRuntimeClasspath
+            extra.setExtendsFrom(extra.extendsFrom - [configurations.htmlParser])
+            probe.runtimeClasspath -= sourceSets.main.output + files(tasks.named('cobaltGameLibrary')) + configurations.htmlParser
             probe.output.dir(tasks.named('jar'))
             neoForge.mods.named(project.mod_id) { modSourceSets.set([probe]) }
         } else {

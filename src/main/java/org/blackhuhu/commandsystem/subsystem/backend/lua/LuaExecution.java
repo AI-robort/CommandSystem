@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.backend.lua.LuaFunctionRegistry;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaRef;
+import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaCodeLibraryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaNode;
 import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaRefImpl;
@@ -58,10 +59,11 @@ final class LuaExecution {
 
     LuaFunctionRegistry.Context context() {
         for (Binding binding : nodes.values()) binding.flush();
-        return new Context(kernel, ref.library(), call, serial);
+        return new Context(kernel, ref.library(), call, serial, ref.renderContext());
     }
 
-    private record Context(LuaKernelImpl kernel, LuaCodeLibraryImpl library, LuaRef.Invocation call, boolean serial)
+    private record Context(LuaKernelImpl kernel, LuaCodeLibraryImpl library, LuaRef.Invocation call, boolean serial,
+                           RenderContext renderContext)
             implements LuaFunctionRegistry.Context {
         @Override public Side source() { return kernel.side(); }
         @Override public UUID callId() { return call.callId(); }
@@ -72,7 +74,8 @@ final class LuaExecution {
         }
         @Override public CompletionStage<DataObject> execute(String input) {
             if (serial) throw new IllegalStateException("共享操作中不能提交指令");
-            return library.executeCommand(call, input, () -> kernel.commands.apply(database(), input));
+            return library.executeCommand(call, input, () -> renderContext == null
+                    ? kernel.commands.apply(database(), input) : renderContext.execute(input));
         }
     }
 

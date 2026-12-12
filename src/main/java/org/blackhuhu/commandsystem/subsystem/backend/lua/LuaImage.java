@@ -4,6 +4,7 @@ import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.database.file_web.ImportWebNode;
 import org.blackhuhu.commandsystem.api.database.file_web.detail_file.LuaFileDetail;
 import org.blackhuhu.commandsystem.api.database.lua_code_library.LuaInstance;
+import org.blackhuhu.commandsystem.api.html.file.ParsedFile;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.subsystem.database.lua_code_library.LuaCodePageImpl;
 import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
@@ -27,6 +28,9 @@ public final class LuaImage {
     private final LuaKernelImpl kernel;
     private final LuaCodePageImpl page;
     private final Prototype prototype;
+    // HTML 文件戳也随样式、纯模板变化。只保留编译时采用的脚本文本和有序别名，不挂住旧模板树。
+    private final String htmlSource;
+    private final List<Map.Entry<String, String>> htmlImports;
     private final LuaTable env = new LuaTable();
     private final Map<String, LuaImage> imports;
     private final Map<String, LuaFunction> methods = new LinkedHashMap<>();
@@ -40,7 +44,10 @@ public final class LuaImage {
         this.kernel = kernel;
         this.page = page;
         this.imports = imports;
-        prototype = previous != null && previous.version.sourceStamp.same(source.stamp())
+        htmlSource = source.data() instanceof ParsedFile ? source.data().source() : null;
+        htmlImports = htmlSource == null ? List.of()
+                : source.data().imports().entrySet().stream().map(Map.Entry::copyOf).toList();
+        prototype = previous != null && previous.sameSource(source)
                 ? previous.prototype : kernel.prototype("@" + page.path(), source.data().source());
         var meta = new LuaTable();
         meta.rawset("__index", LibFunction.create((LibFunction.TwoArg) (vm, table, key) -> read(LuaValues.name(key))));
@@ -85,6 +92,12 @@ public final class LuaImage {
     }
 
     public LuaCodePageImpl page() { return page; }
+    public boolean sameSource(ImportWebNode.Snapshot<LuaFileDetail> source) {
+        if (version.sourceStamp().same(source.stamp())) return true;
+        return htmlSource != null && source.data() instanceof ParsedFile
+                && htmlSource.equals(source.data().source())
+                && htmlImports.equals(List.copyOf(source.data().imports().entrySet()));
+    }
     public LuaInstance.Version version() { return version; }
     public Map<String, LuaImage> imports() { return imports; }
     public Map<String, DataValue> defaults() { return defaults; }
