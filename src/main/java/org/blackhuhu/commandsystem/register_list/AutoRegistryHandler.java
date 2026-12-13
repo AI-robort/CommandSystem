@@ -86,6 +86,7 @@ public final class AutoRegistryHandler {
         if (FMLEnvironment.dist == Dist.CLIENT) {
             // 物理端筛选先于注册桥的加载，独立服务端不解析 GUI 的胜出类。
             GuiMethodRegister.INSTANCE.registerHandlers();
+            HtmlMethodRegister.INSTANCE.registerHandlers();
         }
 
         if (FMLEnvironment.dist == Dist.DEDICATED_SERVER) {

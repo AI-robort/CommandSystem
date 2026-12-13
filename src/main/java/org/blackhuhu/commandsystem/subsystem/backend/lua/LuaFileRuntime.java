@@ -141,7 +141,7 @@ final class LuaFileRuntime implements LuaRuntime, LuaCodeLibrary {
         return ref;
     }
 
-    private synchronized void register(LuaFileRef ref, RenderContext gui) {
+    synchronized void register(LuaFileRef ref, RenderContext gui) {
         if (!live()) throw new IllegalStateException("Lua 文件库已关闭");
         ref.session = new LuaSession(module, ref, gui, account, connected);
         refs.put(ref.refKey(), ref);
@@ -166,12 +166,7 @@ final class LuaFileRuntime implements LuaRuntime, LuaCodeLibrary {
         if (!live() || !watch.current() || !database.markCleanIfCurrent(watch.dirty)) {
             throw new CancellationException("Lua 图在编译期间发生变化 " + watch.root.path());
         }
-        plan.forEach((path, candidate) -> {
-            var page = candidate.instance();
-            page.current = candidate;
-            page.failure = null;
-            pages.put(path, page);
-        });
+        publish(plan);
         if (ref != null) {
             synchronized (ref) {
                 changes.forEach(Runnable::run);
@@ -185,6 +180,33 @@ final class LuaFileRuntime implements LuaRuntime, LuaCodeLibrary {
 
     private LuaPage.Image stage(WebNode<?> node, DirtyMarkTransfer mark, Map<String, LuaPage.Image> plan,
                                 Set<String> visiting) {
+        return stage(node, mark, plan, visiting, null);
+    }
+
+    // 宿主从文件网快照提供内嵌脚本。依赖仍通过同一张图和同一逻辑端代码库解析。
+    LuaPage.Image embedded(WebNode<?> node, Source input, DirtyMarkTransfer mark, Map<String,LuaPage.Image> plan) {
+        requireBoundary();
+        var image = stage(node, mark, plan, new HashSet<>(), input);
+        try {
+            if (image != image.instance().current) StaticAccess.analyze(kernel().state(), image);
+        } catch (LuaError error) {
+            throw new IllegalArgumentException("内嵌 Lua 初始化失败 " + node.path(), error);
+        }
+        return image;
+    }
+
+    void publish(Map<String,LuaPage.Image> plan) {
+        requireBoundary();
+        plan.forEach((path, candidate) -> {
+            var page = candidate.instance();
+            page.current = candidate;
+            page.failure = null;
+            pages.put(path, page);
+        });
+    }
+
+    private LuaPage.Image stage(WebNode<?> node, DirtyMarkTransfer mark, Map<String, LuaPage.Image> plan,
+                                Set<String> visiting, Source embedded) {
         String path = node.path();
         var done = plan.get(path);
         if (done != null) return done;
@@ -193,7 +215,8 @@ final class LuaFileRuntime implements LuaRuntime, LuaCodeLibrary {
             throw new IllegalArgumentException("Lua 导入层数超限 " + path);
         }
         var snapshot = node.read(mark);
-        if (!(snapshot instanceof ImportWebNode.Snapshot<?> links) || !(snapshot.data() instanceof Source source)) {
+        var input = embedded == null ? snapshot.data() : embedded;
+        if (!(snapshot instanceof ImportWebNode.Snapshot<?> links) || !(input instanceof Source source)) {
             throw new IllegalArgumentException("不是 Lua 文件节点 " + path);
         }
         var imports = new LinkedHashMap<String, LuaInstance.Version>();

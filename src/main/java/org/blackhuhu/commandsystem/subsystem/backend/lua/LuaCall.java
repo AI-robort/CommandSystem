@@ -51,6 +51,10 @@ final class LuaCall implements LuaFrame, LuaFrame.ExecutionContext {
     ScheduledFuture<?> timer;
 
     LuaCall(LuaSession session, LuaValueTable node, String source, LuaListener listener, LuaReply reply) {
+        this(session, node, source, listener, reply, null);
+    }
+
+    LuaCall(LuaSession session, LuaValueTable node, String source, LuaListener listener, LuaReply reply, LuaFileNode pinned) {
         this.session = session;
         this.executor = session.module.executor();
         this.source = source;
@@ -61,10 +65,10 @@ final class LuaCall implements LuaFrame, LuaFrame.ExecutionContext {
             this.node = null;
         } else {
             // 调用在入队时固定一代版本及拓扑，挂起期间的发布只影响之后的调用。
-            var root = session.owner.rootValue();
+            var root = pinned == null ? session.owner.rootValue() : pinned;
             rootVersion = root instanceof LuaFileNode file ? file.image : Objects.requireNonNull(session.owner.version());
             this.node = node == null ? root : node;
-            if (session.owner.version() != rootVersion || listener != null && listener.version != rootVersion) {
+            if ((pinned == null && session.owner.version() != rootVersion) || (listener != null && listener.version != rootVersion)) {
                 throw new IllegalStateException("提交期间 Ref 版本已改变");
             }
             capture(root, rootVersion);

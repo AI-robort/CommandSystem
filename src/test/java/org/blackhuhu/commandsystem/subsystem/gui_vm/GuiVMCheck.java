@@ -116,13 +116,17 @@ public final class GuiVMCheck {
                 gui.create(List.of("retry", "popup", "base"), data.with("fail", true)));
         check(failure.getMessage().contains("retry") && failure.getCause().getMessage().equals("factory")
                 && failure.getSuppressed().length == 1 && !made.getLast().context.isOpen(), "回滚丢失异常或身份");
-        events("close popup", "close base");
+        events("close base", "close popup");
         try (var retry = gui.create(List.of("retry"), data)) {
             check(attempts.get() == 2, "未重试工厂构造");
         }
         events("close retry");
 
-        var vm = gui.create(List.of("popup", "base"), data);
+        try (var reversed = gui.create(List.of("popup", "base"), data)) {
+            reversed.render(null, 0, 0, 0);
+        }
+        events("draw popup", "draw base", "close base", "close popup");
+        var vm = gui.create(List.of("base", "popup"), data);
         var base = made.get(made.size() - 2);
         var popup = made.getLast();
         check(base.context == popup.context && !base.context.hasLayer("retry"), "把全局注册表当成了界面层列表");

@@ -94,11 +94,15 @@ final class LuaFileRef implements LuaRef {
         if (closing || closed || destroyed || watch != null && watch.dirty.isDirty() && !watch.current()) {
             throw new IllegalStateException("Lua Ref 已关闭或原文件根已失效");
         }
-        var node = resolve(target);
+        return callAt(root, resolve(target), function, args);
+    }
+
+    synchronized LuaFrame callAt(LuaFileNode version, LuaFileNode node, String function, ValueContainer... args) {
+        if (closed || closing || destroyed || version.ref != this) throw new IllegalStateException("失效的 Lua 入口");
         if (!node.image.methods().contains(function)) throw new IllegalArgumentException("未定义 Lua 函数 " + function);
         var arguments = Arrays.stream(args).map(value -> HostValues.freeze(value.toJava())).toList();
-        var frame = new LuaCall(session, node, null, null, null);
-        frame.entry(new Request(frame.callId(), key, root.image.instance().fileName(), node.path, function, arguments));
+        var frame = new LuaCall(session, node, null, null, null, version);
+        frame.entry(new Request(frame.callId(), key, version.image.instance().fileName(), node.path, function, arguments));
         runtime.executor().submit(frame);
         return frame;
     }

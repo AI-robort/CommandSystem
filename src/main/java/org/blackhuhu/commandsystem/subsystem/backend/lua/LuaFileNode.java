@@ -72,7 +72,9 @@ final class LuaFileNode implements LuaValueTable {
         commit.add(() -> {
             values.current = this;
             values.declared.addAll(image.valueKeys());
-            defaults.forEach(values.table::rawset);
+            defaults.forEach((key, initial) -> {
+                if (values.table.rawget(key).isNil()) values.table.rawset(key, initial);
+            });
             if (!defaults.isEmpty()) values.stamp++;
         });
         LuaTable meta = new LuaTable();
@@ -140,6 +142,12 @@ final class LuaFileNode implements LuaValueTable {
     @Override public LuaInstance instance() { return image.instance(); }
     @Override public LuaTable valueTable() { return values.table; }
     @Override public LuaTable scriptTable() { return entry; }
+    /** 预览新增字段的初始值，未提交的默认值不能提前写进活动 Ref。 */
+    LuaValue preview(String key) {
+        var current = values.table.rawget(key);
+        return !values.declared.contains(key) && current.isNil() ? image.initialValues().rawget(key) : current;
+    }
+
     @Override public long valueStamp() { return values.stamp; }
     @Override public LuaValue getValue(LuaValue key) { return values.table.rawget(key); }
     @Override public Map<LuaInstance, LuaValueTable> children() { return children; }

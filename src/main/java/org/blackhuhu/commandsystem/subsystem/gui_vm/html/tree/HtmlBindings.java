@@ -1,0 +1,150 @@
+package org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree;
+
+import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.data.DataValue;
+import org.blackhuhu.commandsystem.api.sub_system.html.register.HtmlRegister;
+import org.blackhuhu.commandsystem.subsystem.gui_vm.html.css.SimpleCssParser;
+import org.blackhuhu.commandsystem.util.data_object.DataTypes;
+
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** 基础绑定只读取字段路径和从 1 起算的数组下标，不在绘制线程执行 Lua 表达式。 */
+final class HtmlBindings {
+    static final Pattern PATH = Pattern.compile("[a-zA-Z_]\\w*(?:\\.[a-zA-Z_]\\w*|\\[[1-9][0-9]*])*");
+    static final Pattern LOOP = Pattern.compile("([a-zA-Z_]\\w*)(?:\\s*,\\s*([a-zA-Z_]\\w*))?\\s+in\\s+(.+)");
+    static final Pattern INLINE = Pattern.compile("\\{\\{([^{}]+)}}");
+    static final List<String> INHERITED = List.of("color", "font-size", "white-space", "text-align");
+    private static final int MAX_ROWS = 4096;
+
+    private HtmlBindings() {}
+
+    static DataValue read(DataObject source, String expr) {
+        String path = expr.trim();
+        if (!PATH.matcher(path).matches()) throw new IllegalArgumentException("绑定需要字段路径 " + path);
+        if (path.startsWith("self.")) path = path.substring(5);
+        if (path.indexOf('[') == -1) return source.get(path).orElse(null);
+        DataValue value = null;
+        for (String part : path.replace("[", ".").replace("]", "").split("\\.")) {
+            if (Character.isDigit(part.charAt(0))) {
+                if (value == null || !DataTypes.LIST.equals(value.type())) return null;
+                List<DataValue> array = source.with("_list", value).getList("_list");
+                int index = Integer.parseInt(part) - 1;
+                if (index >= array.size()) return null;
+                value = array.get(index);
+            } else {
+                if (value != null) {
+                    if (!DataTypes.OBJECT.equals(value.type())) return null;
+                    source = source.with("_object", value).getObject("_object");
+                }
+                value = source.values().get(part);
+            }
+            if (value == null || value.isNull()) return null;
+        }
+        return value;
+    }
+
+    private static String string(DataObject source, String path) {
+        DataValue value = read(source, path);
+        if (value == null || value.isNull()) return "";
+        var field = source.with("_value", value);
+        if (DataTypes.STRING.equals(value.type())) return field.getString("_value");
+        if (DataTypes.BOOLEAN.equals(value.type())) return Boolean.toString(field.getBoolean("_value"));
+        if (DataTypes.LONG.equals(value.type())) return Long.toString(field.getLong("_value"));
+        if (DataTypes.DOUBLE.equals(value.type())) return Double.toString(field.getDouble("_value"));
+        return "";
+    }
+
+    static Map<String, String> resolve(SimpleRenderNode node) {
+        var result = new LinkedHashMap<>(node.identity.declarations());
+        var data = node.root.data;
+        var attrs = node.attrs();
+        var registry = node.root.registry;
+        if (attrs.containsKey("style")) result.putAll(SimpleCssParser.parseDeclarations(attrs.get("style")));
+        result.replaceAll((key, raw) -> INLINE.matcher(raw).replaceAll(
+                match -> Matcher.quoteReplacement(string(data, match.group(1)))));
+        result.keySet().removeIf(key -> !registry.contains(HtmlRegister.Domain.CSS, key)
+                && !registry.contains(HtmlRegister.Domain.LAYOUT, key));
+        for (var attr : attrs.entrySet()) {
+            String key = attr.getKey();
+            if (node.declaration.events().containsKey(key) || key.equals("style") || key.endsWith(":")) continue;
+            if (registry.contains(HtmlRegister.Domain.CSS, key) || registry.contains(HtmlRegister.Domain.LAYOUT, key)) continue;
+            String raw = attr.getValue();
+            String value = raw.contains("{{") ? INLINE.matcher(raw).replaceAll(
+                    match -> Matcher.quoteReplacement(string(data, match.group(1)))) : raw;
+            result.put(key, value);
+        }
+        for (var attr : attrs.entrySet()) {
+            String name = attr.getKey();
+            if (!name.endsWith(":") || node.declaration.events().containsKey(name)) continue;
+            name = name.substring(0, name.length() - 1);
+            result.put(name, string(data, attr.getValue()));
+        }
+        if (result.containsKey("w")) result.putIfAbsent("width", result.get("w"));
+        if (result.containsKey("h")) result.putIfAbsent("height", result.get("h"));
+        if ("cols".equals(result.get("display"))) {
+            result.put("display", "flex");
+            result.putIfAbsent("direction", "column");
+        } else if ("rows".equals(result.get("display"))) {
+            result.put("display", "flex");
+            result.putIfAbsent("direction", "row");
+        }
+        if (node.parent() instanceof SimpleRenderNode parent) {
+            for (String name : INHERITED) {
+                if (parent.values().containsKey(name)) result.putIfAbsent(name, parent.values().get(name));
+            }
+        }
+        return result;
+    }
+
+    static boolean enabled(DataObject source, String condition) {
+        String test = condition.trim();
+        boolean negate = test.startsWith("!") || test.startsWith("not ");
+        if (negate) test = test.substring(test.startsWith("!") ? 1 : 4).trim();
+        boolean result = switch (test) {
+            case "true" -> true;
+            case "false", "nil" -> false;
+            default -> {
+                var value = read(source, test);
+                yield value != null && !value.isNull() && (!value.type().equals(DataTypes.BOOLEAN)
+                        || source.with("_if", value).getBoolean("_if"));
+            }
+        };
+        return negate != result;
+    }
+
+    static Map<Object, DataObject> rows(SimpleRenderNode host, String expression) {
+        DataObject data = host.root.data;
+        var loop = LOOP.matcher(expression.trim());
+        if (!loop.matches() || loop.group(1).equals(loop.group(2))) {
+            throw new IllegalArgumentException("for 格式为 item[, index] in items " + expression);
+        }
+        DataValue collection = read(data, loop.group(3));
+        if (collection == null || collection.isNull()) return Map.of();
+        var input = data.with("_collection", collection);
+        var entries = new LinkedHashMap<Object, DataValue>();
+        if (collection.type().equals(DataTypes.LIST)) {
+            for (var item : input.getList("_collection")) entries.put(entries.size() + 1, item);
+        } else if (collection.type().equals(DataTypes.OBJECT)) {
+            entries.putAll(input.getObject("_collection").values());
+        } else throw new IllegalArgumentException("for 来源需要数组或表");
+        if (entries.size() > MAX_ROWS) throw new IllegalArgumentException("for 超过实例上限 " + MAX_ROWS);
+        String trackBy = host.values().getOrDefault("track-by", "");
+        Map<Object, DataObject> result = new LinkedHashMap<>();
+        for (var entry : entries.entrySet()) {
+            var local = data.with(loop.group(1), entry.getValue());
+            if (loop.group(2) != null) local = local.with(loop.group(2), entry.getKey());
+            Object identity = entry.getKey();
+            if (!trackBy.isEmpty()) {
+                var field = read(local, loop.group(1) + "." + trackBy);
+                if (field == null || DataTypes.structural(field.type())) {
+                    throw new IllegalArgumentException("track-by 需要标量字段 " + trackBy);
+                }
+                identity = field;
+            }
+            if (result.putIfAbsent(identity, local) != null) throw new IllegalArgumentException("for 出现重复实例键");
+        }
+        return result;
+    }
+}

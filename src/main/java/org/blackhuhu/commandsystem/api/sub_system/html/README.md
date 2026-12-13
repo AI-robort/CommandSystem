@@ -1,6 +1,71 @@
 # HTML 接口索引
 
-当前阶段只整理接口、注册注解、数据类型与契约。页面装配、文件节点工厂、解析、编译、更新、排布、输入分发和绘制均未接入运行时。
+客户端已接入 GuiVM、文件网、HTML 下属注册、页面 Lua、更新帧、排布帧与渲染帧。下文的迁移清单也列出仍处于接口阶段的能力。物品缓存、弹窗菜单、选择器世界与控制包的完整手势配置不在本轮运行链路内。
+
+## 打开一个页面
+
+在客户端渲染线程取已有的 GuiRegistry。以下示例中的 empty 是应用提供的空 DataObject。创建者负责把 GuiVM 的渲染和输入接到宿主界面，并在界面关闭时调用 vm.close()。
+
+```java
+var initial = empty.with("visible", true).with("label", "当前计数");
+var options = empty.with("path", "command_system:ui/main.html").with("data", initial);
+var vm = gui.create(List.of("html"), empty.with("html", options));
+```
+
+主文件 ui/main.html 的一个最小例子如下。模板使用自闭合的 text 标签，样式写在 style 属性或 CSS 中。if 和 for 只控制宿主内部的内容。
+
+```html
+<import path="theme.css"/>
+<lua>
+  count = 0
+</lua>
+<template>
+  <button id="add" text="增加 {{count}}" onclick="count = count + 1"/>
+  <div if="visible" scope="details" style="height: 16px">
+    <text text="{{label}}"/>
+  </div>
+</template>
+```
+
+同目录创建 theme.css，保存后文件网会沿引用通知页面。
+
+```css
+#add { height: 22px; color: white; background-color: #284658; }
+#add:hover { background-color: #35657c; }
+```
+
+- [HtmlLayerFactory](../../../auto_register/html/HtmlLayerFactory.java) 的顺序值为 300。支持 command_system 和 controlPack 的文件路径，省略前缀时使用 command_system。
+- [HtmlCommands](../../../auto_register/html/HtmlCommands.java) 通过当前 RenderContext 执行只读查询 `html data`，或用 `html data {"visible":true,"label":"已更新"}` 替换本页的完整业务快照。Lua 通过 `command.exec` 调用相同的入口。
+- 文件内的事件只允许通过原声明对象触发。命名函数由 `root.lua().call("refresh")` 调用，导入别名按列表传入。页面使用客户端已有的 Lua 工作池。
+- [HtmlPageImpl](../../../subsystem/gui_vm/html/tree/HtmlPageImpl.java) 在首个渲染帧开始加载。读取页面需持有 `page.acquire()` 返回的视图。上一版视图长期不归还时，两份缓冲都被占用，后续工作会保留到视图归还。
+- [SimpleDiff](../../../subsystem/gui_vm/html/tree/SimpleDiff.java) 首次装载建立两份树的父子关系和索引。后续更新从重载森林取目标，循环使用 `track-by` 指定行键。
+
+## 增量更新的范围
+
+[BindingIndex](../../../subsystem/gui_vm/html/tree/BindingIndex.java) 记录文本插值、绑定属性、分域表达式和 CSS 选择器的使用者。作用域通过 Lua 值节点的弱订阅接收通知。页面数据和文件网沿用脏标记。更新线程核对变化的字段、文件及规则，按逻辑身份把受影响的目标交给 [SimpleReloadForest](../../../subsystem/gui_vm/html/tree/SimpleReloadForest.java)。同一目标按结构、样式、值的先后顺序保留最高等级。
+
+- 值变化只对使用该字段路径的节点重新求值。作用域快照需要核对字段，未登记的普通节点不参与求值。自定义分域工厂若只提供可变版本戳，页面会单独检查这些来源。内置 if 和 for 通过字段索引触发。
+- 样式变化同时检查新增和删除的选择器。按目标的祖先路径恢复 CSS 栈，继承属性变化时向相关后代传播。
+- 结构变化由 [TreeEdits](../../../subsystem/gui_vm/html/tree/TreeEdits.java) 在受影响的父级下匹配直接子项。文件内容变化仍需解析该文件。编译期间记录相邻版本的声明差异，结构相同时可以直接定位到具体节点。
+- [PageBuffer](../../../subsystem/gui_vm/html/tree/PageBuffer.java) 等旧视图归还后再使用备用缓冲。借出前只同步上次实际修改过的位置。构建中新增的通知留给下一批，失败时退回仍存活的目标并回滚候选改动。
+- 更新帧的局部求值与排布帧分开统计。尺寸或布局约束失效时仍需整页排布，渲染帧仍绘制当前版本的可见节点。
+
+## 新增下属能力
+
+[HtmlMethodRegister](../../../register_list/HtmlMethodRegister.java) 在客户端扫描声明。实现类提供无参构造器，直接标注实现版本 `@Version` 和对应注册注解。`since` 表示所需的 HTML 能力版本，当前是 1.0.0。高于当前能力版本的声明不参与竞争。各域在页面创建前冻结。
+
+| 声明 | 运行时使用方式 | 内置实现 |
+|---|---|---|
+| RegisterComponent | 通过标签取得组件，按节点创建独立实例 | [HtmlComponents](../../../auto_register/html/HtmlComponents.java) |
+| RegisterRenderPass | 匹配 CSS 属性，可提供自定义 RenderPass | [HtmlStyles](../../../auto_register/html/HtmlStyles.java) |
+| RegisterRender | 根据绘制键取得共享的 RenderMethod | [BasicRenders](../../../auto_register/html/BasicRenders.java) |
+| RegisterLayout | 根据字段、阶段和优先级组装排布步骤 | [BasicLayouts](../../../auto_register/html/BasicLayouts.java) |
+| RegisterEvent | 按注册的形参顺序编译内联 Lua | [HtmlEvents](../../../auto_register/html/HtmlEvents.java) |
+| RegisterScope | 解析时提取表达式，实例装载时创建 NodeWatch | [ScopeMethods](../../../auto_register/html/ScopeMethods.java) |
+| RegisterPageLua | 每个页面创建独立载体，作用域持有私有 Ref | [GuiPageLua](../../../auto_register/html/GuiPageLua.java) |
+| RegisterErrorHandler | 页面装载、输入和绘制错误的处理入口 | [HtmlErrors](../../../auto_register/html/HtmlErrors.java) |
+
+`gradle htmlCheck` 覆盖注册、编译和生命周期边界。`gradle -I src/test/gradle/database-client-check.gradle runDatabaseClientCheck` 在隔离的游戏环境扫描附加声明、打开页面、实际写入文件并检查热更新，报告在 build/database-client-check 下。
 
 ## GuiVM 如何装入 HTML
 
@@ -113,7 +178,7 @@ end
 | [PageLua](tree/page/PageLua.java) | 保留现有的 `attach(RenderContext)`，补回老项目的 `attach(PageVm)`，共用 `detach()` | 两个来源各只有一个 attach 入口。两种绑定都限定在同一界面 |
 | [ScreenSelectorWorld](selector/ScreenSelectorWorld.java) | 保留老项目的资源键 `command_system:selector_overlay` | 当前模组 ID 为 `commandsystem`，资源键是否改名留待确认 |
 
-旧版中负责注册表存储、模板查询、分域判断、实例创建、子节点筛选、输入候选选择和绘制分发的方法只保留契约。数据类型保留不可变约束、兼容构造与值转换。这里的覆盖统计不代表与旧项目的静态调用方式或全部二进制接口兼容。
+这里的覆盖统计用于核对接口来源。旧项目的静态调用方式和二进制接口没有完整保留。
 
 ## 目录与类型
 

@@ -1,0 +1,35 @@
+// Gradle 8.8 --offline --no-configuration-cache -I src/test/gradle/database-client-check.gradle runDatabaseClientCheck
+// 只把本轮数据库检查器加入模组扫描，配置、存档和报告均与日常客户端隔离。
+allprojects {
+    afterEvaluate {
+        def output = layout.buildDirectory.dir("database-client-check/${System.currentTimeMillis()}").get().asFile
+        def game = new File(output, 'game')
+        def report = new File(output, 'result.txt')
+        def probe = sourceSets.create('databaseClientCheck') {
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.runtimeClasspath
+        }
+        neoForge.mods.named(project.mod_id) { sourceSet(probe) }
+        neoForge.runs.register('databaseClientCheck') {
+            client()
+            sourceSet = probe
+            gameDirectory = game
+            systemProperty 'commandsystem.databaseCheck', report.absolutePath
+            logLevel = org.slf4j.event.Level.INFO
+        }
+        tasks.named('runDatabaseClientCheck') {
+            doFirst {
+                logger.lifecycle('Database game check: {}', report)
+                game.mkdirs()
+                new File(game, 'options.txt').setText(
+                        'onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:4\nsimulationDistance:5\nmaxFps:60\n',
+                        'UTF-8')
+            }
+            doLast {
+                def lines = report.isFile() ? report.readLines('UTF-8') : []
+                if (!lines || lines.last() != 'PASS') throw new GradleException("Database game check failed: ${report}")
+                logger.lifecycle('Database game check passed: {}', report)
+            }
+        }
+    }
+}

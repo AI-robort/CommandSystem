@@ -145,8 +145,10 @@ public final class GuiRegistryImpl implements GuiRegistry, AutoCloseable {
         var layers = new ArrayList<RenderLayer>(selected.size());
         building++;
         try {
-            for (String key : index.keySet()) {
-                if (!selected.contains(key)) continue;
+            // 稳定排序只比较注册序号。同序号沿用本次调用的列表顺序。
+            var ordered = new ArrayList<>(layerKeys);
+            ordered.sort(Comparator.comparingInt(key -> index.get(key).order()));
+            for (String key : ordered) {
                 try {
                     var factory = factories.get(key).factory().get();
                     RenderLayer layer = Objects.requireNonNull(factory.create(context, data), "渲染层为空");
