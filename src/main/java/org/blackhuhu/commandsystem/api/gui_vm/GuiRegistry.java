@@ -30,7 +30,7 @@ public interface GuiRegistry extends Module {
      * 单个胜出渲染层的只读声明。四项均来自同一个注册类及其所属模组。
      *
      * @param key {@link RegisterRenderLayer#key()} 声明的层键
-     * @param order {@link RegisterRenderLayer#order()} 声明的绘制顺序
+     * @param order {@link RegisterRenderLayer#order()} 声明的构造和绘制顺序，同序号由本次请求顺序决定
      * @param implementationVersion 工厂类上 {@link org.blackhuhu.commandsystem.api.util.version.Version} 的值
      * @param provider 提供该工厂的模组 ID
      */
@@ -60,20 +60,25 @@ public interface GuiRegistry extends Module {
     /**
      * 查询已登记的渲染层，不构造工厂、子模块或界面。可用 {@code containsKey} 检查层是否存在。
      *
-     * @return 以层键索引的不可变快照，按 order 升序、同序号按 {@link String#compareTo} 升序迭代
+     * @return 以层键索引的不可变声明快照。查询时按 order 升序，同序号按层键自然顺序展示。
+     *         创建具体界面时同序号的相对顺序由 {@link #create} 的参数决定
      */
     SequencedMap<String, LayerInfo> renderLayers();
 
     /**
      * 在客户端渲染线程创建独立界面。先校验完整列表，再为新 GuiVM 分配唯一的本地实例键，
-     * 创建一份 {@link RenderContext}。按 {@link #renderLayers()} 的顺序构造所选层，
-     * 各层收到同一份上下文和业务快照。列表只决定选取哪些层，空列表创建无层界面。
-     * 全部层构造成功后才允许通过上下文发出指令。
+     * 创建一份 {@link RenderContext}。仅构造 layerKeys 指定的层，按各层注册的
+     * {@link LayerInfo#order()} 从小到大稳定排序，序号相同的层保持在 layerKeys 中的先后顺序。
+     * 例如 popup 和 html 都是 10，base 是 0，传入 [popup, base, html] 时，
+     * 构造和绘制顺序均为 [base, popup, html]。空列表创建无层界面。
+     *
+     * <p>各层收到同一份上下文和业务快照，分别在自己的客户端存储中绑定本次实例键。
+     * 全部层构造成功后才允许通过上下文发出指令或跨层读写。界面存活期间不再重新排序。
      *
      * <p>工厂构造或层创建失败时，先使本次上下文失效，再按构造的逆序关闭所有已返回的层。
      * 单层清理失败不打断其他层的清理。保留失败层键和原始原因，清理异常作为附加异常。
      *
-     * @param layerKeys 所需渲染层的注册键列表
+     * @param layerKeys 所需渲染层的有序注册键列表，同时指定同序号层的相对顺序
      * @param data 本次界面的业务快照，与模块初始化数据分开
      * @return 新建的界面，由调用方在使用结束后调用 {@link GuiVM#close()}
      * @throws IllegalArgumentException 列表包含空白、未注册或重复的层键

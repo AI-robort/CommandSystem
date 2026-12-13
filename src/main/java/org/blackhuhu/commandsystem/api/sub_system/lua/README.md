@@ -148,7 +148,7 @@ end
 
 ## 页面指令和公用参数
 
-页面宿主通过 `runtime.instantiateFile(path, source)` 将 [RenderContext](../../gui_vm/RenderContext.java) 绑定到临时 Ref。[PageLua](../html/tree/page/PageLua.java) 只维护本界面的绑定，[LuaEventSource](../html/file/scope/LuaEventSource.java) 保存事件源码。
+HTML 接口约定由 [PageLua](../html/tree/page/PageLua.java) 沿用所属 [RenderContext](../../gui_vm/RenderContext.java)，为每个作用域创建 [HtmlLua](../html/tree/page/HtmlLua.java) 调用入口。组件事件、本页函数及导入函数都由它向私有 Ref 提交调用。[LuaEventSource](../html/file/scope/LuaEventSource.java) 只保存编译时的事件声明。HTML 运行时尚未装配。
 
 脚本通过已注册的 `command.exec(input)` 请求页面操作。函数的首个 Java 形参 `LuaFunctionRegistry.Context` 由宿主注入，提供调用 ID、来源端、Ref 和只读的 `GuiKey`。脚本只传指令文本，无需传入界面编号。
 

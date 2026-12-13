@@ -12,7 +12,7 @@ public interface RenderLayer extends Renderable, GuiEventListener, AutoCloseable
     /** 启用或停用本层的输入，不改变绘制顺序。 */
     void setActive(boolean active);
 
-    /** 释放本层持有的界面数据和订阅。 */
+    /** 释放本层的订阅并归还所属界面的 {@link RenderLayerStore} 记录。重复关闭无副作用。 */
     @Override
     void close();
 
@@ -24,7 +24,8 @@ public interface RenderLayer extends Renderable, GuiEventListener, AutoCloseable
     interface Factory {
         /**
          * 由 {@link GuiRegistry#create} 在客户端渲染线程调用。成功返回后由界面接管该层，
-         * 若创建途中抛出异常，工厂负责清理本次尚未交付的资源。
+         * 有业务数据的层按自己的层键从客户端数据库取得 {@link RenderLayerStore}，
+         * 使用本次 context 绑定该层的初始快照。若创建途中抛出异常，工厂负责清理尚未交付的资源及绑定。
          *
          * @param context 所属界面各层共用的上下文。层通过它发出指令，工厂不得跨界面缓存
          * @param data 创建界面时传入的数据快照

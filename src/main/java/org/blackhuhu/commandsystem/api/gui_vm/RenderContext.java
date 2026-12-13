@@ -12,15 +12,16 @@ import java.util.concurrent.CompletionStage;
  *
  * <p>例如 A、B 都有 HTML 层和弹窗层。A 的 HTML 层调用
  * {@code context.execute("popup show 42")} 时，后端按指令找到弹窗处理方法，
- * 并将 A 的上下文注入该方法。处理方法用 {@code hasLayer("top_popup")} 确认 A 已装入弹窗层，
- * 再按 {@link #guiVmId()} 写入 A 的弹窗数据。即使 B 在前台，也不能改投 B。
+ * 并将 A 的上下文注入该方法。处理方法按目标层键 top_popup 取得客户端的
+ * {@link RenderLayerStore}，使用注入的上下文提交弹窗数据。存储通过 {@link #hasLayer}
+ * 和 {@link #guiVmId()} 确认目标属于 A。即使 B 在前台，也不能改投 B。
  *
  * <p>异步调用保留发起时的上下文。提交界面变更时须回到客户端渲染线程，
  * 在同一次操作中复核目标层并写入。关闭后即使编号被复用，旧上下文也永远失效。
  * 支持 {@link Command.Watch} 的上下文对每条回执复核原界面，开始关闭时取消全部监听。
  */
 public interface RenderContext {
-    /** 与所属 {@link GuiVM#id()} 相同的本地实例键，供各层区分自己的界面数据。 */
+    /** 与所属 {@link GuiVM#id()} 相同的本地实例键。编号可回收，单独持有编号不授予读写权限。 */
     int guiVmId();
 
     /** 全部层构造成功后生效，开始关闭或创建失败时失效。允许异步查询。 */

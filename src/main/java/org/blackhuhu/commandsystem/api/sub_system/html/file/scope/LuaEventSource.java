@@ -1,39 +1,48 @@
 package org.blackhuhu.commandsystem.api.sub_system.html.file.scope;
 
+import org.blackhuhu.commandsystem.api.sub_system.html.file.CompiledFile;
+import org.blackhuhu.commandsystem.api.sub_system.html.register.RegisterEvent;
+import org.blackhuhu.commandsystem.api.sub_system.html.tree.page.HtmlLua;
 import org.blackhuhu.commandsystem.util.infrastructure.MarkPool;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
- * LuaEventSource —— 联动 lua 源码装载单元：事件名 + 编号 + {@code <>} 内的 lua 源码。
+ * 一个组件上单个内联事件的静态声明。多个节点上的同名事件分别持有自己的声明。
  *
- * <p>创建时从 {@link MarkPool} 取一个编号并绑定到本对象；本对象同时被编译节点
- * （{@code CompiledTree.Node.events()}）与 HTML 文件的列表
- * （{@code HtmlFileNode#eventSources()}）引用，编号在它存活期间不会被回收。
+ * <p>每个声明只向 {@link MarkPool} 取号一次。{@link CompiledTree.Node#events()} 与
+ * {@link CompiledFile#eventSources()} 共享同一个源码对象。声明存活期间编号唯一，
+ * 失去全部引用后编号可回收，不能用作跨版本或跨进程的持久身份。
  *
- * <p>生成代码页时遍历文件列表，把 {@code function <id>() <body> end} 一次性拼进本文件
- * 的 lua；节点只记录事件键对应的源码对象，用于装载事件表。
- *
- * <p>文件全量重编译时整批丢弃这些对象：节点与列表同时释放引用，对象被 GC 后编号自动
- * 归还，下一次编译重新取号。本类只持有静态编译数据，不含运行期调用入口——运行期由
- * 节点事件表按编号调 Ref 里对应的函数。
+ * <p>编号的十进制字符串是该文件的内部函数键。例如编号 42 的无参事件可写成
+ * {@code _ENV["42"] = function(...) onClick() end}。事件触发时把本对象交给 {@link HtmlLua}，
+ * 不在模板中保存运行时闭包、界面或 Ref。
  */
 public final class LuaEventSource {
 
     private final String eventKey;
     private final String body;
+    private final List<String> params;
     private final int id;
 
+    /** 没有声明具名形参的事件。 */
+    public LuaEventSource(String eventKey, String body) {
+        this(eventKey, body, List.of());
+    }
+
     /**
-     * 创建一个联动源码单元：保存事件键与函数体，并立即从编号池取号绑定到本对象。
+     * 保存事件键、函数体和本次编译采用的形参顺序。
      *
      * @param eventKey 事件键（如 "onclick"），不为 null
-     * @param body     {@code <>} 内的事件 lua 源码（函数体），不为 null
+     * @param body 组件事件属性中的 Lua 函数体
+     * @param params 胜出事件声明的 {@link RegisterEvent#params()} 快照
      * @throws NullPointerException 任一参数为 null
      */
-    public LuaEventSource(String eventKey, String body) {
+    public LuaEventSource(String eventKey, String body, List<String> params) {
         this.eventKey = Objects.requireNonNull(eventKey, "eventKey");
         this.body = Objects.requireNonNull(body, "body");
+        this.params = List.copyOf(params);
         this.id = MarkPool.next(this);
     }
 
@@ -42,15 +51,22 @@ public final class LuaEventSource {
         return eventKey;
     }
 
-    /**
-     * 编号池分配给本对象的编号，非负；作为代码页里的函数名 {@code id()}，
-     * 事件触发时节点据此调用 Ref 中的同名函数。
-     */
+    /** 编号池分配给本声明的非负编号。 */
     public int id() {
         return id;
     }
 
-    /** {@code <>} 内的事件 lua 源码（函数体），不为 null；拼接时包进 {@code function id() ... end}。 */
+    /** 生成函数和查找函数共用的字符串键。 */
+    public String functionKey() {
+        return Integer.toString(id);
+    }
+
+    /** 具名形参的不可变列表，编译器和调用入口均按此顺序处理。 */
+    public List<String> params() {
+        return params;
+    }
+
+    /** 组件事件的原始函数体，不含外层函数声明。 */
     public String body() {
         return body;
     }

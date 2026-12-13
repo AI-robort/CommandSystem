@@ -17,6 +17,6 @@ public @interface RegisterRenderLayer {
     /** 供 {@link GuiRegistry#create} 选择的非空白渲染层键。 */
     String key();
 
-    /** 数值小的层先绘制，数值相同时按层键自然顺序绘制。 */
+    /** 数值小的层先构造、先绘制。值相同时按本次 {@link GuiRegistry#create} 传入的顺序排列。 */
     int order();
 }
