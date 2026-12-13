@@ -15,17 +15,30 @@ import java.util.function.Supplier;
 
 /** 注册表只保存无权限的声明实例。对外视图走数据库入口，实际分派固定在一代文件根上。 */
 public abstract class RootModule implements Module, FileSource.Indexed {
+    public interface Children {
+        boolean has(String key, Class<?> type, Class<?>... required);
+        <T> Optional<T> get(String key, Class<T> type, Class<?>... required);
+        boolean release(String key);
+    }
+
     private final String prefix;
     private final Supplier<RootFiles> selected;
     private final DatabaseRegistry registry;
+    private final Children children;
 
-    protected RootModule(String key, Supplier<RootFiles> selected, DatabaseRegistry registry) {
+    protected RootModule(String key, Supplier<RootFiles> selected, DatabaseRegistry registry, Children children) {
         this.prefix = key + ":";
         this.selected = selected;
         this.registry = registry;
+        this.children = children;
     }
 
-    public abstract RootModule bound(Supplier<RootFiles> selected, DatabaseRegistry registry);
+    /** 仅授权的调用视图可查子项，预热和内部文件分派的临时视图没有这个入口。 */
+    public abstract RootModule bound(Supplier<RootFiles> selected, DatabaseRegistry registry, Children children);
+
+    public final RootModule bound(RootFiles selected) {
+        return bound(() -> selected, null, null);
+    }
 
     protected final RootFiles root() {
         if (selected == null) throw new IllegalStateException("文件来源未绑定数据库");
@@ -57,8 +70,12 @@ public abstract class RootModule implements Module, FileSource.Indexed {
     }
 
     @Override public void init(DataObject data) {}
-    @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
-    @Override public <T> Optional<T> get(String key, Class<T> type, Class<?>... required) { return Optional.empty(); }
+    @Override public boolean has(String key, Class<?> type, Class<?>... required) {
+        return children != null && children.has(key, type, required);
+    }
+    @Override public <T> Optional<T> get(String key, Class<T> type, Class<?>... required) {
+        return children == null ? Optional.empty() : children.get(key, type, required);
+    }
     @Override public void saveOnRelease() {}
-    @Override public boolean release(String key) { return false; }
+    @Override public boolean release(String key) { return children != null && children.release(key); }
 }

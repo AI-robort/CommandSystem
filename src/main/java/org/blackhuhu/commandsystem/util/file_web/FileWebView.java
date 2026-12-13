@@ -2,8 +2,8 @@ package org.blackhuhu.commandsystem.util.file_web;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.database.file_web.FileWebReader;
-import org.blackhuhu.commandsystem.api.database.file_web.WebNode;
+import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWebReader;
+import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNode;
 
 import java.util.Objects;
 import java.util.Optional;

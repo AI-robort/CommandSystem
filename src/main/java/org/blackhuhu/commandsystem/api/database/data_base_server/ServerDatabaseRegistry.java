@@ -3,8 +3,8 @@ package org.blackhuhu.commandsystem.api.database.data_base_server;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
-import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 
 import java.util.Optional;
 import java.util.UUID;
@@ -52,7 +52,7 @@ public interface ServerDatabaseRegistry extends DatabaseRegistry {
 
     /**
      * 服务端后端通过宿主注入的当前玩家绑定切换控制包，只更新本账号的
-     * {@link org.blackhuhu.commandsystem.api.database.control_pack.ControlPack#ACCOUNT_FIELD}。
+     * {@link ControlPack#ACCOUNT_FIELD}。
      * 保留其他账号字段，变更随账号存档，并通知客户端切换根。重复选择相同包不换代。
      * 不要求服务端与客户端安装完全相同的本地文件，缺失文件在读取时报告。
      *

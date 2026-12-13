@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.api.database.cache;
 
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
+import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
@@ -13,7 +14,8 @@ import java.lang.annotation.Target;
 import java.util.concurrent.CompletionStage;
 
 /**
- * 在 {@link RegisterDatabase} 存储中声明自动烘焙。与 {@link DataGetter} 同用时，
+ * 在 {@link RegisterDatabase} 存储或 {@link FileModule} 的直属子模块中声明自动烘焙。
+ * 子模块使用父模块的文件根，处理方法在子模块实例上执行。与 {@link DataGetter} 同用时，
  * 直接把接收文件快照的处理方法作为烘焙器。路径模板见 {@link DataGetter#key()}。
  * 数据库自动传入文件快照，命中成品时跳过方法体，仍由来源登记监听并校验绑定和版本。
  * 同一实例的预热和实际读取共用烘焙器。首次就绪后只枚举当前来源已授权的文件，

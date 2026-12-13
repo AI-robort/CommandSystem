@@ -419,6 +419,7 @@ public final class DatabaseBridgeCheck {
                         "保留本地路径，冲突的整组请求桩均不发布");
             }
         }
+        FileModuleCheck.run();
         System.out.println("DatabaseBridgeCheck passed");
     }
 

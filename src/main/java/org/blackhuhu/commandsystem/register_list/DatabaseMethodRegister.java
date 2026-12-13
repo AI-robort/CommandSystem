@@ -8,10 +8,15 @@ import org.blackhuhu.commandsystem.api.AutoRegistry;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
+import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
+import org.blackhuhu.commandsystem.api.sub_system.command_system.RegisterCommandSystemMethod;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.RegisterControlPackMethod;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.path.PathTree;
 import org.blackhuhu.commandsystem.util.Side;
@@ -26,6 +31,7 @@ import java.io.IOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -47,6 +53,9 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     private static final String BAKE = Type.getDescriptor(Bake.class);
     private static final MethodType BAKE_TYPE = MethodType.methodType(CompletionStage.class, Cache.class);
     private static final MethodType FILE_TYPE = MethodType.methodType(DataObject.class, FileSource.Snapshot.class);
+    private static final Map<Type, String> FILE_ROOTS = Map.of(
+            Type.getType(RegisterCommandSystemMethod.class), CommandSystem.KEY,
+            Type.getType(RegisterControlPackMethod.class), ControlPack.KEY);
 
     private static final class Declarations {
         final Map<String, VersionManager.Entry<Side>> entries = new LinkedHashMap<>();
@@ -57,86 +66,139 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
         }
     }
 
-    private final Declarations client = new Declarations("client/database");
-    private final Declarations server = new Declarations("server/database");
+    /** 同一端的父存储和各个文件根下的子项分别选版，扫描时无需父模块先出现。 */
+    private static final class Tables {
+        final Declarations stores;
+        final Map<String, Declarations> children = new LinkedHashMap<>();
+        final String path;
+
+        Tables(String path) {
+            this.path = path;
+            stores = new Declarations(path);
+        }
+
+        void register(String root, String key, VersionManager.Entry<Side> entry) {
+            var table = root == null ? stores
+                    : children.computeIfAbsent(root, name -> new Declarations(path + "/" + name));
+            table.versions.register(key, entry);
+        }
+    }
+
+    private final Tables client = new Tables("client/database");
+    private final Tables server = new Tables("server/database");
 
     @Override
     public void register(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
+        String root = FILE_ROOTS.get(data.annotationType());
         String key = (String) data.annotationData().get("key");
         Side side = Side.valueOf(((ModAnnotation.EnumHolder) data.annotationData().get("side")).value());
         var entry = new VersionManager.Entry<>(version, modId, data.clazz().getClassName(), side);
-        if (side != Side.SERVER && dist == Dist.CLIENT) client.versions.register(key, entry);
-        if (side != Side.CLIENT) server.versions.register(key, entry);
+        if (side != Side.SERVER && dist == Dist.CLIENT) client.register(root, key, entry);
+        if (side != Side.CLIENT) server.register(root, key, entry);
     }
 
     public void install(Side side, DatabaseRegistryImpl registry) {
         Objects.requireNonNull(registry);
         if (Objects.requireNonNull(side) == Side.COMMON) throw new IllegalArgumentException("需要具体的运行端");
-        var local = side == Side.CLIENT ? client : server;
-        var clientPaths = new HashMap<String, Set<List<String>>>();
-        local.entries.forEach((key, entry) -> install(registry, key, entry, side, clientPaths));
-        if (side == Side.CLIENT) {
-            server.entries.forEach((key, entry) -> install(registry, key, entry, Side.COMMON, clientPaths));
-        }
+        var occupied = new HashMap<String, Map<List<String>, String>>();
+        install(registry, side == Side.CLIENT ? client : server, side, occupied);
+        if (side == Side.CLIENT) install(registry, server, Side.COMMON, occupied);
     }
 
-    /** COMMON 分支仅提取请求桩，不向客户端登记服务端类型提供方或方法句柄。 */
-    private void install(DatabaseRegistryImpl registry, String moduleKey,
-                         VersionManager.Entry<Side> entry, Side target, Map<String, Set<List<String>>> clientPaths) {
+    /** 每个根先合并检查父子声明，再发布整组。本地表已发布后，单独核验同根的全部请求桩。 */
+    private void install(DatabaseRegistryImpl registry, Tables tables, Side target,
+                         Map<String, Map<List<String>, String>> occupied) {
+        for (String root : tables.children.keySet()) {
+            if (!tables.stores.entries.containsKey(root)) throw new IllegalArgumentException("未登记的文件根 " + root);
+        }
         ClassLoader loader = Thread.currentThread().getContextClassLoader();
+        tables.stores.entries.forEach((root, entry) -> {
+            var children = tables.children.get(root);
+            var group = new ArrayList<Plan>();
+            group.add(scan(loader, root, null, entry, children == null ? null : FileModule.class));
+            if (children != null) {
+                children.entries.forEach((key, child) -> group.add(scan(loader, root, key, child, Module.class)));
+            }
+            var paths = occupied.computeIfAbsent(root, ignored -> new HashMap<>());
+            for (Plan plan : group) plan.select(target, paths);
+            for (Plan plan : group) plan.publish(registry, loader, root, target);
+        });
+    }
+
+    private Plan scan(ClassLoader loader, String root, String child, VersionManager.Entry<Side> entry,
+                      Class<?> required) {
         String path = entry.member().replace('.', '/') + ".class";
         try (var stream = loader.getResourceAsStream(path)) {
-            if (moduleKey.indexOf(':') >= 0) throw new IllegalArgumentException("存储键不能含冒号");
+            if (root.indexOf(':') >= 0 || child != null && child.indexOf(':') >= 0) {
+                throw new IllegalArgumentException("存储键和子模块键不能含冒号");
+            }
             if (stream == null) throw new IOException("找不到存储类 " + path);
             var node = new ClassNode();
             new ClassReader(stream).accept(node, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-            var getters = declarations(node, moduleKey, entry.declaration());
-            if (getters.values().stream().anyMatch(getter -> FILE_TYPE.equals(getter.type))
-                    && !fileSource(loader, node.interfaces, node.superName, new HashSet<>())) {
-                throw new IllegalArgumentException("文件处理方法所属存储须实现 FileSource");
+            var getters = declarations(node, root, entry.declaration());
+            // 子模块只接收快照，文件能力由父根提供。独立存储仍需自行实现 FileSource。
+            if (required == null && getters.values().stream().anyMatch(getter -> FILE_TYPE.equals(getter.type))) {
+                required = FileSource.class;
             }
+            if (required != null && !implementsType(loader, Type.getInternalName(required),
+                    node.interfaces, node.superName, new HashSet<>())) {
+                throw new IllegalArgumentException("注册类须实现 " + required.getSimpleName());
+            }
+            return new Plan(child, entry, getters);
+        } catch (IOException | RuntimeException failure) {
+            throw new IllegalArgumentException("装配数据库模块失败 " + root + " / " + entry.member(), failure);
+        }
+    }
+
+    private record Plan(String child, VersionManager.Entry<Side> entry, Map<List<String>, Getter> getters) {
+        void select(Side target, Map<List<String>, String> paths) {
             getters.values().removeIf(getter -> getter.side != target
                     && !(target == Side.SERVER && getter.side == Side.COMMON));
-            if (target == Side.CLIENT) clientPaths.put(moduleKey, Set.copyOf(getters.keySet()));
+            getters.forEach((shape, getter) -> {
+                String owner = entry.member() + " / " + getter.key;
+                String previous = paths.putIfAbsent(shape, owner);
+                if (previous != null) throw new IllegalArgumentException("读取路径冲突 " + previous + " / " + owner);
+            });
+        }
+
+        void publish(DatabaseRegistryImpl registry, ClassLoader loader, String root, Side target) {
+            // 客户端只登记远端请求桩，不能留下服务端类型提供方或方法句柄。
             if (target == Side.COMMON) {
-                // 两端胜出类可能不同。先检查该存储的全部请求桩，避免冲突时留下部分远端入口。
-                var local = clientPaths.getOrDefault(moduleKey, Set.of());
-                for (var shape : getters.keySet()) {
-                    if (local.contains(shape)) {
-                        throw new IllegalArgumentException("请求桩与本地路径冲突 " + getters.get(shape).key);
-                    }
-                }
                 for (Getter getter : getters.values()) registry.registerProxy(getter.key, getter.watch);
                 return;
             }
-            Lazy<Class<? extends Module>> type = Lazy.of(() -> resolve(entry.member(), loader));
-            registry.registerDatabaseMethod(moduleKey, type::get);
-            String provider = entry.provider() + "@" + entry.implementationVersion() + "/" + entry.member();
+            String member = entry.member();
+            Lazy<Class<? extends Module>> type = Lazy.of(() -> resolve(member, loader));
+            if (child == null) {
+                registry.registerDatabaseMethod(root, type::get);
+            } else {
+                registry.registerFileModule(root, child, type::get, getters.values().stream().map(Getter::key).toList());
+            }
+            String provider = entry.provider() + "@" + entry.implementationVersion() + "/" + member;
             for (Getter getter : getters.values()) {
                 getter.bind(registry, type, provider);
                 if (getter.side == Side.COMMON) registry.exposeCommon(getter.key);
             }
-        } catch (IOException | RuntimeException failure) {
-            throw new IllegalArgumentException("装配数据库模块失败 " + moduleKey + " / " + entry.member(), failure);
         }
     }
 
-    /** 只读类型层次的类头，包含 Indexed 等间接实现，不解析或初始化实现类。 */
-    private static boolean fileSource(ClassLoader loader, Iterable<String> interfaces, String parent,
-                                      Set<String> seen) throws IOException {
+    /** 只读类型层次的类头，支持间接实现，不解析或初始化实现类。 */
+    private static boolean implementsType(ClassLoader loader, String required, Iterable<String> interfaces,
+                                          String parent, Set<String> seen) throws IOException {
         for (String type : interfaces) {
-            if (fileSource(loader, type, seen)) return true;
+            if (implementsType(loader, required, type, seen)) return true;
         }
-        return fileSource(loader, parent, seen);
+        return implementsType(loader, required, parent, seen);
     }
 
-    private static boolean fileSource(ClassLoader loader, String type, Set<String> seen) throws IOException {
+    private static boolean implementsType(ClassLoader loader, String required, String type, Set<String> seen)
+            throws IOException {
         if (type == null || type.startsWith("java/") || !seen.add(type)) return false;
-        if (type.equals(Type.getInternalName(FileSource.class))) return true;
+        if (type.equals(required)) return true;
         try (var stream = loader.getResourceAsStream(type + ".class")) {
             if (stream == null) return false;
             var header = new ClassReader(stream);
-            return fileSource(loader, List.of(header.getInterfaces()), header.getSuperName(), seen);
+            return implementsType(loader, required, List.of(header.getInterfaces()), header.getSuperName(), seen);
         }
     }
 

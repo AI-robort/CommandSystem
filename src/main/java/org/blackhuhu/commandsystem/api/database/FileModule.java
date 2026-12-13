@@ -1,0 +1,55 @@
+package org.blackhuhu.commandsystem.api.database;
+
+import org.blackhuhu.commandsystem.api.database.cache.Bake;
+import org.blackhuhu.commandsystem.api.sub_system.command_system.RegisterCommandSystemMethod;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.RegisterControlPackMethod;
+import org.blackhuhu.commandsystem.api.module.Module;
+import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.util.Side;
+
+import java.util.function.Supplier;
+
+/**
+ * 配置目录和当前控制包共用的文件模块。两个模块各自维护直属子模块表和读取路径树。
+ * {@link RegisterCommandSystemMethod} 和 {@link RegisterControlPackMethod} 分别指定所属根。
+ * 下属类须实现 {@link Module}，直接标注 {@link Version}，并提供可访问的无参构造器。
+ *
+ * <p>子模块键用于按根、逻辑端和键选择版本，以及通过 {@link Module#has}、
+ * {@link Module#get} 和 {@link Module#release} 访问直属子项。读取路径只由根前缀和
+ * {@link DataGetter#key()} 组成。例如子模块 {@code ui} 中的 {@code pages/<name>.html}
+ * 可匹配 {@code command_system:pages/main.html}，路径中不附加 {@code ui/}。
+ * 不同根可以使用相同的子模块键和路径。每个根在同一端合并自身及所有胜出子项的声明，
+ * 按 {@link DataGetter} 的规则检查冲突。父模块首次就绪时按这棵树筛选要预热的文件，
+ * 每个文件只执行实际读取会命中的处理方法。只有需要调用时才取得对应的子模块实例。
+ *
+ * <p>普通读取遵循 {@link DataGetter#side()} 的权限规则。文件处理方法仅限
+ * {@link Side#CLIENT} 或 {@link Side#SERVER}，可标注 {@link Bake}。
+ * 父模块负责校验权限、读取文件并登记监听，子模块的实例方法接收 {@link FileSource.Snapshot}，
+ * 无需另行实现 {@link FileSource}。原文仍通过 {@link DatabaseRegistry#readFile} 取得。
+ *
+ * <p>注册表只保存声明。首次访问沿归属链从上到下初始化，父模块初始化失败时不构造子项。
+ * 直接取用、读取和烘焙在同一有效范围内共用子模块句柄，多次获取父模块视图不会重建子项。
+ * 异步调用结束前整条链保持占用。释放时先保存并释放已加载的子项，再释放父模块。
+ * 客户端与服务端独立，服务端不同账号的实例相互隔离。
+ * 控制包换包后，旧包的实例和未完成的读取不能用于新包，普通配置不受影响。
+ */
+public interface FileModule extends Module, FileSource.Indexed {
+    /**
+     * 注册桥在装配期间使用的登记入口。每个入口固定对应一个文件根和一个逻辑端。
+     * 调用方通过父模块查找子项，不能通过已绑定的文件视图修改注册表。
+     */
+    @FunctionalInterface
+    interface Registry {
+        /**
+         * 登记一个胜出的直属子模块。注册桥先用扫描元数据校验读取和烘焙声明，
+         * 冲突时整组拒绝。校验通过后调用此方法登记类型，再将方法绑定到该子项。
+         * 登记期间不调用类型提供方、不构造实例、不读取业务文件。
+         *
+         * @param key 区分大小写的子模块注册键，不含文件根前缀
+         * @param type 延迟解析的胜出类，不捕获实例、账号或选包
+         * @throws IllegalArgumentException 键为空白、含冒号或在本端的当前根下重复登记
+         * @throws IllegalStateException 装配已结束
+         */
+        void registerFileMethod(String key, Supplier<Class<? extends Module>> type);
+    }
+}

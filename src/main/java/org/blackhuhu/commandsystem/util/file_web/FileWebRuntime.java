@@ -2,8 +2,8 @@ package org.blackhuhu.commandsystem.util.file_web;
 
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
-import org.blackhuhu.commandsystem.api.database.file_web.WebNode;
-import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
+import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNode;
+import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 
 import java.io.IOException;

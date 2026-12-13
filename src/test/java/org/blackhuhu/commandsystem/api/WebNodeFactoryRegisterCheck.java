@@ -1,8 +1,8 @@
 package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
-import org.blackhuhu.commandsystem.api.database.file_web.RegisterWebNodeFactory;
-import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
+import org.blackhuhu.commandsystem.api.sub_system.file_web.RegisterWebNodeFactory;
+import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.WebNodeFactoryRegister;
 import org.blackhuhu.commandsystem.util.Side;

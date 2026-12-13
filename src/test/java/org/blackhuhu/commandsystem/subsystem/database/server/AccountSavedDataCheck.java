@@ -4,7 +4,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.Tag;
-import org.blackhuhu.commandsystem.api.database.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 
 import java.io.ByteArrayInputStream;

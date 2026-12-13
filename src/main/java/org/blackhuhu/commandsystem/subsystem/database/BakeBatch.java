@@ -29,6 +29,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.BiFunction;
 
 /** 仅解析已按需加载的存储类。反射信息可复用，每轮进度属于一个实例。 */
 final class BakeBatch {
@@ -63,16 +64,17 @@ final class BakeBatch {
     private volatile int total;
     private volatile boolean computing;
 
-    BakeBatch(Module instance, DataObject initial, PathTree<DatabaseRegistryImpl.Getter> tree, BooleanSupplier valid) {
-        methods = METHODS.get(instance.getClass());
+    BakeBatch(Module instance, DataObject initial, PathTree<DatabaseRegistryImpl.Getter> tree, BooleanSupplier valid,
+              BiFunction<FileProcessor, FileSource.Snapshot, DataObject> process, boolean firstLoad) {
+        methods = firstLoad ? METHODS.get(instance.getClass()) : List.of();
         this.tree = tree;
         this.valid = valid;
         for (var getter : tree.values()) {
             FileProcessor processor = getter.processor();
             if (processor == null || !processor.bake()) continue;
-            bakers.put(processor, processor.bind(instance, initial, () -> computing = true));
+            bakers.put(processor, processor.bind(file -> process.apply(processor, file), initial, () -> computing = true));
         }
-        preload = instance instanceof FileSource.Indexed && bakers.keySet().stream().anyMatch(FileProcessor::preload);
+        preload = firstLoad && instance instanceof FileSource.Indexed && bakers.keySet().stream().anyMatch(FileProcessor::preload);
         total = methods.size() + (preload ? 1 : 0);
     }
 
@@ -120,7 +122,7 @@ final class BakeBatch {
         }
         if (preload) {
             FileSource.Indexed source = instance instanceof RootModule module
-                    ? module.bound(() -> selected, null) : (FileSource.Indexed) instance;
+                    ? module.bound(selected) : (FileSource.Indexed) instance;
             tasks[methods.size()] = CompletableFuture.runAsync(
                     () -> warmFiles(key, source),
                     task -> Thread.ofVirtual().name("database-preload-" + key).start(task));

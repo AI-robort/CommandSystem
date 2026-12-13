@@ -2,8 +2,10 @@ package org.blackhuhu.commandsystem.api.module;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.subsystem.module.ModuleChain;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -100,7 +102,58 @@ public final class ModuleHandleCheck {
         retry.init(first);
         check(retry.get().data == first && constructions.get() == 4, "更新快照后使用全新实例重试");
         updateInitData(first, second, failed);
+        chain(first, second, failed);
         System.out.println("ModuleHandleCheck passed");
+    }
+
+    private static final class Level extends Probe {
+        static final List<String> events = new ArrayList<>();
+        private String name;
+
+        @Override public void init(DataObject data) {
+            super.init(data);
+            name = data.getString("name");
+            events.add("init " + name);
+        }
+
+        @Override public void saveOnRelease() { events.add("save " + name); }
+    }
+
+    private static final class Node extends ModuleChain {
+        private final List<Node> children = new ArrayList<>();
+
+        Node(Node parent, DataObject data) {
+            super(parent, new ModuleHandle<>(Level.class));
+            if (parent != null) parent.children.add(this);
+            initialize(data);
+        }
+
+        @Override protected List<Node> children() { return children; }
+
+        CompletableFuture<Void> call(CompletableFuture<Void> work) {
+            return invokeChain(module -> work).toCompletableFuture();
+        }
+    }
+
+    private static void chain(DataObject first, DataObject second, DataObject failed) {
+        var root = new Node(null, first);
+        var branch = new Node(root, second);
+        var leaf = new Node(branch, first.with("name", "leaf"));
+        new Node(root, failed);
+        var work = new CompletableFuture<Void>();
+        var waiting = leaf.call(work);
+        check(Level.events.equals(List.of("init first", "init second", "init leaf")),
+                "叶节点首次调用按根到叶的顺序加载，兄弟节点不参与");
+        waiting.cancel(false);
+        check(!leaf.release() && !branch.release() && !root.release(),
+                "取消等待后，异步工作仍需占用整条链");
+        work.complete(null);
+        check(root.release() && Level.events.equals(List.of("init first", "init second", "init leaf",
+                "save leaf", "save second", "save first")), "保存与初始化的顺序相反");
+        Level.events.clear();
+        var bad = new Node(null, failed);
+        check(new Node(bad, second).call(CompletableFuture.completedFuture(null)).isCompletedExceptionally()
+                && Level.events.isEmpty(), "父项初始化失败时不能继续向下加载");
     }
 
     private static void updateInitData(DataObject first, DataObject second, DataObject failed) throws Exception {

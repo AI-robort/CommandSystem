@@ -1,11 +1,10 @@
-package org.blackhuhu.commandsystem.api.database.control_pack;
+package org.blackhuhu.commandsystem.api.sub_system.control_pack;
 
-import org.blackhuhu.commandsystem.api.database.FileSource;
+import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
-import org.blackhuhu.commandsystem.api.module.Module;
 
 import java.util.Optional;
 
@@ -14,6 +13,9 @@ import java.util.Optional;
  * 服务端从 {@link ServerDatabaseRegistry#account()} 取得选包，客户端只采用服务端确认的
  * 当前账号快照。模块保存该绑定的包键，账号快照更新时同步更新，切号或断连时清除旧绑定。
  * 后端通过绑定的 {@link ServerDatabaseRegistry#selectControlPack} 修改当前选择。
+ *
+ * <p>直属子模块使用 {@link RegisterControlPackMethod} 登记。查找子模块时只传子模块键，
+ * 读取其数据时使用 {@code controlPack:} 加上方法声明的包内相对路径，路径中不含包键。
  *
  * <p>{@code database.readFile("controlPack:pages/main.html", dirty)} 将包内路径
  * {@code pages/main.html} 和原标记交给本模块。根为 {@code config/command_system/controlpacks/<当前包>/}。
@@ -32,7 +34,7 @@ import java.util.Optional;
  * <p>换包即使没有切号，也要使旧请求失效。旧请求不得向新绑定交付结果或写入其缓存，
  * 先切走再切回同一个包也不能恢复旧请求。
  */
-public interface ControlPack extends Module, FileSource.Indexed {
+public interface ControlPack extends FileModule {
     /** 数据库注册键，也是控制包文件读取键的前缀。 */
     String KEY = "controlPack";
 

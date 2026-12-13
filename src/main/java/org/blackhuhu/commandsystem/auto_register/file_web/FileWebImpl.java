@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.auto_register.file_web;
 
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
-import org.blackhuhu.commandsystem.api.database.file_web.FileWeb;
+import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.file_web.FileWebRuntime;

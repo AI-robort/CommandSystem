@@ -3,7 +3,7 @@ package org.blackhuhu.commandsystem.subsystem.database.server;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.database.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
 
 import java.util.HashMap;
@@ -34,7 +34,11 @@ public final class DatabaseSession implements AutoCloseable {
     }
 
     private record Request(long id, long watch, Subscription subscription, CompletableFuture<DataObject> result,
-                           long start) {}
+                           long start, ServerDatabaseRegistryImpl.Pack pack) {
+        boolean expired(ServerDatabaseRegistryImpl.Pack current) {
+            return pack != null && !pack.equals(current);
+        }
+    }
 
     private final ServerDatabaseRegistryImpl database;
     private final UUID player;
@@ -137,7 +141,9 @@ public final class DatabaseSession implements AutoCloseable {
             // 只捕获有效位，存储层的弱监听不能通过绑定反过来持有整个连接或订阅。
             AtomicBoolean alive = sub == null ? connected : sub.connected;
             var result = database.readCommon(binding, alive::get, key, args, sub == null ? null : sub.dirty);
-            requests.put(id, new Request(id, watch, sub, result.toCompletableFuture(), System.nanoTime()));
+            // 即使读取已完成，下一次 tick 发包之前仍可能发生换包。只固定控制包路径的选包版本。
+            var selection = key.startsWith(ControlPack.KEY + ":") ? pack : null;
+            requests.put(id, new Request(id, watch, sub, result.toCompletableFuture(), System.nanoTime(), selection));
         } catch (IllegalArgumentException | java.util.NoSuchElementException | ArithmeticException malformed) {
             if (id > 0) reject(id, "invalid");
         }
@@ -156,7 +162,7 @@ public final class DatabaseSession implements AutoCloseable {
         var iterator = requests.values().iterator();
         while (iterator.hasNext()) {
             Request request = iterator.next();
-            if (!request.result.isDone() && now - request.start < TIMEOUT) continue;
+            if (!request.expired(pack) && !request.result.isDone() && now - request.start < TIMEOUT) continue;
             iterator.remove();
             if (!binding.equals(database.current(player))) {
                 refreshBinding();
@@ -180,6 +186,10 @@ public final class DatabaseSession implements AutoCloseable {
     private void finish(Request request) {
         Subscription sub = request.subscription;
         try {
+            if (request.expired(pack)) {
+                reject(request.id, "denied");
+                return;
+            }
             if (!request.result.isDone()) {
                 reject(request.id, "timeout");
                 return;

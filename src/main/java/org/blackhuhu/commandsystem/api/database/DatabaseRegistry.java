@@ -16,7 +16,9 @@ import java.util.function.Supplier;
  *
  * <p>数据库读取键统一写作 {@code 注册键:内部键}，区分大小写。以第一个冒号为界，
  * 两段都不得为空白。前缀精确匹配 {@link RegisterDatabase#key()}，剩余部分在该存储的路径树中
- * 按 {@link DataGetter#key()} 完整匹配。没有默认前缀。{@link Module#has}、{@link Module#get} 和 {@link Module#release}
+ * 按 {@link DataGetter#key()} 完整匹配。{@link FileModule} 直属子模块的读取方法也登记到父存储的树中。
+ * 子模块键仅在父模块上查找，不作为额外前缀或路径段。没有默认前缀。
+ * {@link Module#has}、{@link Module#get} 和 {@link Module#release}
  * 继续只接受注册键。相同注册键的读取、烘焙和直接访问共用当前范围内的同一个句柄。
  *
  * <p>{@code read("role:health", args, dirty)} 按 {@link DataGetter} 声明读取业务快照。

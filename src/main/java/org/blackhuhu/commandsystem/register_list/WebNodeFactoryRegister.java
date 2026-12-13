@@ -5,7 +5,7 @@ import net.neoforged.fml.loading.modscan.ModAnnotation;
 import net.neoforged.neoforge.common.util.Lazy;
 import net.neoforged.neoforgespi.language.ModFileScanData;
 import org.blackhuhu.commandsystem.api.AutoRegistry;
-import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
+import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.infrastructure.RegistrationFactory;
 import org.blackhuhu.commandsystem.version.VersionManager;

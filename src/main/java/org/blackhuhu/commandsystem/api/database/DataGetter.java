@@ -12,7 +12,8 @@ import java.lang.annotation.Target;
 import java.util.concurrent.CompletionStage;
 
 /**
- * {@link RegisterDatabase} 类下属的公开数据获取方法，随所属类选择版本。
+ * {@link RegisterDatabase} 存储或 {@link FileModule} 直属子模块的公开数据获取方法，随所属类选择版本。
+ * 子模块沿用父存储的前缀，方法在胜出的子模块实例上执行。
  * 注册桥以存储注册键为树根，按 {@link #key()} 的路径段登记方法。每个终点只对应一个方法。
  * 本地调用、请求桩和网络接收端都使用具体的完整读取键，例如 {@code role:10086/health}。
  * 需要 Java 实例的逻辑留在模块内部，
@@ -30,7 +31,8 @@ import java.util.concurrent.CompletionStage;
  * 在上述调用中得到 {@code id = "10086"}。与调用方传入的字段重名时拒绝读取。
  *
  * <p>本地文件处理方法由签名识别，声明为
- * {@code DataObject html(FileSource.Snapshot file)}，放在实现 {@link FileSource} 的存储上。
+ * {@code DataObject html(FileSource.Snapshot file)}，放在实现 {@link FileSource} 的存储
+ * 或 {@link FileModule} 的直属子模块上。子模块由父模块提供文件快照。
  * 例如 {@code @DataGetter(key = "pages/<name>.html", side = Side.CLIENT)}。
  * 调用 {@code database.read("pack:pages/main.html", empty, dirty)} 时传空参数对象，
  * 冒号后的具体路径即来源内的规范文件键。仅限 CLIENT 或 SERVER 本地方法。
@@ -107,6 +109,7 @@ public @interface DataGetter {
      * {@link Side#COMMON} 在服务端按账号读取，客户端登记只读请求桩。即使所属存储类在
      * 两端都有实例，跨端请求也只使用服务端实例。
      * 客户端类只能声明 CLIENT，服务端类可声明 SERVER 或 COMMON，两端共用的类可声明三者。
+     * 下属方法按直接声明它的类校验归属端。文件处理方法只允许 CLIENT 或 SERVER。
      * 与所属类归属端不兼容的组合在注册时拒绝。
      */
     Side side();

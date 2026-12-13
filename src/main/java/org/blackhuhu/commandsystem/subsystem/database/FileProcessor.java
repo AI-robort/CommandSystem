@@ -12,6 +12,7 @@ import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.util.Objects;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 
 /** 只描述一个处理方法。来源决定实际文件、权限、文件戳和持久指纹。 */
 record FileProcessor(String key, boolean bake, boolean preload, boolean persistent,
@@ -27,10 +28,10 @@ record FileProcessor(String key, boolean bake, boolean preload, boolean persiste
     }
 
     /** 内存按同一个烘焙器对象复用，磁盘按处理器、版本及本端协议隔离。 */
-    Cache.Baker<Snapshot, DataObject> bind(Module instance, DataObject initial, Runnable onMiss) {
+    Cache.Baker<Snapshot, DataObject> bind(Function<Snapshot, DataObject> process, DataObject initial, Runnable onMiss) {
         Cache.Baker<Snapshot, DataObject> baker = file -> {
             onMiss.run();
-            return process(instance, file);
+            return process.apply(file);
         };
         if (!persistent) return baker;
         DataObjectCodec codec = DataObjectContents.codecOf(initial).orElse(null);
