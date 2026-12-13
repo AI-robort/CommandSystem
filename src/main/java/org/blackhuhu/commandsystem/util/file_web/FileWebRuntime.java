@@ -1,11 +1,10 @@
-package org.blackhuhu.commandsystem.subsystem.database.file_web;
+package org.blackhuhu.commandsystem.util.file_web;
 
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNode;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
-import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -30,6 +29,22 @@ import java.util.function.Function;
 
 /** 每端一张图。节点按来源提供的身份共享，每个根独立维护上一次成功交付的路径集合。 */
 public final class FileWebRuntime implements AutoCloseable {
+    /** 由宿主提供当前绑定的读取和监听能力。文件网只持有当前会话，不接触账号和物理目录。 */
+    public interface Session {
+        boolean valid();
+        Object scope();
+        BooleanSupplier bind(String key);
+        Graph beginFileGraph(DirtyMarkTransfer dirty, BooleanSupplier bound);
+        CompletionStage<FileSource.Snapshot> readFile(String key, DirtyMarkTransfer dirty, BooleanSupplier bound);
+        void unwatchFile(String path, DirtyMarkTransfer dirty, BooleanSupplier bound);
+    }
+
+    /** 单个文件交付成功不能代替整组图发布。 */
+    public interface Graph {
+        boolean current();
+        boolean published();
+    }
+
     private static final int MAX_NODES = 4096;
     private static final int MAX_IMPORTS = 256;
     private static final System.Logger LOGGER = System.getLogger(FileWebRuntime.class.getName());
@@ -45,7 +60,7 @@ public final class FileWebRuntime implements AutoCloseable {
 
     /** 不强持有脏标记。即使其他根更新了共享节点，也不能提前丢弃本根的旧订阅。 */
     private static final class Root {
-        final FileWebImpl access;
+        final FileWebView access;
         final String key;
         final BooleanSupplier bound;
         final CompletableFuture<Void> ended = new CompletableFuture<>();
@@ -54,7 +69,7 @@ public final class FileWebRuntime implements AutoCloseable {
         boolean busy;
         boolean releasing;
 
-        Root(FileWebImpl access, String key) {
+        Root(FileWebView access, String key) {
             this.access = access;
             this.key = key;
             bound = access.database.bind(key);
@@ -88,7 +103,7 @@ public final class FileWebRuntime implements AutoCloseable {
         if (closed) throw new IllegalStateException("文件网已关闭");
     }
 
-    synchronized Optional<WebNode<?>> find(FileWebImpl access, String path) {
+    synchronized Optional<WebNode<?>> find(FileWebView access, String path) {
         checkOpen();
         String key = FileKey.normalize(path);
         for (Root root : roots.values()) {
@@ -113,7 +128,7 @@ public final class FileWebRuntime implements AutoCloseable {
         return factory;
     }
 
-    <R> CompletionStage<R> retain(FileWebImpl access, String path, Class<?> type, DirtyMarkTransfer dirty,
+    <R> CompletionStage<R> retain(FileWebView access, String path, Class<?> type, DirtyMarkTransfer dirty,
                                   Function<FileNode<?>, R> result) {
         Objects.requireNonNull(dirty);
         String key = FileKey.normalize(path);
@@ -124,13 +139,13 @@ public final class FileWebRuntime implements AutoCloseable {
         return start(access, key, null, dirty, result);
     }
 
-    <T> CompletionStage<WebNode.Snapshot<T>> read(FileWebImpl access, WebNode<T> node, DirtyMarkTransfer dirty) {
+    <T> CompletionStage<WebNode.Snapshot<T>> read(FileWebView access, WebNode<T> node, DirtyMarkTransfer dirty) {
         Objects.requireNonNull(dirty);
         Objects.requireNonNull(node);
         return start(access, null, node, dirty, current -> node.read(dirty));
     }
 
-    private <R> CompletionStage<R> start(FileWebImpl access, String key, WebNode<?> held,
+    private <R> CompletionStage<R> start(FileWebView access, String key, WebNode<?> held,
                                           DirtyMarkTransfer dirty, Function<FileNode<?>, R> result) {
         Load<R> load;
         synchronized (this) {
@@ -167,7 +182,7 @@ public final class FileWebRuntime implements AutoCloseable {
         final Map<String, Plan> paths = new LinkedHashMap<>();
         final Map<FileSource.Identity, Plan> plans = new IdentityHashMap<>();
         final Map<FileSource.Identity, Parsing> owned = new IdentityHashMap<>();
-        final DatabaseRegistryImpl.FileGraph graph;
+        final Graph graph;
         String currentKey;
 
         Load(Root root, DirtyMarkTransfer dirty, boolean retain, Function<FileNode<?>, R> result) {
@@ -346,7 +361,7 @@ public final class FileWebRuntime implements AutoCloseable {
         }
     }
 
-    void release(FileWebImpl access, WebNode<?> node, DirtyMarkTransfer dirty) {
+    void release(FileWebView access, WebNode<?> node, DirtyMarkTransfer dirty) {
         Objects.requireNonNull(dirty);
         Objects.requireNonNull(node);
         Root root;

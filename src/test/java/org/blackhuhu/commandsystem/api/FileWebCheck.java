@@ -10,11 +10,11 @@ import org.blackhuhu.commandsystem.api.database.file_web.WebNode;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+import org.blackhuhu.commandsystem.auto_register.file_web.FileWebImpl;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebImpl;
-import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebRuntime;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.util.file_web.FileWebRuntime;
 
 import java.io.IOException;
 import java.util.HashMap;

@@ -78,10 +78,17 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     }
 
     @Override public List<String> fileKeys() {
+        return fileKeys(ignored -> Optional.empty());
+    }
+
+    List<String> fileKeys(Function<String, Optional<Set<String>>> children) {
         check();
         if (files == null) return List.of();
         try {
-            var paths = files.fileKeys();
+            var paths = files.fileKeys(folder -> {
+                check();
+                return children.apply(folder);
+            });
             check();
             return paths;
         } catch (IOException failure) {

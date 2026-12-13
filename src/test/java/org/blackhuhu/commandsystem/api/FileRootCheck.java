@@ -15,15 +15,15 @@ import org.blackhuhu.commandsystem.api.database.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.database.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.database.file_web.FileWebReader;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNodeFactory;
+import org.blackhuhu.commandsystem.auto_register.command_system.CommandSystemImpl;
+import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackImpl;
+import org.blackhuhu.commandsystem.auto_register.file_web.FileWebImpl;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.database.command_system.CommandSystemImpl;
-import org.blackhuhu.commandsystem.subsystem.database.control_pack.ControlPackImpl;
-import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebImpl;
-import org.blackhuhu.commandsystem.subsystem.database.file_web.FileWebRuntime;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
+import org.blackhuhu.commandsystem.util.file_web.FileWebRuntime;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -69,6 +69,7 @@ public final class FileRootCheck {
                     Files.writeString(pack.resolve(name + ".txt"), name);
                 }
                 ordinaryFiles(local, root);
+                pathPreload(server);
                 fileWebSwitch(server);
                 controlPacks(server, root);
             }
@@ -112,6 +113,29 @@ public final class FileRootCheck {
                 && stamp.same(files.stamp()), "内容更新只改变文件戳，保留已交付快照");
         confirm(db, mark);
         db.unwatchFile("command_system:ui/main.txt", mark);
+    }
+
+    private static void pathPreload(ServerDatabaseRegistryImpl server) throws Exception {
+        var warmed = new CompletableFuture<String>();
+        var calls = new AtomicInteger();
+        server.registerFileProcessor("controlPack:pages/<name>.html", true, true, false, 1, "test",
+                (instance, file) -> {
+                    calls.incrementAndGet();
+                    String body = text(file);
+                    warmed.complete(body);
+                    return EMPTY.with("body", body);
+                });
+        UUID player = UUID.randomUUID(), account = UUID.randomUUID();
+        server.putAccount(account, EMPTY.with("playerId", player).with("accountId", account)
+                .with(ControlPack.ACCOUNT_FIELD, "A"));
+        var db = server.forPlayer(player);
+        db.get(ControlPack.KEY, ControlPack.class).orElseThrow();
+        check(get(warmed).equals("A"), "内建文件来源首次就绪时应从当前授权包预热");
+        check(get(db.read(PAGE, EMPTY)).getString("body").equals("A") && calls.get() == 1,
+                "具体路径与目录预热共用同一份结果");
+        db.selectControlPack("B");
+        check(get(db.read(PAGE, EMPTY)).getString("body").equals("B") && calls.get() == 2,
+                "换包复用路径规则，不能复用原包的同名内容");
     }
 
     private static void fileWebSwitch(ServerDatabaseRegistryImpl server) throws Exception {

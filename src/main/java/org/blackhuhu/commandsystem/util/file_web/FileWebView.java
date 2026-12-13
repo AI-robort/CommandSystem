@@ -1,52 +1,39 @@
-package org.blackhuhu.commandsystem.subsystem.database.file_web;
+package org.blackhuhu.commandsystem.util.file_web;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
-import org.blackhuhu.commandsystem.api.database.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.database.file_web.FileWebReader;
 import org.blackhuhu.commandsystem.api.database.file_web.WebNode;
-import org.blackhuhu.commandsystem.api.util.version.Version;
-import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
-import java.util.function.BooleanSupplier;
 
 /** 同端共享文件图。每次对外提供的视图固定使用请求时的数据库绑定。 */
-@Version("1.0.0")
-@RegisterDatabase(key = FileWeb.KEY, side = Side.COMMON)
-public final class FileWebImpl implements FileWebReader {
+public abstract class FileWebView implements FileWebReader {
     private final FileWebRuntime web;
-    final DatabaseRegistryImpl.FileSession database;
-    final BooleanSupplier valid;
+    final FileWebRuntime.Session database;
     final Object scope;
 
     /** 注册表中持有的无状态实例，不授予文件访问权限。 */
-    public FileWebImpl() {
+    protected FileWebView() {
         web = null;
         database = null;
-        valid = () -> false;
         scope = null;
     }
 
-    private FileWebImpl(FileWebRuntime web, DatabaseRegistryImpl database) {
+    protected FileWebView(FileWebRuntime web, FileWebRuntime.Session database) {
+        if (web == null) throw new IllegalStateException("数据库尚未装配文件网");
         this.web = web;
-        this.database = database.new FileSession();
-        valid = this.database.valid;
-        scope = this.database.scope;
+        this.database = Objects.requireNonNull(database);
+        scope = database.scope();
         checkAccess();
     }
 
-    public FileWebImpl bound(FileWebRuntime runtime, DatabaseRegistryImpl database) {
-        if (runtime == null) throw new IllegalStateException("数据库尚未装配文件网");
-        return new FileWebImpl(runtime, database);
-    }
+    public abstract FileWebView bound(FileWebRuntime runtime, FileWebRuntime.Session database);
 
-    void checkAccess() {
-        if (!valid.getAsBoolean()) throw new SecurityException("文件网绑定已失效");
+    final void checkAccess() {
+        if (database == null || !database.valid()) throw new SecurityException("文件网绑定已失效");
     }
 
     @Override

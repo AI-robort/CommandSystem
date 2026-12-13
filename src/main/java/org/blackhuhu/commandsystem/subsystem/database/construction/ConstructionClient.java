@@ -34,7 +34,7 @@ public final class ConstructionClient {
         this.binding = binding;
     }
 
-    synchronized List<Site> visible(DirtyMarkTransfer dirty) {
+    public synchronized List<Site> visible(DirtyMarkTransfer dirty) {
         listeners.add(dirty);
         return binding.get() == tag ? published : List.of();
     }

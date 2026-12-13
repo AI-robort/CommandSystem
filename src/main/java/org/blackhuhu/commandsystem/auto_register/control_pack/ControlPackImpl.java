@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.subsystem.database.control_pack;
+package org.blackhuhu.commandsystem.auto_register.control_pack;
 
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;

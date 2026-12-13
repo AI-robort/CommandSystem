@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.subsystem.database.file_web;
+package org.blackhuhu.commandsystem.util.file_web;
 
 import java.util.ArrayDeque;
 import java.util.regex.Pattern;

@@ -38,8 +38,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class PatternGetterCheck {
     private static final DataObject EMPTY = DataObjectTypeRegister.builtins().create().builder().build();
     private static final String MAIN = "pages/main.html";
-    private static final String HELP = "pages/help/index.html";
-    private static final String PATTERN = "pages/.*[.]html";
+    private static final String HELP = "pages/help/deep/index.html";
+    private static final String PREVIEW = "pages/help/cover.html";
+    private static final String LENGTH = "pages/help/info.html";
+    private static final String PLAIN = "texts/readme.txt";
+    private static final List<String> INVALID = List.of("other/pages/main.html", "pages/main.html.bak",
+            "pages/.html", "pages//main.html", "pages/./main.html", "pages/../main.html",
+            "pages/a\\b.html", "texts/nested/readme.txt");
     private static final AtomicInteger VERSIONS = new AtomicInteger();
     private static final AtomicInteger CREATED = new AtomicInteger();
     private static Cache currentCache;
@@ -141,11 +146,13 @@ public final class PatternGetterCheck {
             CREATED.incrementAndGet();
             files.put(MAIN, new Asset(MAIN, "home"));
             files.put(HELP, new Asset(HELP, "help"));
-            files.put("other/pages/main.html", new Asset("other/pages/main.html", "wrong prefix"));
-            files.put("pages/main.html.bak", new Asset("pages/main.html.bak", "wrong suffix"));
+            files.put(PREVIEW, new Asset(PREVIEW, "cover"));
+            files.put(LENGTH, new Asset(LENGTH, "info"));
+            files.put(PLAIN, new Asset(PLAIN, "readme"));
+            for (String key : INVALID) files.put(key, new Asset(key, "ignored"));
         }
 
-        @Override public Iterable<String> fileKeys() { return List.copyOf(files.keySet()); }
+        @Override public Iterable<String> fileKeys() { return files.keySet().stream().sorted().toList(); }
 
         @Override public CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty) {
             var asset = files.get(key);
@@ -169,7 +176,7 @@ public final class PatternGetterCheck {
         }
 
         @Bake
-        @DataGetter(key = "html", pattern = PATTERN, side = Side.CLIENT)
+        @DataGetter(key = "pages/**/<name>.html", side = Side.CLIENT)
         private DataObject html(Snapshot file) {
             html.incrementAndGet();
             Pause gate = pause;
@@ -180,20 +187,20 @@ public final class PatternGetterCheck {
         }
 
         @Bake(preload = false)
-        @DataGetter(key = "preview", pattern = PATTERN, side = Side.CLIENT)
+        @DataGetter(key = PREVIEW, side = Side.CLIENT)
         private DataObject preview(Snapshot file) {
             preview.incrementAndGet();
             return EMPTY.with("body", "preview " + new String(file.bytes(), UTF_8));
         }
 
         @Bake(preload = false, persistent = false)
-        @DataGetter(key = "length", pattern = PATTERN, side = Side.CLIENT)
+        @DataGetter(key = "pages/help/<name>.html", side = Side.CLIENT)
         private DataObject length(Snapshot file) {
             length.incrementAndGet();
             return EMPTY.with("size", file.bytes().length);
         }
 
-        @DataGetter(key = "plain", pattern = PATTERN, side = Side.CLIENT)
+        @DataGetter(key = "texts/<name>.txt", side = Side.CLIENT)
         private DataObject plain(Snapshot file) {
             plain.incrementAndGet();
             return EMPTY.with("body", new String(file.bytes(), UTF_8));
@@ -207,7 +214,7 @@ public final class PatternGetterCheck {
     }
 
     public static void main(String[] args) throws Exception {
-        var game = Files.createTempDirectory("pattern-getter-");
+        var game = Files.createTempDirectory("path-getter-");
         try {
             FMLPaths.loadAbsolutePaths(game);
             run(false);
@@ -237,33 +244,40 @@ public final class PatternGetterCheck {
             var main = source.files.get(MAIN);
             check(source.html.get() == 2 * misses && main.loads.get() == misses
                     && source.files.get(HELP).loads.get() == misses, "仅首次启动解析匹配文件，重开直接复用成品");
-            check(source.preview.get() == 0 && source.length.get() == 0, "关闭预热的处理方法只能按需执行");
-            var args = EMPTY.with("path", MAIN);
-            for (var invalid : List.of(EMPTY, args.with("extra", true), EMPTY.with("path", 17),
-                    EMPTY.with("path", "other/pages/main.html"), EMPTY.with("path", "pages/main.html.bak"))) {
-                reject(db.read("asset:html", invalid));
+            var preview = source.files.get(PREVIEW);
+            var length = source.files.get(LENGTH);
+            var plain = source.files.get(PLAIN);
+            check(source.preview.get() == 0 && source.length.get() == 0 && source.plain.get() == 0
+                    && preview.loads.get() == 0 && length.loads.get() == 0 && plain.loads.get() == 0,
+                    "具体方法关闭预热时不能落回递归模板预热");
+            reject(db.read(main.key(), EMPTY.with("path", MAIN)));
+            reject(db.read(main.key(), EMPTY.with("extra", true)));
+            for (String invalid : INVALID) {
+                var file = source.files.get(invalid);
+                reject(db.read(file.key(), EMPTY));
+                check(file.loads.get() == 0, "预热和读取都必须完整匹配规范路径 " + invalid);
             }
-            check(source.files.get("other/pages/main.html").loads.get() == 0
-                    && source.files.get("pages/main.html.bak").loads.get() == 0, "预热和读取都必须完整匹配路径");
             var mark = new DirtyMarkTransfer();
-            check(get(db.read("asset:html", args, mark)).getString("body").equals("home")
-                    && source.html.get() == 2 * misses && main.watching(mark), "成品命中仍登记原标记");
-            check(get(db.read("asset:preview", args)).getString("body").equals("preview home")
-                    && source.preview.get() == misses && main.loads.get() == misses, "同文件的两种持久成品分别命中");
-            check(get(db.read("asset:length", args)).getInt("size") == 4
-                    && get(db.read("asset:length", args)).getInt("size") == 4
-                    && source.length.get() == 1 && main.loads.get() == 1, "关闭持久化后每次启动只计算一次");
+            check(get(db.read(main.key(), EMPTY, mark)).getString("body").equals("home")
+                    && get(db.read("asset:" + HELP, EMPTY)).getString("body").equals("help")
+                    && source.html.get() == 2 * misses && main.watching(mark),
+                    "零层和多层目录都应复用递归模板的预热结果，命中仍登记原标记");
+            check(get(db.read(preview.key(), EMPTY)).getString("body").equals("preview cover")
+                    && source.preview.get() == misses && preview.loads.get() == misses, "固定路径优先并按需持久化");
+            check(get(db.read(length.key(), EMPTY)).getInt("size") == 4
+                    && get(db.read(length.key(), EMPTY)).getInt("size") == 4
+                    && source.length.get() == 1 && length.loads.get() == 1, "单层参数优先，关闭持久化后每次启动只计算一次");
             check(new String(get(db.readFile(main.key(), null)).bytes(), UTF_8).equals("home"), "文件入口仍返回原文");
             db.unwatchFile(main.key(), mark);
             check(!main.watching(mark), "通过完整文件键解除处理方法的监听");
-            check(get(db.read("asset:plain", args, mark)).getString("body").equals("home")
-                    && get(db.read("asset:plain", args)).getString("body").equals("home")
-                    && source.plain.get() == 2 && main.watching(mark), "不标注 Bake 时每次处理原文并保留监听");
-            source.files.put("pages/alias.html", main);
-            get(db.read("asset:plain", EMPTY.with("path", "pages/alias.html"), mark));
-            db.unwatchFile("asset:pages/alias.html", mark);
-            check(main.watching(mark), "处理方法返回结果后仍按原文身份合并路径别名");
-            db.unwatchFile(main.key(), mark);
+            check(get(db.read(plain.key(), EMPTY, mark)).getString("body").equals("readme")
+                    && get(db.read(plain.key(), EMPTY)).getString("body").equals("readme")
+                    && source.plain.get() == 2 && plain.watching(mark), "不标注 Bake 时每次处理原文并保留监听");
+            source.files.put("texts/alias.txt", plain);
+            get(db.read("asset:texts/alias.txt", EMPTY, mark));
+            db.unwatchFile("asset:texts/alias.txt", mark);
+            check(plain.watching(mark), "处理方法返回结果后仍按原文身份合并路径别名");
+            db.unwatchFile(plain.key(), mark);
             if (!reopened) {
                 changes(db, source);
                 concurrent(db, source);
@@ -275,32 +289,31 @@ public final class PatternGetterCheck {
         var added = new Asset("pages/late.html", "new");
         source.files.put(added.path, added);
         var mark = new DirtyMarkTransfer();
-        var args = EMPTY.with("path", added.path);
-        check(added.loads.get() == 0 && get(db.read("asset:html", args, mark)).getString("body").equals("new")
+        check(added.loads.get() == 0 && get(db.read(added.key(), EMPTY, mark)).getString("body").equals("new")
                 && source.html.get() == 3, "预热后新增的文件首次请求时补烘");
         added.write("!");
         check(mark.isDirty() && source.html.get() == 3, "变更只置脏，不主动重算");
-        reject(db.read("asset:html", args, mark));
+        reject(db.read(added.key(), EMPTY, mark));
         check(added.watching(mark) && !db.markCleanIfCurrent(mark) && mark.isDirty(), "处理失败保留订阅且不能确认");
         added.write("fixed");
-        check(get(db.read("asset:html", args, mark)).getString("body").equals("fixed")
+        check(get(db.read(added.key(), EMPTY, mark)).getString("body").equals("fixed")
                 && mark.isDirty() && db.markCleanIfCurrent(mark) && !mark.isDirty(), "恢复后重算并由调用方确认");
-        get(db.read("asset:preview", args, mark));
+        get(db.readFile(added.key(), mark));
         added.write("changed");
-        get(db.read("asset:html", args, mark));
-        check(!db.markCleanIfCurrent(mark) && mark.isDirty(), "同文件另一份成品尚未交付，不能置净");
-        get(db.read("asset:preview", args, mark));
-        check(db.markCleanIfCurrent(mark) && !mark.isDirty(), "同一标记的两种成品均已更新");
+        get(db.read(added.key(), EMPTY, mark));
+        check(!db.markCleanIfCurrent(mark) && mark.isDirty(), "同一标记订阅的原文尚未交付，不能置净");
+        get(db.readFile(added.key(), mark));
+        check(db.markCleanIfCurrent(mark) && !mark.isDirty(), "原文和处理结果均已更新");
         db.unwatchFile(added.key(), mark);
         added.write("ignored");
         check(!mark.isDirty(), "解除后停止转发文件变化");
 
         added.write("!");
-        get(db.read("asset:plain", args, mark));
-        reject(db.read("asset:html", args, mark));
+        get(db.readFile(added.key(), mark));
+        reject(db.read(added.key(), EMPTY, mark));
         check(!db.markCleanIfCurrent(mark), "首次处理失败不能确认当轮");
         added.write("plain only");
-        get(db.read("asset:plain", args, mark));
+        get(db.readFile(added.key(), mark));
         check(db.markCleanIfCurrent(mark), "首次失败的新方法不应阻止原有订阅的下一轮确认");
         db.unwatchFile(added.key(), mark);
     }
@@ -308,15 +321,14 @@ public final class PatternGetterCheck {
     private static void concurrent(DatabaseRegistryImpl db, Source source) throws Exception {
         var asset = new Asset("pages/shared.html", "first");
         source.files.put(asset.path, asset);
-        var args = EMPTY.with("path", asset.path);
         var a = new DirtyMarkTransfer();
         var b = new DirtyMarkTransfer();
         int before = source.html.get();
         var gate = new Pause();
         source.pause = gate;
-        var left = db.read("asset:html", args, a);
+        var left = db.read(asset.key(), EMPTY, a);
         get(gate.entered);
-        var right = db.read("asset:html", args, b);
+        var right = db.read(asset.key(), EMPTY, b);
         check(!left.toCompletableFuture().isDone() && !right.toCompletableFuture().isDone(), "两个请求同时等待成品");
         gate.resume.complete(null);
         check(get(left).getString("body").equals("first") && get(right).getString("body").equals("first")
@@ -327,14 +339,14 @@ public final class PatternGetterCheck {
         check(a.isDirty() && b.isDirty(), "合并计算后两个调用方都应收到变化");
         var delayed = new Pause();
         source.pause = delayed;
-        var stale = db.read("asset:html", args, a);
+        var stale = db.read(asset.key(), EMPTY, a);
         get(delayed.entered);
         asset.write("latest");
         source.pause = null;
         delayed.resume.complete(null);
         reject(stale);
         check(!db.markCleanIfCurrent(a) && a.isDirty(), "处理中被替换的旧结果不得确认");
-        check(get(db.read("asset:html", args, a)).getString("body").equals("latest")
+        check(get(db.read(asset.key(), EMPTY, a)).getString("body").equals("latest")
                 && db.markCleanIfCurrent(a) && !a.isDirty() && b.isDirty(), "重试只交付最新版本并独立确认");
         db.unwatchFile(asset.key(), a);
         db.unwatchFile(asset.key(), b);

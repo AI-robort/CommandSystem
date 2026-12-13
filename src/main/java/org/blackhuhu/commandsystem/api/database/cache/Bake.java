@@ -14,18 +14,19 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * 在 {@link RegisterDatabase} 存储中声明自动烘焙。与 {@link DataGetter} 同用时，
- * 直接把带 {@link DataGetter#pattern()} 的文件处理方法作为烘焙器。
+ * 直接把接收文件快照的处理方法作为烘焙器。路径模板见 {@link DataGetter#key()}。
  * 数据库自动传入文件快照，命中成品时跳过方法体，仍由来源登记监听并校验绑定和版本。
  * 同一实例的预热和实际读取共用烘焙器。首次就绪后只枚举当前来源已授权的文件，
- * 只处理完整匹配项，后续新增或修改的文件按需补烘。该方法可在后台并发调用。
+ * 每个文件仅预热实际读取会命中且启用预热的方法。后续新增或修改的文件按需补烘。
+ * 该方法可在后台并发调用。
  *
  * <p>单独使用时，仍接受形如 {@code CompletionStage<Void> prepare(Cache cache)} 的实例方法，方法名不限。
  * 参数为 {@link DatabaseRegistry#cache()}。方法向 {@link Cache#bake} 提交本实例所需的产物，
  * 耗时的计算交给 {@link Cache.Baker}，仅在缓存未命中时执行。返回阶段须覆盖本次全部工作。
  *
  * <p>随所属类按逻辑端和版本选取。扫描只索引胜出类的方法声明，不为烘焙加载或构造存储。
- * 静态方法、参数不符、返回原始 {@link CompletionStage} 或其他结果类型，以及没有声明
- * 文件匹配范围的普通业务 Getter 均拒绝登记。烘焙函数不对网络公开。
+ * 静态方法、参数不符、返回原始 {@link CompletionStage} 或其他结果类型，以及标注烘焙的
+ * 普通业务 Getter 均拒绝登记。烘焙函数不对网络公开。
  *
  * <p>新实例构造并首次完成 {@link Module#init} 后，数据库只为这个实例启动一轮烘焙，
  * 在句柄就绪后、锁外通过 {@link ModuleHandle#invoke} 对每个独立预热方法各调用一次，

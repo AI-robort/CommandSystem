@@ -33,7 +33,8 @@ import java.util.concurrent.CompletionStage;
  */
 public interface FileSource {
     /**
-     * 可以列出文件的来源。由数据库在后台按实例枚举，复用 {@link DataGetter#pattern()} 筛选预热项。
+     * 可以列出文件的来源。数据库在后台按实例枚举，预热与读取共用 {@link DataGetter#key()} 的匹配规则。
+     * 内建目录来源按预热模板选择要进入的目录。仅提供完整列表的来源按同一棵树逐项匹配。
      * 不提供列表的来源仍可按需读取和烘焙。枚举不加载正文、不注册监听。
      */
     interface Indexed extends FileSource {

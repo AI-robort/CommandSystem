@@ -10,6 +10,7 @@ import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
+import org.blackhuhu.commandsystem.subsystem.database.path.PathTree;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -21,8 +22,10 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -159,9 +162,12 @@ public final class FileSourcesCheck {
             if (length > 0 && length < buffer.length) {
                 String alias = Path.of(new String(buffer, 0, length)).getFileName().toString();
                 expect(SecurityException.class, () -> ordinary.watchPath(alias + "/other/ui/page.txt"));
+                check(ordinary.fileKeys(folder -> Optional.of(Set.of(alias))).isEmpty());
             }
         }
         check(pack.fileKeys().equals(List.of("ui/page.txt")) && pack.watchPath("ui/page.txt").equals(page));
+        check(pack.fileKeys(folder -> Optional.of(Set.of(folder.isEmpty() ? "ui" : "page.txt")))
+                .equals(List.of("ui/page.txt")));
         var a = pack.source("pack:ui/page.txt");
         var b = FileSources.openRoot(base, "other").source("pack:ui/page.txt");
         check(!a.key().equals(b.key()));
@@ -173,7 +179,56 @@ public final class FileSourcesCheck {
             baked(cache, a, recipe, "same", 1);
             baked(cache, b, recipe, "same", 2);
         }
+        prunedScan(base, ordinary);
         localLinks(base, ordinary, secret);
+    }
+
+    private static void prunedScan(Path base, FileSources files) throws IOException {
+        Files.writeString(Files.createDirectories(base.resolve("ui/help/pages")).resolve("index.html"), "html");
+        Files.writeString(Files.createDirectories(base.resolve("other/nested")).resolve("ignored.txt"), "skip");
+
+        check(files.fileKeys(folder -> Optional.of(Set.of())).isEmpty());
+        var visited = new HashSet<String>();
+        var fixed = files.fileKeys(folder -> {
+            check(visited.add(folder));
+            return switch (folder) {
+                case "" -> Optional.of(Set.of("ui", "UI", "absent", "cache", "controlpacks", "CACHE", "AUX"));
+                case "ui" -> Optional.of(Set.of("x.txt", "X.txt", "missing.html"));
+                default -> throw new AssertionError("不应进入未指定或未授权的目录 " + folder);
+            };
+        });
+        check(visited.equals(Set.of("", "ui")) && fixed.equals(List.of("ui/x.txt")));
+
+        // 固定子项不可绕过逐层选择，即使拼出的完整路径本来允许读取。
+        check(files.fileKeys(folder -> Optional.of(Set.of("", ".", "..", "ui/x.txt", "ui\\x.txt",
+                "ui/../a.zip", base.resolve("a.zip").toAbsolutePath().toString()))).isEmpty());
+
+        visited.clear();
+        var mixed = files.fileKeys(folder -> {
+            check(visited.add(folder));
+            return switch (folder) {
+                case "", "ui" -> Optional.empty();
+                case "ui/help" -> Optional.of(Set.of("pages"));
+                case "ui/help/pages" -> Optional.of(Set.of("index.html"));
+                case "other" -> Optional.of(Set.of());
+                default -> throw new AssertionError("不应枚举已剪枝的目录 " + folder);
+            };
+        });
+        check(visited.equals(Set.of("", "ui", "ui/help", "ui/help/pages", "other")));
+        check(mixed.equals(List.of("a.zip", "ui/help/pages/index.html", "ui/x.txt")));
+        check(files.fileKeys().contains("other/nested/ignored.txt"));
+
+        var tree = new PathTree<String>();
+        tree.register("ui/x.txt", "fixed", true);
+        tree.register("other/**/<name>.txt", "lazy", false);
+        check(tree.children("").orElseThrow().equals(Set.of("ui")));
+        check(files.fileKeys(tree::children).equals(List.of("ui/x.txt")));
+        tree.register("<dir>/help/**/<name>.html", "recursive", true);
+        check(tree.children("").isEmpty());
+        check(tree.children("ui").orElseThrow().equals(Set.of("x.txt", "help")));
+        check(tree.children("other/nested").orElseThrow().isEmpty());
+        check(files.fileKeys(tree::children).stream().filter(path -> tree.find(path) != null).toList()
+                .equals(List.of("ui/help/pages/index.html", "ui/x.txt")));
     }
 
     private static void localLinks(Path base, FileSources files, Path secret) throws IOException {
@@ -192,6 +247,7 @@ public final class FileSourcesCheck {
             expect(SecurityException.class, () -> files.watchPath("ui/other.txt"));
             expect(SecurityException.class, () -> files.source("local:ui/other.txt"));
             check(!files.fileKeys().contains("ui/other.txt"));
+            check(files.fileKeys(folder -> Optional.of(Set.of(folder.isEmpty() ? "ui" : "other.txt"))).isEmpty());
             Files.delete(link);
         }
 
@@ -204,6 +260,7 @@ public final class FileSourcesCheck {
         }
         expect(SecurityException.class, () -> files.watchPath("shortcut/private.txt"));
         check(!files.fileKeys().contains("shortcut/private.txt"));
+        check(files.fileKeys(folder -> Optional.of(Set.of(folder.isEmpty() ? "shortcut" : "private.txt"))).isEmpty());
         Path pack = Files.createDirectory(base.resolve("controlpacks/temp"));
         Path file = Files.writeString(pack.resolve("private.txt"), "ok");
         var selected = FileSources.openRoot(base, "temp");

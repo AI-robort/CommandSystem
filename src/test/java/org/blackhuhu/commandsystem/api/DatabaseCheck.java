@@ -8,11 +8,11 @@ import org.blackhuhu.commandsystem.api.database.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackImpl;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DirtyListeners;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.database.control_pack.ControlPackImpl;
 import org.blackhuhu.commandsystem.subsystem.database.server.DatabaseSession;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
@@ -97,6 +97,7 @@ public final class DatabaseCheck {
         accounts();
         cacheBindings();
         network();
+        networkPaths();
         accountBindings();
         packBindings();
         duringFirstRead();
@@ -291,6 +292,7 @@ public final class DatabaseCheck {
             client = new ClientDatabaseRegistryImpl(CODEC, packet -> toServer.add(CODEC.encode(packet)));
             session = new DatabaseSession(server, player, CODEC, packet -> toClient.add(CODEC.encode(packet)));
             client.registerProxy("role:health", true);
+            client.registerProxy("role:<id>/health", true);
             client.registerProxy("role:armor", true);
             client.registerProxy("role:wait", false);
             client.registerProxy("role:id", false);
@@ -369,6 +371,51 @@ public final class DatabaseCheck {
         check(server.forPlayer(player).release("role"), "断开后服务端立即解除订阅占用");
         link.client.close();
         server.close();
+    }
+
+    private static void networkPaths() {
+        try (var server = new ServerDatabaseRegistryImpl()) {
+            server.registerDatabaseMethod("role", () -> Role.class);
+            for (String invalid : new String[]{"/x", "x/", "x//y", "./x", "x/../y", "x\\y", "<>/x",
+                    "<a.b>/x", "<id>/<id>", "**/x/**/y", "x/**"}) {
+                reject(IllegalArgumentException.class, () -> server.registerDataGetter("role:" + invalid, Role::identity));
+            }
+            server.registerDataGetter("role:<id>/health", Role::health);
+            reject(IllegalArgumentException.class, () -> server.registerDataGetter("role:<name>/health", Role::identity));
+            server.registerDataGetter("role:admin/health", Role::identity);
+            server.exposeCommon("role:<id>/health");
+            server.init(EMPTY);
+            UUID player = UUID.randomUUID(), id = UUID.randomUUID();
+            server.putAccount(id, account(player, id));
+            var link = new Link(server, player);
+            try (var client = link.client; var session = link.session) {
+                int before = CREATED.get();
+                var forbidden = client.read("role:admin/health", EMPTY);
+                link.pump();
+                reject(SecurityException.class, () -> result(forbidden));
+                check(CREATED.get() == before, "私有固定路径优先，不能回退到公开模板或加载存储");
+
+                var args = EMPTY.with("detail", true);
+                var a = new DirtyMarkTransfer();
+                var b = new DirtyMarkTransfer();
+                var first = client.read("role:01/health", args, a);
+                var packet = CODEC.decode(link.toServer.getFirst());
+                check(packet.getString("key").equals("role:01/health")
+                        && packet.getObject("args").values().equals(args.values()), "代理只传具体路径和原始参数");
+                var second = client.read("role:02/health", args, b);
+                var repeated = client.read("role:01/health", args, a);
+                link.pump();
+                check(result(first).getString("id").equals("01") && result(second).getString("id").equals("02")
+                        && result(repeated).getBoolean("detail"), "服务端按具体路径注入参数");
+                var source = role(server.forPlayer(player));
+                check(source.healthChanges.size() == 2, "相同模板下的不同路径独立订阅，重复读取共享订阅");
+                source.changeHealth(75);
+                session.tick();
+                check(link.toClient.size() == 2, "两个已公开的具体路径各自通知变更");
+                link.pump();
+                check(a.markClean() && b.markClean(), "两条路径的监听均收到通知");
+            }
+        }
     }
 
     private static void accountBindings() {

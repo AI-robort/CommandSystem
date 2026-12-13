@@ -18,6 +18,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -29,10 +30,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
@@ -96,23 +100,37 @@ final class FileSources {
 
     /** 不跟随链接，不读取正文或展开归档。私有子树在打开目录之前排除。 */
     List<String> fileKeys() throws IOException {
+        return fileKeys(ignored -> Optional.empty());
+    }
+
+    /** 根目录传空串。动态分支列当前目录，固定分支只探测指定子项，空集合跳过整棵子树。 */
+    List<String> fileKeys(Function<String, Optional<Set<String>>> children) throws IOException {
         if (base == null) throw new IllegalStateException("需要本地文件根");
         var pending = new ArrayDeque<Path>();
         var keys = new ArrayList<String>();
         pending.add(root);
         while (!pending.isEmpty()) {
             Path folder = pending.removeFirst();
+            var names = children.apply(relativeKey(folder));
+            if (names.isPresent() && names.get().isEmpty()) continue;
             try {
                 checkedLocal(folder, false);
-                try (var children = Files.newDirectoryStream(folder)) {
-                    for (Path file : children) {
-                        if (!validName(file.getFileName().toString()) || privatePath(file)) continue;
+                if (names.isPresent()) {
+                    for (String name : names.get()) {
+                        if (!validName(name)) continue;
                         try {
-                            BasicFileAttributes attrs = localAttributes(file);
-                            if (attrs.isDirectory()) pending.add(file);
-                            else if (attrs.isRegularFile()) keys.add(root.relativize(file).toString().replace('\\', '/'));
-                        } catch (SecurityException | NoSuchFileException | AccessDeniedException ignored) {
-                            // 跳过链接、重解析点和刚刚消失的文件。
+                            Path file = folder.resolve(name);
+                            if (!privatePath(file)) scanChild(file, true, pending, keys);
+                        } catch (InvalidPathException ignored) {
+                            // 本机文件系统不能表示的固定段不可能命中。
+                        }
+                    }
+                    continue;
+                }
+                try (var entries = Files.newDirectoryStream(folder)) {
+                    for (Path file : entries) {
+                        if (validName(file.getFileName().toString()) && !privatePath(file)) {
+                            scanChild(file, false, pending, keys);
                         }
                     }
                 }
@@ -122,6 +140,22 @@ final class FileSources {
         }
         keys.sort(null);
         return List.copyOf(keys);
+    }
+
+    private String relativeKey(Path path) {
+        return root.relativize(path).toString().replace('\\', '/');
+    }
+
+    private void scanChild(Path file, boolean fixed, ArrayDeque<Path> pending, List<String> keys) throws IOException {
+        try {
+            BasicFileAttributes attrs = localAttributes(file);
+            // 直接探测可能命中短文件名或大小写别名，目录枚举已给出磁盘上的实际名称。
+            if (fixed) checkedName(file);
+            if (attrs.isDirectory()) pending.add(file);
+            else if (attrs.isRegularFile()) keys.add(relativeKey(file));
+        } catch (SecurityException | IllegalArgumentException | NoSuchFileException | AccessDeniedException ignored) {
+            // 跳过链接、别名、重解析点和刚刚消失的文件。
+        }
     }
 
     private boolean privatePath(Path path) {
@@ -177,15 +211,21 @@ final class FileSources {
                 if (allowMissing && depth == path.getNameCount() && !attrs.isRegularFile()) {
                     throw new IllegalArgumentException("路径未指向普通文件");
                 }
-                actual = part.toRealPath();
-                if (!part.equals(actual) || privatePath(actual)) throw new SecurityException("不允许使用路径别名");
-                if (depth > base.getNameCount() && !part.getFileName().toString().equals(actual.getFileName().toString())) {
-                    throw new IllegalArgumentException("控制包键或文件键大小写与实际路径不符");
-                }
+                actual = checkedName(part);
             } catch (NoSuchFileException missing) {
                 if (allowMissing) return path;
                 throw missing;
             }
+        }
+        return actual;
+    }
+
+    private Path checkedName(Path part) throws IOException {
+        Path actual = part.toRealPath();
+        if (!part.equals(actual) || privatePath(actual)) throw new SecurityException("不允许使用路径别名");
+        if (part.getNameCount() > base.getNameCount()
+                && !part.getFileName().toString().equals(actual.getFileName().toString())) {
+            throw new IllegalArgumentException("控制包键或文件键大小写与实际路径不符");
         }
         return actual;
     }

@@ -8,7 +8,9 @@ import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** 注册表只保存无权限的声明实例。对外视图走数据库入口，实际分派固定在一代文件根上。 */
@@ -31,6 +33,11 @@ public abstract class RootModule implements Module, FileSource.Indexed {
     }
 
     @Override public final Iterable<String> fileKeys() { return root().fileKeys(); }
+
+    /** 预热按相对目录选择直接子项。根目录为空串，无指定集合时枚举当前层，空集合跳过该目录。 */
+    public final Iterable<String> fileKeys(Function<String, Optional<Set<String>>> children) {
+        return root().fileKeys(children);
+    }
 
     @Override public final CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty) {
         RootFiles root = root();

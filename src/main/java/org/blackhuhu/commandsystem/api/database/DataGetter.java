@@ -13,12 +13,12 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * {@link RegisterDatabase} 类下属的公开数据获取方法，随所属类选择版本。
- * 注册桥以所属类的注册键和方法内部键组成完整读取键。网络接收端和请求桩均使用完整键。
- * 例如注册键 {@code role} 下的 {@code health} 对应 {@code role:health}。
+ * 注册桥以存储注册键为树根，按 {@link #key()} 的路径段登记方法。每个终点只对应一个方法。
+ * 本地调用、请求桩和网络接收端都使用具体的完整读取键，例如 {@code role:10086/health}。
  * 需要 Java 实例的逻辑留在模块内部，
  * 通过 {@link Module#get} 取用，不使用此注解导出实例。
  *
- * <p>未填写 {@link #pattern()} 的普通业务读取只接受与 {@link Read} 或 {@link Watch} 匹配的实例方法。业务方法只声明
+ * <p>普通业务读取只接受与 {@link Read} 或 {@link Watch} 匹配的实例方法。业务方法只声明
  * {@code (DataObject args)} 或 {@code (DataObject args, DirtyMarkTransfer dirty)}，
  * 返回 {@link DataObject} 或 {@code CompletionStage<DataObject>}。扫描时检查完整参数列表
  * 和泛型返回类型，静态方法、额外参数、原始 {@link CompletionStage} 等不匹配的声明拒绝登记。
@@ -26,11 +26,15 @@ import java.util.concurrent.CompletionStage;
  * <p>本地文件读取使用 {@link File}。注册桥为实现 {@link FileSource} 的存储按注册键
  * 登记一个文件获取方法，动态内部键是文件路径。文件快照不参与业务数据编码或网络导出。
  *
- * <p>填写 {@link #pattern()} 的本地文件处理方法声明为
+ * <p>路径参数在执行端按名称作为字符串加入业务参数快照。例如模板 {@code <id>/health}
+ * 在上述调用中得到 {@code id = "10086"}。与调用方传入的字段重名时拒绝读取。
+ *
+ * <p>本地文件处理方法由签名识别，声明为
  * {@code DataObject html(FileSource.Snapshot file)}，放在实现 {@link FileSource} 的存储上。
- * 例如 {@code @DataGetter(key = "html", pattern = "pages/.*[.]html", side = Side.CLIENT)}。
- * 调用 {@code database.read("pack:html", args, dirty)} 时，{@code args} 的唯一字段
- * {@code path} 指定本来源内的规范路径。每次调用仍须校验权限并向来源传递原标记。
+ * 例如 {@code @DataGetter(key = "pages/<name>.html", side = Side.CLIENT)}。
+ * 调用 {@code database.read("pack:pages/main.html", empty, dirty)} 时传空参数对象，
+ * 冒号后的具体路径即来源内的规范文件键。仅限 CLIENT 或 SERVER 本地方法。
+ * 每次调用均须校验权限并向来源传递原标记。
  * 方法只处理传入的不可变快照，不读取其他可变状态。标注 {@link Bake} 后由数据库自动缓存成品。
  * {@code database.readFile("pack:pages/main.html", dirty)} 仍只返回文件原文。
  *
@@ -86,16 +90,17 @@ public @interface DataGetter {
         CompletionStage<FileSource.Snapshot> read(T storage, String internalKey, DirtyMarkTransfer dirty);
     }
 
-    /** 当前存储内唯一的非空白内部键，例如 {@code health}。不重复填写所属类的注册键。 */
-    String key();
-
     /**
-     * 本来源内部文件键的 Java 正则表达式。空串保留普通业务读取。
-     * 非空时登记阶段编译一次，读取、预热均用同一规则完整匹配规范内部键。
-     * 只允许 CLIENT 或 SERVER 本地方法。不同处理方法可匹配同一文件，按不同 key 分开取用。
-     * 空白表达式、无效正则、错误签名或跨端声明在登记时拒绝。
+     * 存储内的相对路径模板，不重复填写存储前缀。用 {@code /} 分段，区分大小写。
+     * 固定段逐字匹配，{@code <name>} 匹配一个非空段，{@code <name>.html} 提取去掉后缀的名称。
+     * {@code **} 可在末段前出现一次，匹配零到多级目录，不产生参数。
+     * 空段、点段、父目录、反斜杠、非法占位符和重复参数名均拒绝。
+     * 参数名由字母、数字或下划线组成。同形模板即使参数名不同也视为冲突。
+     *
+     * <p>逐段优先尝试固定段、带后缀的参数（长后缀优先）、普通参数、递归目录。
+     * 只有完整路径才能命中。选定方法后，鉴权、参数校验或执行失败均不回退。
      */
-    String pattern() default "";
+    String key();
 
     /**
      * {@link Side#CLIENT} 读取客户端本地实例，{@link Side#SERVER} 只允许服务端本地读取。

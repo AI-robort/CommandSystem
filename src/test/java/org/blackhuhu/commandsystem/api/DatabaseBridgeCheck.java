@@ -65,14 +65,14 @@ public final class DatabaseBridgeCheck {
 
     @Version("1") @RegisterDatabase(key = "files", side = Side.COMMON)
     private static final class UnusedFiles extends Files {
-        @Bake @DataGetter(key = "one", side = Side.SERVER, pattern = "docs/.*[.]txt")
+        @Bake @DataGetter(key = "docs/**/<name>.txt", side = Side.SERVER)
         private DataObject one(Snapshot file) { throw new AssertionError("未访问的来源不预热"); }
 
         @Bake(preload = false, persistent = false, version = 2)
-        @DataGetter(key = "two", side = Side.CLIENT, pattern = "docs/.*[.]txt")
+        @DataGetter(key = "preview/<name>.txt", side = Side.CLIENT)
         private DataObject two(Snapshot file) { throw new AssertionError("未访问的来源不预热"); }
 
-        @DataGetter(key = "three", side = Side.SERVER, pattern = "docs/.*[.]txt")
+        @DataGetter(key = "license.txt", side = Side.SERVER)
         private DataObject three(Snapshot file) { throw new AssertionError("未访问的来源不读取"); }
     }
 
@@ -113,6 +113,39 @@ public final class DatabaseBridgeCheck {
         private CompletionStage<DataObject> asyncWatch(DataObject args, DirtyMarkTransfer dirty) {
             return CompletableFuture.completedFuture(watch(args, dirty));
         }
+
+        @DataGetter(key = "actors/<id>/health", side = Side.COMMON)
+        private DataObject health(DataObject args, DirtyMarkTransfer dirty) { return watch(args, dirty); }
+
+        @DataGetter(key = "actors/admin/health", side = Side.SERVER)
+        private DataObject admin(DataObject args) { return args.with("admin", true); }
+
+        @DataGetter(key = "actors/<name>/<kind>.txt", side = Side.SERVER)
+        private DataObject text(DataObject args) { return args; }
+
+        @DataGetter(key = "actors/<owner>/<log_name>.log.txt", side = Side.SERVER)
+        private DataObject log(DataObject args) { return args; }
+
+        @DataGetter(key = "actors/<who>/<field>", side = Side.SERVER)
+        private DataObject field(DataObject args) { return args; }
+
+        @DataGetter(key = "records/**/<name>.html", side = Side.SERVER)
+        private DataObject record(DataObject args) { return args; }
+    }
+
+    @Version("1") @RegisterDatabase(key = "collision", side = Side.CLIENT)
+    private static final class ClientPaths extends Storage {
+        @DataGetter(key = "<name>/health", side = Side.CLIENT)
+        DataObject local(DataObject args, DirtyMarkTransfer dirty) { return args; }
+    }
+
+    @Version("2") @RegisterDatabase(key = "collision", side = Side.SERVER)
+    private static final class ServerPaths extends Storage {
+        @DataGetter(key = "first", side = Side.COMMON)
+        DataObject first(DataObject args, DirtyMarkTransfer dirty) { return args; }
+
+        @DataGetter(key = "<id>/health", side = Side.COMMON)
+        DataObject other(DataObject args) { return args; }
     }
 
     @Version("1") @RegisterDatabase(key = "secret", side = Side.SERVER)
@@ -213,66 +246,74 @@ public final class DatabaseBridgeCheck {
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
-    private static final class BadRegex extends Files {
-        @DataGetter(key = "valid", side = Side.SERVER, pattern = ".*")
+    private static final class BadTemplate extends Files {
+        @DataGetter(key = "valid.txt", side = Side.SERVER)
         DataObject valid(Snapshot file) { return initial; }
-        @DataGetter(key = "bad", side = Side.SERVER, pattern = "[")
+        @DataGetter(key = "docs/<file.txt", side = Side.SERVER)
         DataObject bad(Snapshot file) { return initial; }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
-    private static final class BlankRegex extends Files {
-        @DataGetter(key = "bad", side = Side.SERVER, pattern = "  ")
+    private static final class BlankTemplate extends Files {
+        @DataGetter(key = "  ", side = Side.SERVER)
         DataObject read(Snapshot file) { return initial; }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
     private static final class NotFileSource extends Storage {
-        @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+        @DataGetter(key = "file.txt", side = Side.SERVER)
         DataObject read(FileSource.Snapshot file) { return initial; }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.COMMON)
     private static final class ExportProcessor extends Files {
-        @DataGetter(key = "bad", side = Side.COMMON, pattern = ".*")
+        @DataGetter(key = "file.txt", side = Side.COMMON)
         DataObject read(Snapshot file) { return initial; }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
     private static final class StaticProcessor extends Files {
-        @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+        @DataGetter(key = "file.txt", side = Side.SERVER)
         static DataObject read(Snapshot file) { throw new AssertionError(); }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
     private static final class AsyncProcessor extends Files {
-        @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+        @DataGetter(key = "file.txt", side = Side.SERVER)
         CompletionStage<DataObject> read(Snapshot file) { return CompletableFuture.completedFuture(initial); }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
     private static final class WatchProcessor extends Files {
-        @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+        @DataGetter(key = "file.txt", side = Side.SERVER)
         DataObject read(Snapshot file, DirtyMarkTransfer dirty) { return initial; }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
-    private static final class BusinessPattern extends Files {
-        @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+    private static final class RepeatedParameter extends Storage {
+        @DataGetter(key = "<id>/fields/<id>", side = Side.SERVER)
         DataObject read(DataObject args) { return args; }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class RepeatedShape extends Storage {
+        @DataGetter(key = "<id>/health", side = Side.COMMON)
+        DataObject read(DataObject args) { return args; }
+        @DataGetter(key = "<name>/health", side = Side.SERVER)
+        DataObject other(DataObject args) { return args; }
+    }
+
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
     private static final class DuplicateProcessor extends Files {
-        @DataGetter(key = "same", side = Side.SERVER, pattern = ".*")
+        @DataGetter(key = "docs/<file>.txt", side = Side.SERVER)
         DataObject file(Snapshot file) { return initial; }
-        @DataGetter(key = "same", side = Side.SERVER)
+        @DataGetter(key = "docs/<name>.txt", side = Side.SERVER)
         DataObject business(DataObject args) { return args; }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
     private static final class ZeroVersion extends Files {
-        @Bake(version = 0) @DataGetter(key = "bad", side = Side.SERVER, pattern = ".*")
+        @Bake(version = 0) @DataGetter(key = "file.txt", side = Side.SERVER)
         DataObject read(Snapshot file) { return initial; }
     }
 
@@ -307,18 +348,28 @@ public final class DatabaseBridgeCheck {
         check(server.isCommon("secret:watch") && !client.supportsWatch("secret:watch"), "同名内部键应按所属存储区分");
         check(server.bakeProgress("secret").isEmpty(), "未访问存储不能出现烘焙进度");
         check(server.bakeProgress("files").isEmpty() && client.bakeProgress("files").isEmpty()
-                && !server.isCommon("files:one"), "文件处理方法不能提前预热或跨端导出");
-        check(server.supportsWatch("files:one") && server.supportsWatch("files:three")
-                && client.supportsWatch("files:two") && !client.supportsWatch("files:one")
-                && !server.supportsWatch("files:two"), "相同匹配规则可按不同键登记，仅在声明端提供文件监听");
+                && !server.isCommon("files:docs/index.txt"), "文件处理方法不能提前预热或跨端导出");
+        check(server.supportsWatch("files:docs/index.txt") && server.supportsWatch("files:docs/help/index.txt")
+                && server.supportsWatch("files:license.txt") && client.supportsWatch("files:preview/index.txt")
+                && !client.supportsWatch("files:preview/help/index.txt") && !client.supportsWatch("files:docs/index.txt")
+                && !server.supportsWatch("files:preview/index.txt"), "仅在声明端对完整匹配的文件提供监听");
         check(!server.isCommon("role:plain") && server.isCommon("role:async") && server.isCommon("role:watch"), "跨端可见性");
+        check(server.isCommon("role:actors/42/health") && client.supportsWatch("role:actors/42/health")
+                && !server.isCommon("role:actors/admin/health") && !server.supportsWatch("role:actors/admin/health"),
+                "以完整路径选中的方法决定跨端可见性和监听能力");
         unknown(client, "role:plain", empty);
         unknown(server, "role:local", empty);
         unknown(server, "role:removed", empty);
         unknown(server, "plain", empty);
         unknown(client, "role:role:local", empty);
-        unknown(client, "files:one", empty);
-        unknown(server, "files:two", empty);
+        unknown(client, "files:docs/index.txt", empty);
+        unknown(server, "files:preview/index.txt", empty);
+        unknown(server, "role:actors/42/health", empty.with("id", "42"));
+        unknown(server, "role:actors/42/report.log.txt", empty.with("owner", "other"));
+        unknown(server, "role:actors/42/health/more", empty);
+        unknown(server, "role:actors/../health", empty);
+        unknown(server, "role:actors//health", empty);
+        unknown(server, "role:records/.html", empty);
         check(clientLoader.requested.isEmpty() && serverLoader.requested.isEmpty(),
                 "登记、初始化、进度查询和无效读取都不应加载实现类");
         check(created == 0, "无效读取不能触发懒加载");
@@ -333,13 +384,15 @@ public final class DatabaseBridgeCheck {
         check(!server.read("role:watch", empty).toCompletableFuture().join().getBoolean("watch"), "普通读取应传 null");
         check(server.read("role:watch", empty, dirty).toCompletableFuture().join().getBoolean("watch"), "同步监听");
         check(server.read("role:asyncWatch", empty, dirty).toCompletableFuture().join().getBoolean("watch"), "异步监听");
+        paths(server, empty);
         check(clientLoader.requested.equals(Set.of(Local.class.getName())), "客户端只能解析自己的胜出类");
         check(serverLoader.requested.equals(Set.of(Remote.class.getName())), "服务端只能解析访问过的胜出类");
         for (Class<?> bad : new Class<?>[]{Account.class, AccountWatch.class, Static.class, WrongReturn.class, ExportFile.class,
                 Raw.class, WrongSide.class, Duplicate.class, InvalidKey.class, StaticBake.class, RawBake.class,
-                WrongBakeResult.class, WrongBakeArgument.class, Mixed.class, BadRegex.class, BlankRegex.class,
+                WrongBakeResult.class, WrongBakeArgument.class, Mixed.class, BadTemplate.class, BlankTemplate.class,
                 NotFileSource.class, ExportProcessor.class, StaticProcessor.class, AsyncProcessor.class,
-                WatchProcessor.class, BusinessPattern.class, DuplicateProcessor.class, ZeroVersion.class, NegativeVersion.class}) {
+                WatchProcessor.class, RepeatedParameter.class, RepeatedShape.class, DuplicateProcessor.class,
+                ZeroVersion.class, NegativeVersion.class}) {
             var invalid = scan(Dist.DEDICATED_SERVER, bad);
             var invalidLoader = new TrackingLoader(original);
             var table = new DatabaseRegistryImpl();
@@ -356,7 +409,37 @@ public final class DatabaseBridgeCheck {
                 table.close();
             }
         }
+        try (var table = new DatabaseRegistryImpl()) {
+            var conflicting = scan(Dist.CLIENT, ClientPaths.class, ServerPaths.class);
+            try {
+                conflicting.install(Side.CLIENT, table);
+                throw new AssertionError("请求桩和本地方法不能占用同形路径");
+            } catch (IllegalArgumentException expected) {
+                check(table.supportsWatch("collision:42/health") && !table.supportsWatch("collision:first"),
+                        "保留本地路径，冲突的整组请求桩均不发布");
+            }
+        }
         System.out.println("DatabaseBridgeCheck passed");
+    }
+
+    private static void paths(DatabaseRegistryImpl server, DataObject empty) {
+        var args = empty.with("detail", true);
+        var health = server.read("role:actors/0042/health", args, new DirtyMarkTransfer()).toCompletableFuture().join();
+        check(health.getString("id").equals("0042") && health.getBoolean("detail") && health.getBoolean("watch")
+                && args.values().size() == 1, "原业务参数保持不变，路径参数按字符串传入监听方法");
+        var admin = server.read("role:actors/admin/health", empty).toCompletableFuture().join();
+        check(admin.getBoolean("admin") && admin.values().size() == 1, "固定路径优先且不注入参数");
+        var log = server.read("role:actors/admin/app.v1.log.txt", empty).toCompletableFuture().join();
+        check(log.getString("owner").equals("admin") && log.getString("log_name").equals("app.v1")
+                && log.values().size() == 2, "固定分支未完整命中时回退，优先长后缀并按终点取参数名");
+        var text = server.read("role:actors/42/info.txt", empty).toCompletableFuture().join();
+        check(text.getString("name").equals("42") && text.getString("kind").equals("info"), "后缀优先于普通参数");
+        var field = server.read("role:actors/42/info.TXT", empty).toCompletableFuture().join();
+        check(field.getString("who").equals("42") && field.getString("field").equals("info.TXT"), "后缀区分大小写");
+        for (var path : new String[]{"records/main.html", "records/a/b/main.html"}) {
+            var data = server.read("role:" + path, empty).toCompletableFuture().join();
+            check(data.values().size() == 1 && data.getString("name").equals("main"), "递归目录不产生参数");
+        }
     }
 
     private static DatabaseMethodRegister scan(Dist dist, Class<?>... types) throws Exception {

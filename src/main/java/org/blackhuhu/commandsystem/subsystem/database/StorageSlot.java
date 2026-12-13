@@ -10,10 +10,12 @@ import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.RootModule;
+import org.blackhuhu.commandsystem.subsystem.database.path.PathTree;
 
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -42,7 +44,8 @@ final class StorageSlot {
     final ModuleHandle<?> handle;
     private final String key;
     private final FileSubscriptions files;
-    private final List<FileProcessor> processors;
+    private final PathTree<DatabaseRegistryImpl.Getter> tree;
+    private final Supplier<RootFiles> root;
     private final Supplier<DataObject> initial;
     private volatile BakeBatch batch;
     private final Map<DirtyMarkTransfer, Map<Query, Watch>> watches = new WeakHashMap<>();
@@ -50,11 +53,12 @@ final class StorageSlot {
     private volatile boolean closing;
 
     StorageSlot(String key, ModuleHandle<?> handle, FileSubscriptions files,
-                List<FileProcessor> processors, Supplier<DataObject> initial) {
+                PathTree<DatabaseRegistryImpl.Getter> tree, Supplier<DataObject> initial, Supplier<RootFiles> root) {
         this.key = key;
         this.handle = handle;
         this.files = files;
-        this.processors = processors;
+        this.tree = tree;
+        this.root = root;
         this.initial = initial;
     }
 
@@ -82,14 +86,18 @@ final class StorageSlot {
     private void ready(Module instance, CacheImpl cache, BooleanSupplier valid) {
         if (loaded == instance) return;
         BakeBatch first;
+        RootFiles selected;
         synchronized (handle) {
             if (loaded == instance) return;
-            first = new BakeBatch(instance, initial.get(), processors, () -> !cache.isClosed() && valid.getAsBoolean());
+            // 主表的声明实例没有文件权限。给本轮预热固定一个根，避免换包后继续扫描新目录。
+            selected = instance instanceof RootModule ? root.get() : null;
+            first = new BakeBatch(instance, initial.get(), tree, () -> !cache.isClosed() && valid.getAsBoolean()
+                    && (selected == null || selected.live()));
             batch = first;
             loaded = instance;
         }
         if (first.running()) {
-            handle.invoke(module -> first.start(key, module, cache))
+            handle.invoke(module -> first.start(key, module, cache, selected))
                     .whenComplete((ignored, failure) -> { if (closing) release(); });
         }
     }

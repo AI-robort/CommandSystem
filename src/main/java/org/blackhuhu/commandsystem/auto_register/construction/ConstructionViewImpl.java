@@ -1,10 +1,11 @@
-package org.blackhuhu.commandsystem.subsystem.database.construction;
+package org.blackhuhu.commandsystem.auto_register.construction;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.construction.ConstructionView;
 import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionClient;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.List;

@@ -15,8 +15,8 @@ import java.util.function.Supplier;
  * 客户端使用一份本地表。服务端各账号共享主表的声明，独立持有已访问的模块句柄。
  *
  * <p>数据库读取键统一写作 {@code 注册键:内部键}，区分大小写。以第一个冒号为界，
- * 两段都不得为空白。前缀精确匹配 {@link RegisterDatabase#key()}，剩余部分由该存储解释，
- * 不再递归分派。没有默认前缀。{@link Module#has}、{@link Module#get} 和 {@link Module#release}
+ * 两段都不得为空白。前缀精确匹配 {@link RegisterDatabase#key()}，剩余部分在该存储的路径树中
+ * 按 {@link DataGetter#key()} 完整匹配。没有默认前缀。{@link Module#has}、{@link Module#get} 和 {@link Module#release}
  * 继续只接受注册键。相同注册键的读取、烘焙和直接访问共用当前范围内的同一个句柄。
  *
  * <p>{@code read("role:health", args, dirty)} 按 {@link DataGetter} 声明读取业务快照。
@@ -24,17 +24,18 @@ import java.util.function.Supplier;
  * 只向来源传入内部键和原标记。两种获取方法独立校验类型和权限，不互相回退。
  * 网络请求只允许访问显式导出的 COMMON 数据获取方法，不能借助前缀访问本地文件。
  *
- * <p>带 {@link DataGetter#pattern()} 的文件处理方法用同一 {@code read} 入口，
- * 例如 {@code read("pack:html", args, dirty)}，{@code args} 只包含字符串字段 {@code path}。
- * 本地按该读取键选定处理方法，再完整匹配内部路径。未命中范围时拒绝请求，不回退到其他方法。
+ * <p>文件处理方法用同一 {@code read} 入口，例如 {@code read("pack:pages/main.html", empty, dirty)}。
+ * 文件路径直接来自读取键，参数对象必须为空。未命中处理方法时拒绝请求，不自动返回原文。
  * 带 {@link Bake} 时自动复用同版成品。命中也须通过所属来源登记原标记，
  * 由调用方应用后确认。解除监听使用完整文件键和原标记，和 {@link #readFile} 共用关联。
  *
  * <p>注册桥按 {@link DataGetter} 的方法签名选择普通或带监听的同步、异步入口。
- * 四种登记共用完整读取键空间。不同存储允许同名内部键。键格式非法、完整键重复、
- * 所属存储未登记或签名、归属端不合法时，拒绝登记并抛出 {@link IllegalArgumentException}。
+ * 四种登记与文件处理方法共用同一棵树，手工登记也接受完整路径模板。不同存储允许同名内部键。
+ * 键格式非法、模板终点重复、所属存储未登记或签名、归属端不合法时，
+ * 拒绝登记并抛出 {@link IllegalArgumentException}。
  * 主表只保存未绑定的读取函数，不得捕获存储实例。
- * 客户端按校验通过的 COMMON 声明生成同键、同监听能力的请求桩，
+ * 客户端按校验通过的 COMMON 声明生成同模板、同监听能力的请求桩，
+ * 只传具体键和原始业务参数。服务端按完整路径匹配后检查公开范围，再绑定路径参数。
  * 不要求客户端登记对应的本地存储。
  *
  * <p>数据库初始化时创建 {@code config/command_system/} 及其 {@code cache/} 子目录，
@@ -122,7 +123,7 @@ public interface DatabaseRegistry extends Module, FileSource {
      * 均在实例化前拒绝，带监听的读取也遵守本约定。
      *
      * @param key 本端可见的完整读取键，例如 {@code role:health}
-     * @param args 业务参数，不用于选择账号
+     * @param args 业务参数，不能与路径参数重名，不用于选择账号。文件处理传空对象
      * @return 授权范围内的数据快照。键无效、拒绝访问、请求过期或读取失败时异常完成
      */
     CompletionStage<DataObject> read(String key, DataObject args);

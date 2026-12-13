@@ -7,6 +7,9 @@ import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.RootModule;
+import org.blackhuhu.commandsystem.subsystem.database.path.PathTree;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -53,21 +56,24 @@ final class BakeBatch {
 
     private final List<Method> methods;
     private final Map<FileProcessor, Cache.Baker<FileSource.Snapshot, DataObject>> bakers = new HashMap<>();
-    private final List<FileProcessor> preload;
+    private final PathTree<DatabaseRegistryImpl.Getter> tree;
+    private final boolean preload;
     private final BooleanSupplier valid;
     private final AtomicInteger completed = new AtomicInteger();
     private volatile int total;
     private volatile boolean computing;
 
-    BakeBatch(Module instance, DataObject initial, List<FileProcessor> processors, BooleanSupplier valid) {
+    BakeBatch(Module instance, DataObject initial, PathTree<DatabaseRegistryImpl.Getter> tree, BooleanSupplier valid) {
         methods = METHODS.get(instance.getClass());
+        this.tree = tree;
         this.valid = valid;
-        for (var processor : processors) {
+        for (var getter : tree.values()) {
+            FileProcessor processor = getter.processor();
+            if (processor == null || !processor.bake()) continue;
             bakers.put(processor, processor.bind(instance, initial, () -> computing = true));
         }
-        preload = instance instanceof FileSource.Indexed
-                ? processors.stream().filter(FileProcessor::preload).toList() : List.of();
-        total = methods.size() + (preload.isEmpty() ? 0 : 1);
+        preload = instance instanceof FileSource.Indexed && bakers.keySet().stream().anyMatch(FileProcessor::preload);
+        total = methods.size() + (preload ? 1 : 0);
     }
 
     Cache.Baker<FileSource.Snapshot, DataObject> baker(FileProcessor processor) {
@@ -85,7 +91,7 @@ final class BakeBatch {
                 ? Optional.of(new Bake.Progress(count, size)) : Optional.empty();
     }
 
-    CompletionStage<Void> start(String key, Module instance, CacheImpl cache) {
+    CompletionStage<Void> start(String key, Module instance, CacheImpl cache, RootFiles selected) {
         Cache observed = cache.observed(() -> computing = true, valid);
         CompletableFuture<?>[] tasks = new CompletableFuture<?>[total];
         for (int i = 0; i < methods.size(); ++i) {
@@ -112,9 +118,11 @@ final class BakeBatch {
                 }
             });
         }
-        if (!preload.isEmpty()) {
+        if (preload) {
+            FileSource.Indexed source = instance instanceof RootModule module
+                    ? module.bound(() -> selected, null) : (FileSource.Indexed) instance;
             tasks[methods.size()] = CompletableFuture.runAsync(
-                    () -> warmFiles(key, (FileSource.Indexed) instance),
+                    () -> warmFiles(key, source),
                     task -> Thread.ofVirtual().name("database-preload-" + key).start(task));
         }
         return CompletableFuture.allOf(tasks);
@@ -122,21 +130,23 @@ final class BakeBatch {
 
     private record Job(FileProcessor processor, String path) {}
 
-    /** 后台只枚举一次，按实际文件和处理方法计数。逐个提交，避免大目录瞬间占满缓存队列。 */
+    /** 先按完整读取规则选中唯一终点，再检查该方法是否预热。逐个提交，避免占满缓存队列。 */
     private void warmFiles(String key, FileSource.Indexed source) {
         var jobs = new ArrayList<Job>();
         var seen = new HashSet<String>();
         try {
             if (!valid.getAsBoolean()) return;
-            for (String path : source.fileKeys()) {
+            var paths = source instanceof RootModule module ? module.fileKeys(tree::children) : source.fileKeys();
+            for (String path : paths) {
                 if (!valid.getAsBoolean()) return;
                 if (!seen.add(path)) continue;
-                for (FileProcessor processor : preload) {
-                    if (processor.matches(path)) jobs.add(new Job(processor, path));
-                }
+                var match = tree.find(path);
+                if (match == null) continue;
+                FileProcessor processor = match.value().processor();
+                if (processor != null && processor.preload()) jobs.add(new Job(processor, path));
             }
         } catch (RuntimeException failure) {
-            LOGGER.warn("枚举预热文件失败 {}", key, failure);
+            if (valid.getAsBoolean()) LOGGER.warn("枚举预热文件失败 {}", key, failure);
             jobs.clear();
         } finally {
             total = methods.size() + jobs.size();

@@ -136,7 +136,7 @@ public final class DatabaseSession implements AutoCloseable {
             }
             // 只捕获有效位，存储层的弱监听不能通过绑定反过来持有整个连接或订阅。
             AtomicBoolean alive = sub == null ? connected : sub.connected;
-            var result = database.bound(binding, alive::get).read(key, args, sub == null ? null : sub.dirty);
+            var result = database.readCommon(binding, alive::get, key, args, sub == null ? null : sub.dirty);
             requests.put(id, new Request(id, watch, sub, result.toCompletableFuture(), System.nanoTime()));
         } catch (IllegalArgumentException | java.util.NoSuchElementException | ArithmeticException malformed) {
             if (id > 0) reject(id, "invalid");

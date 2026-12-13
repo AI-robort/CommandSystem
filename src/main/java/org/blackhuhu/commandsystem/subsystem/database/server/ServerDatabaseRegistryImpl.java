@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.subsystem.database.server;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
@@ -18,6 +19,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 
 /** 每个服务端一张主表。调用入口捕获绑定版本，异步返回时仍使用同一份授权。 */
@@ -128,9 +130,14 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         return current.account == null ? null : new Tag(current.account, current.epoch);
     }
 
-    ServerDatabaseRegistry bound(Binding selected, BooleanSupplier connected) {
+    private ServerDatabaseRegistryImpl bound(Binding selected, BooleanSupplier connected) {
         checkOwner();
         return new ServerDatabaseRegistryImpl(this, selected, true, connected);
+    }
+
+    CompletionStage<DataObject> readCommon(Binding selected, BooleanSupplier connected, String key,
+                                           DataObject args, DirtyMarkTransfer dirty) {
+        return bound(selected, connected).read(key, args, dirty, true);
     }
 
     long revision() {

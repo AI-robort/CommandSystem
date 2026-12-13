@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.subsystem.database;
 
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
+import org.blackhuhu.commandsystem.util.file_web.FileWebRuntime;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,7 +28,7 @@ final class FileSubscriptions {
         int pending;
         boolean lastFailed;
         FileSource.Identity identity;
-        // 同一物理文件只登记一次监听，但共享标记的不同处理方法需要分别交付。
+        // 原文与处理结果共用监听，分别记录交付进度。
         final Map<String, Long> delivered = new HashMap<>();
         Graph deliveredGraph;
 
@@ -38,7 +39,7 @@ final class FileSubscriptions {
     }
 
     /** 同一代次也可能发生多轮刷新。较早的异步结果不能替新一轮确认。 */
-    private final class Graph implements DatabaseRegistryImpl.FileGraph {
+    private final class Graph implements FileWebRuntime.Graph {
         final WeakReference<DirtyMarkTransfer> mark;
         final BooleanSupplier valid;
         final long generation;
@@ -77,7 +78,7 @@ final class FileSubscriptions {
     private final Map<DirtyMarkTransfer, Map<String, Watch>> groups = new WeakHashMap<>();
     private final Map<DirtyMarkTransfer, Graph> graphs = new WeakHashMap<>();
 
-    synchronized DatabaseRegistryImpl.FileGraph beginGraph(DirtyMarkTransfer dirty, BooleanSupplier valid) {
+    synchronized FileWebRuntime.Graph beginGraph(DirtyMarkTransfer dirty, BooleanSupplier valid) {
         if (!valid.getAsBoolean()) throw new SecurityException("文件根已切换");
         Graph graph = new Graph(dirty, valid);
         graphs.put(dirty, graph);
@@ -150,7 +151,7 @@ final class FileSubscriptions {
                     if (value instanceof FileSource.Snapshot file) watch.identity = file.identity();
                     watch.delivered.put(read.processor, read.generation);
                 } else {
-                    // 首次失败的处理方法没有加入订阅，不能永久挡住原有处理方法下一轮的确认。
+                    // 首次失败的读取没有加入订阅，不能阻止已有订阅下一轮的确认。
                     watch.delivered.replace(read.processor, -1L);
                 }
                 watch.deliveredGraph = read.graph;
