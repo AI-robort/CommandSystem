@@ -15,7 +15,8 @@ final class HtmlBindings {
     static final Pattern PATH = Pattern.compile("[a-zA-Z_]\\w*(?:\\.[a-zA-Z_]\\w*|\\[[1-9][0-9]*])*");
     static final Pattern LOOP = Pattern.compile("([a-zA-Z_]\\w*)(?:\\s*,\\s*([a-zA-Z_]\\w*))?\\s+in\\s+(.+)");
     static final Pattern INLINE = Pattern.compile("\\{\\{([^{}]+)}}");
-    static final List<String> INHERITED = List.of("color", "font-size", "white-space", "text-align");
+    // 每个键对应一位，解析声明和传播变化共用同一份顺序。
+    private static final List<String> INHERITED = List.of("color", "font-size", "white-space", "text-align");
     private static final int MAX_ROWS = 4096;
 
     private HtmlBindings() {}
@@ -90,12 +91,29 @@ final class HtmlBindings {
             result.put("display", "flex");
             result.putIfAbsent("direction", "row");
         }
-        if (node.parent() instanceof SimpleRenderNode parent) {
-            for (String name : INHERITED) {
-                if (parent.values().containsKey(name)) result.putIfAbsent(name, parent.values().get(name));
+        // 子作用域的顶层节点隔着布局容器，继承的样式仍由宿主提供。
+        var parent = node.parent() instanceof SimpleRenderNode direct ? direct : node.root.host;
+        node.inheritedMask = 0;
+        if (parent != null) {
+            for (int i = 0; i < INHERITED.size(); i++) {
+                String name = INHERITED.get(i);
+                if (result.containsKey(name)) continue;
+                // 父级尚未声明的键也需要跟踪，热更新时可能新增这项样式。
+                node.inheritedMask |= 1 << i;
+                String inherited = parent.values().get(name);
+                if (inherited != null) result.put(name, inherited);
             }
         }
         return result;
+    }
+
+    static int changedInheritance(Map<String,String> before, Map<String,String> after) {
+        int changed = 0;
+        for (int i = 0; i < INHERITED.size(); i++) {
+            String name = INHERITED.get(i);
+            if (!Objects.equals(before.get(name), after.get(name))) changed |= 1 << i;
+        }
+        return changed;
     }
 
     static boolean enabled(DataObject source, String condition) {

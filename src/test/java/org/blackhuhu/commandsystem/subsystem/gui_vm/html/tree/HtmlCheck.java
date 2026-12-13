@@ -11,6 +11,8 @@ import org.blackhuhu.commandsystem.auto_register.database.HtmlLayerStore;
 import org.blackhuhu.commandsystem.auto_register.html.*;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.gui_vm.html.HtmlModule;
+import org.blackhuhu.commandsystem.subsystem.gui_vm.html.Publication;
+import org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree.render.BasicText;
 import org.blackhuhu.commandsystem.auto_register.file_web.*;
 
 import java.nio.charset.StandardCharsets;
@@ -173,11 +175,34 @@ public final class HtmlCheck {
         check(released.get() == 1, "重复释放");
         reject(IllegalStateException.class, buffer::acquire);
     }
+
+    private static void textHeight() {
+        BasicText.configureMetrics(new BasicText.Metrics() {
+            @Override public int width(String text) { return text.codePointCount(0, text.length()) * 6; }
+            @Override public int lineHeight() { return 9; }
+        });
+        try {
+            var text = new BasicRenders.Text();
+            for (String mode : List.of("normal", "pre-wrap")) {
+                var value = new SimpleRenderNode.Value("控制包选择页", Map.of("font-size", "18px", "white-space", mode),
+                        null, null, Publication.revision(), null);
+                check(text.minWidth(0, value) <= 36 && text.minHeight(36, value) == 36
+                        && text.minHeight(72, value) == 18, "可换行文字应按有效宽度撑高 " + mode);
+            }
+            var fixed = new SimpleRenderNode.Value("abcdef", Map.of("white-space", "nowrap", "text-overflow", "clip"),
+                    null, null, Publication.revision(), null);
+            check(text.minWidth(0, fixed) == 36 && text.minHeight(18, fixed) == 9, "显式禁止换行时须保留整行宽度");
+        } finally {
+            BasicText.configureMetrics(null);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         var registry = registry();
         templates(registry);
         identity();
         buffer(registry);
+        textHeight();
         System.out.println("HtmlCheck OK");
     }
 }

@@ -15,6 +15,8 @@ allprojects {
             sourceSet = probe
             gameDirectory = game
             systemProperty 'commandsystem.databaseCheck', report.absolutePath
+            // 目视核对时可加 -PdashboardPreviewSeconds=30，默认不停留。
+            systemProperty 'commandsystem.dashboardPreviewSeconds', project.providers.gradleProperty('dashboardPreviewSeconds').getOrElse('0')
             logLevel = org.slf4j.event.Level.INFO
         }
         tasks.named('runDatabaseClientCheck') {

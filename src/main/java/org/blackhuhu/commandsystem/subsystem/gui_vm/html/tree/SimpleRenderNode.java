@@ -64,6 +64,7 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
     }
 
     int position;
+    int inheritedMask;
     final Token token;
     private final Instance instance;
     final SimpleRenderRoot root;
@@ -83,6 +84,10 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
     private List<RenderSlot> slots = List.of();
     private Map<String,EventMethod> events = Map.of();
     private RenderArea frame, window, canvas;
+    // ChildBoxes.window 与 frame 同属父画布。绘制槽拿到的 area 已包含 frame 的位置。
+    private RenderArea slotWindow;
+    // 叶节点的文字平面独立于子盒画布。仅在文字超过可见高度并允许滚动时存在。
+    private RenderArea textCanvas;
     private Stamp layoutStamp;
 
     SimpleRenderNode(SimpleRenderRoot root, RenderBox parent, CompiledTree.Node declaration,
@@ -108,6 +113,7 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
             root.hosts.put(declaration, this);
         }
         position = source.position;
+        inheritedMask = source.inheritedMask;
         states = source.states;
         resolved = source.resolved;
         values = source.values;
@@ -116,6 +122,8 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
         events = source.events;
         frame = source.frame;
         window = source.window;
+        slotWindow = source.slotWindow;
+        textCanvas = source.textCanvas;
         canvas = source.canvas;
         layoutStamp = source.layoutStamp;
         watchers = source.watchers;
@@ -176,7 +184,7 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
             keys.addAll(next.keySet());
             for (var key : keys) if (!Objects.equals(values.get(key), next.get(key))) {
                 resize |= switch (key) {
-                    case "background", "background-color", "border-color", "border-width", "color", "pointer-events" -> false;
+                    case "background", "background-color", "border-color", "border-width", "color", "text-align", "pointer-events" -> false;
                     default -> true;
                 };
             }
@@ -227,10 +235,11 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
         var method = Objects.requireNonNull(root.registry.render(draft.renderKey()), draft.renderKey());
         String key = draft.key();
         var source = instance.component.source(key);
+        var plane = slotCanvas(method);
         ValueSource.Snapshot snapshot = source != null ? source.snapshot()
-                : new Value(values.getOrDefault(key, ""), values, window, canvas, Publication.revision(), payload);
-        if (source == null && data.get(key) instanceof Value old && Objects.equals(old.window(), window)
-                && Objects.equals(old.canvas(), canvas) && Objects.equals(old.value(), snapshot.value())
+                : new Value(values.getOrDefault(key, ""), values, slotWindow, plane, Publication.revision(), payload);
+        if (source == null && data.get(key) instanceof Value old && Objects.equals(old.window(), slotWindow)
+                && Objects.equals(old.canvas(), plane) && Objects.equals(old.value(), snapshot.value())
                 && (old.style().equals(values) || method instanceof BasicRenders.Background
                 || method instanceof BasicRenders.Border && Objects.equals(old.property("border-width"), values.get("border-width")))) {
             snapshot = old;
@@ -246,31 +255,83 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
         next.add(new SimpleRenderSlot(draft, order, method, snapshot));
     }
 
+    private RenderArea slotCanvas(RenderMethod method) {
+        return method instanceof BasicRenders.Text ? textCanvas : canvas;
+    }
+
+    @Override public RenderArea scrollArea() {
+        return textCanvas == null ? canvas : textCanvas;
+    }
+
+    @Override public void scrollTo(RenderArea area) {
+        root.requireWriter();
+        if (area.equals(scrollArea())) return;
+        root.version.touch(token);
+        if (textCanvas != null) textCanvas = area;
+        else canvas = area;
+        positionSlots();
+    }
+
     @Override public void layout(RenderArea frame, RenderArea window, RenderArea canvas) {
         root.requireWriter();
-        boolean content = !Objects.equals(this.window, window) || !Objects.equals(this.canvas, canvas);
-        if (!content && Objects.equals(this.frame, frame)) return;
+        layoutMeasured(frame, window, canvas, minHeight(window.w()));
+    }
+
+    @Override public void layoutMeasured(RenderArea frame, RenderArea window, RenderArea canvas, int measuredHeight) {
+        root.requireWriter();
+        var text = measureOverflow(window, measuredHeight);
+        if (Objects.equals(this.frame, frame) && Objects.equals(this.window, window)
+                && Objects.equals(this.canvas, canvas) && Objects.equals(textCanvas, text)) return;
         root.version.touch(token);
+        var local = new RenderArea(Math.subtractExact(window.x(), frame.x()), Math.subtractExact(window.y(), frame.y()),
+                window.w(), window.h());
+        if (!local.equals(slotWindow)) slotWindow = local;
         if (!Objects.equals(this.frame, frame)) this.frame = frame;
         if (!Objects.equals(this.window, window)) this.window = window;
         if (!Objects.equals(this.canvas, canvas)) this.canvas = canvas;
+        if (!Objects.equals(textCanvas, text)) textCanvas = text;
         layoutStamp = Publication.revision();
-        if (content && !slots.isEmpty()) {
-            var snapshots = new LinkedHashMap<>(data);
-            var positioned = new ArrayList<RenderSlot>(slots.size());
-            for (var slot : slots) {
-                if (slot.source() instanceof Value prior) {
-                    var snapshot = new Value(prior.value(), prior.style(), this.window, this.canvas,
-                            Publication.revision(), prior.payload());
-                    snapshots.put(slot.key(), snapshot);
-                    positioned.add(new SimpleRenderSlot(new SimpleSlotDraft(slot.key(), slot.renderKey(), slot.condition()),
-                            slot.priority(), slot.method(), snapshot));
-                } else positioned.add(slot);
+        positionSlots();
+    }
+
+    private RenderArea measureOverflow(RenderArea window, int measuredHeight) {
+        if (!boxes.isEmpty() || !RenderGeometry.visible(window) || measuredHeight <= window.h()
+                || !SimpleScroll.enabled(this, "overflow-y")) return null;
+        for (var slot : slots) {
+            if (!(slot.method() instanceof BasicRenders.Text) || !(slot.source() instanceof Value)) continue;
+            // 出现竖条后，留出轨道和字间空隙，再按实际文字宽度换行。
+            int width = Math.max(1, window.w() - RenderGeometry.scrollbarWidth(window) - 2);
+            int height = slot.method().minHeight(width, slot.source());
+            if (height <= window.h()) continue;
+            int offset = textCanvas == null ? 0 : textCanvas.y();
+            return new RenderArea(0, SimpleLayoutEngine.canvasOffset(height, window.h(), offset), width, height);
+        }
+        return null;
+    }
+
+    private void positionSlots() {
+        List<RenderSlot> positioned = null;
+        Map<String,ValueSource.Snapshot> snapshots = null;
+        for (int i = 0; i < slots.size(); i++) {
+            var slot = slots.get(i);
+            if (!(slot.source() instanceof Value prior)) continue;
+            var plane = slotCanvas(slot.method());
+            if (Objects.equals(prior.window(), slotWindow) && Objects.equals(prior.canvas(), plane)) continue;
+            if (positioned == null) {
+                positioned = new ArrayList<>(slots);
+                snapshots = new LinkedHashMap<>(data);
             }
+            var snapshot = new Value(prior.value(), prior.style(), slotWindow, plane, Publication.revision(), prior.payload());
+            snapshots.put(slot.key(), snapshot);
+            positioned.set(i, new SimpleRenderSlot(new SimpleSlotDraft(slot.key(), slot.renderKey(), slot.condition()),
+                    slot.priority(), slot.method(), snapshot));
+        }
+        if (positioned != null) {
             data = Map.copyOf(snapshots);
             slots = List.copyOf(positioned);
         }
     }
+
     @Override public void setStates(Set<NodeState> next) {
         root.requireWriter();
         if (next.contains(NodeState.DEFAULT)) throw new IllegalArgumentException("DEFAULT");

@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.sub_system.html.tree.box.RenderArea;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.data.ValueSource;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.render.RenderMethod;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+import org.blackhuhu.commandsystem.subsystem.gui_vm.html.layout.SimpleLayoutEngine;
 
 /** 只根据已发布的画布偏移画滚动条。绘制不调整偏移，也不触发重新排布。 */
 record ScrollBars(Axis horizontal, Axis vertical) implements ValueSource.Snapshot {
@@ -14,7 +15,7 @@ record ScrollBars(Axis horizontal, Axis vertical) implements ValueSource.Snapsho
 
     static ScrollBars of(ChildBoxes box) {
         RenderArea window = box.window();
-        RenderArea canvas = box.canvas();
+        RenderArea canvas = box instanceof SimpleLayoutEngine.Target target ? target.scrollArea() : box.canvas();
         if (!RenderGeometry.visible(window) || canvas == null
                 || canvas.w() <= window.w() && canvas.h() <= window.h()) return null;
         var values = box.values();
@@ -22,7 +23,7 @@ record ScrollBars(Axis horizontal, Axis vertical) implements ValueSource.Snapsho
         boolean x = canvas.w() > window.w() && "auto".equals(values.getOrDefault("overflow-x", common));
         boolean y = canvas.h() > window.h() && "auto".equals(values.getOrDefault("overflow-y", common));
         if (!x && !y) return null;
-        int bar = Math.min(4, Math.min(window.w(), window.h()));
+        int bar = RenderGeometry.scrollbarWidth(window);
         Axis horizontal = x ? axis(new RenderArea(0, window.h() - bar, window.w() - (y ? bar : 0), bar),
                 window.w(), canvas.w(), canvas.x(), true) : null;
         Axis vertical = y ? axis(new RenderArea(window.w() - bar, 0, bar, window.h() - (x ? bar : 0)),

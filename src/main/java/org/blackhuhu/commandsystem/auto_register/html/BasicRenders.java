@@ -74,10 +74,11 @@ public final class BasicRenders {
             }
             RenderArea visible = RenderGeometry.intersection(clip, window);
             if (!RenderGeometry.visible(visible)) return;
-            RenderArea canvas = RenderGeometry.translate(source.canvas(), window.x(), window.y());
             graphics.enableScissor(visible.x(), visible.y(), visible.x() + visible.w(), visible.y() + visible.h());
             try {
-                BasicText.draw(graphics, RenderGeometry.visible(canvas) ? canvas : window, visible, source);
+                // 限高时在完整的文字平面上绘制，裁剪仍固定在节点内容窗口。
+                var text = RenderGeometry.translate(source.canvas(), window.x(), window.y());
+                BasicText.draw(graphics, RenderGeometry.visible(text) ? text : window, visible, source);
             } finally {
                 graphics.disableScissor();
             }

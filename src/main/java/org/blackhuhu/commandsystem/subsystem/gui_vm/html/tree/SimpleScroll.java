@@ -18,7 +18,7 @@ final class SimpleScroll {
         if (!Double.isFinite(dx) || !Double.isFinite(dy)) return false;
         for (RenderBox box = hit; box != null; box = box.parent()) {
             if (!(box instanceof SimpleLayoutEngine.Target target)) continue;
-            RenderArea canvas = pending.getOrDefault(target, target.canvas());
+            RenderArea canvas = pending.getOrDefault(target, target.scrollArea());
             RenderArea window = target.window();
             boolean horizontal = canvas.w() > window.w() && enabled(box, "overflow-x");
             boolean vertical = canvas.h() > window.h() && enabled(box, "overflow-y");
@@ -37,12 +37,12 @@ final class SimpleScroll {
             SimpleLayoutEngine.Target target = old instanceof SimpleRenderNode node
                     ? next.version.nodes.get(node.identity()) : next.container;
             if (target == null) return;
-            RenderArea current = target.canvas(), window = target.window();
+            RenderArea current = target.scrollArea(), window = target.window();
             int x = current.w() > window.w() && enabled(target, "overflow-x")
                     ? offset(request.x(), window.w(), current.w()) : current.x();
             int y = current.h() > window.h() && enabled(target, "overflow-y")
                     ? offset(request.y(), window.h(), current.h()) : current.y();
-            target.layout(target.frame(), window, new RenderArea(x, y, current.w(), current.h()));
+            target.scrollTo(new RenderArea(x, y, current.w(), current.h()));
         });
         pending.clear();
     }
@@ -51,7 +51,7 @@ final class SimpleScroll {
         return (int) Math.round(Math.max(window - content, Math.min(0, next)));
     }
 
-    private static boolean enabled(RenderBox box, String axis) {
+    static boolean enabled(RenderBox box, String axis) {
         var values = box.values();
         return "auto".equals(values.getOrDefault(axis, values.getOrDefault("overflow", "auto")));
     }

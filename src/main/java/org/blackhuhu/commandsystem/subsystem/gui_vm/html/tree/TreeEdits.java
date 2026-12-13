@@ -107,12 +107,13 @@ final class TreeEdits {
                     diff.frame.layout = true;
                 }
                 if (next.content() != null) root.boundaries.add(node);
+                // 队列在整次匹配结束后才执行。父节点先入队，子节点首次求值就能读取继承样式。
+                diff.mark(node, STRUCTURE);
                 if (added || prior.children() != next.children() || (prior.content() == null) != (next.content() == null)) {
                     root.version.links(node.identity());
                     node.nodes = match(root, node, node.nodes, next.children());
                     node.reconnect();
                 }
-                diff.mark(node, STRUCTURE);
             } else if (reordered) styleBranch(node);
         }
         return List.copyOf(result);

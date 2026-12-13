@@ -31,6 +31,10 @@ public final class RenderGeometry {
         return new RenderArea(x, y, right > x ? right - x : 0, bottom > y ? bottom - y : 0);
     }
 
+    public static int scrollbarWidth(RenderArea window) {
+        return Math.min(4, Math.min(window.w(), window.h()));
+    }
+
     public static boolean visible(RenderArea area) {
         return area != null && area.w() > 0 && area.h() > 0;
     }

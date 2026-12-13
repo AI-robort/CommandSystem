@@ -62,19 +62,18 @@ public final class BasicText {
     }
 
     public static int minWidth(ValueSource source) {
+        String text = source.value();
+        if (text == null || text.isEmpty()) return 0;
+        String overflow = overflow(source);
+        // 可折行的文本由父盒给出宽度，随后按内容宽度计算行高。整段宽度只约束不折行的 clip。
+        if (wraps(source.property("white-space"), overflow) || !"clip".equals(overflow)) return 0;
         if (override == null) {
             var minecraft = net.minecraft.client.Minecraft.getInstance();
             if (!minecraft.isSameThread()) return minecraft.submit(() -> minWidth(source)).join();
         }
-        String text = source.value();
-        if (text == null || text.isEmpty()) return 0;
         Metrics metrics = metrics();
         int width = 0;
         List<FormattedText> lines = formattedLines(text, Integer.MAX_VALUE, source, metrics);
-        String overflow = overflow(source);
-        String whitespace = source.property("white-space");
-        if (!"clip".equals(overflow) && ("scroll".equals(overflow)
-                || "nowrap".equals(whitespace) || "pre".equals(whitespace))) return 0;
         for (FormattedText line : lines) {
             width = Math.max(width, metrics.width(line));
         }
@@ -108,6 +107,10 @@ public final class BasicText {
         return value;
     }
 
+    private static boolean wraps(String whitespace, String overflow) {
+        return !"nowrap".equals(whitespace) && !"pre".equals(whitespace) && !"scroll".equals(overflow);
+    }
+
     private static List<FormattedText> formattedLines(String text, int width, ValueSource source, Metrics metrics) {
         if (text == null || text.isEmpty()) return List.of();
         String whitespace = source.property("white-space");
@@ -116,9 +119,7 @@ public final class BasicText {
         }
         text = normalizeWhitespace(text, "pre".equals(whitespace) || "pre-wrap".equals(whitespace));
         if (text.isEmpty()) return List.of();
-        String overflow = overflow(source);
-        boolean wrap = !"nowrap".equals(whitespace) && !"pre".equals(whitespace)
-                && !"scroll".equals(overflow);
+        boolean wrap = wraps(whitespace, overflow(source));
         float scale = size(source, metrics) / metrics.lineHeight();
         int available = wrap ? Math.max(1, (int) Math.floor(width / scale)) : Integer.MAX_VALUE;
         return List.copyOf(metrics.split(text, available));

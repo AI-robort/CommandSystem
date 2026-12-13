@@ -58,7 +58,12 @@ public final class SimpleLayoutEngine implements LayoutEngine {
 
     /** 节点和根容器提供几何写入口。内容测量使用当前节点的可用内宽或内高。 */
     public interface Target extends LayoutTarget {
-        void layout(RenderArea frame, RenderArea window, RenderArea canvas);
+        /** 保留本轮测得的内容高度，供限高后的文字计算可滚动范围。 */
+        default void layoutMeasured(RenderArea frame, RenderArea window, RenderArea canvas, int measuredHeight) {
+            layout(frame, window, canvas);
+        }
+        default RenderArea scrollArea() { return canvas(); }
+        default void scrollTo(RenderArea area) { layout(frame(), window(), area); }
         default int minWidth(int height) { return 0; }
         default int minHeight(int width) { return 0; }
     }
@@ -152,7 +157,8 @@ public final class SimpleLayoutEngine implements LayoutEngine {
         }
 
         private void finish() {
-            if (!definiteHeight) height = Math.addExact(Math.addExact(Math.max(number(plan.scratch.get("minHeight"), 0), childHeight), padding[0]), padding[2]);
+            int measured = number(plan.scratch.get("minHeight"), 0);
+            if (!definiteHeight) height = Math.addExact(Math.addExact(Math.max(measured, childHeight), padding[0]), padding[2]);
             if (!root) height = clamp(height, box.values(), "height", available.h(), parentDefinite);
             if (hidden) height = 0;
             int left = available.x();
@@ -184,7 +190,7 @@ public final class SimpleLayoutEngine implements LayoutEngine {
                 plan.advance();
             }
             write(box, (RenderArea) plan.scratch.get("frame"), (RenderArea) plan.scratch.get("window"),
-                    (RenderArea) plan.scratch.get("canvas"));
+                    (RenderArea) plan.scratch.get("canvas"), measured);
         }
     }
 
@@ -221,12 +227,12 @@ public final class SimpleLayoutEngine implements LayoutEngine {
         @Override public void advance() { if (!done()) cursor++; }
     }
 
-    private static void write(RenderBox box, RenderArea frame, RenderArea window, RenderArea canvas) {
+    private static void write(RenderBox box, RenderArea frame, RenderArea window, RenderArea canvas, int measured) {
         checkArea(frame);
         checkArea(window);
         checkArea(canvas);
         if (box instanceof Slot reference) reference.setFrame(frame);
-        else if (box instanceof Target target) target.layout(frame, window, canvas);
+        else if (box instanceof Target target) target.layoutMeasured(frame, window, canvas, measured);
         else throw new IllegalArgumentException("没有盒子几何写入口: " + box.getClass().getName());
     }
 

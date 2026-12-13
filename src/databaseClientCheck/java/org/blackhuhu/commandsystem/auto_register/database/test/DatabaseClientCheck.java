@@ -54,7 +54,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class DatabaseClientCheck {
     private enum Step {
         TITLE, WORLD, BIND, CHAIN, REBUILD, PACK, PACK_READ, UNPACK,
-        PRELOAD, READ, DIRTY, REFRESH, REMOTE, SIGNAL, VERIFY, LUA_FILES, HTML, STOP
+        PRELOAD, READ, DIRTY, REFRESH, REMOTE, SIGNAL, VERIFY, LUA_FILES, HTML, DASHBOARD, STOP
     }
 
     private static final String REPORT = System.getProperty("commandsystem.databaseCheck");
@@ -74,6 +74,7 @@ public final class DatabaseClientCheck {
     private static int round;
     private static LuaFileGameCheck luaFiles;
     private static HtmlGameCheck html;
+    private static DashboardGameCheck dashboard;
     @SubscribeEvent
     public static void draw(net.neoforged.neoforge.client.event.RenderGuiEvent.Post event) {
         if (step == Step.HTML && html != null) html.render(event.getGuiGraphics());
@@ -306,6 +307,11 @@ public final class DatabaseClientCheck {
             case HTML -> {
                 if (!html.tick()) return;
                 html.close();
+                dashboard = new DashboardGameCheck(empty, web, DatabaseClientCheck::log);
+                advance(Step.DASHBOARD, "DASHBOARD starting");
+            }
+            case DASHBOARD -> {
+                if (!dashboard.tick(game)) return;
                 step = Step.STOP;
                 game.level.disconnect();
                 game.disconnect();

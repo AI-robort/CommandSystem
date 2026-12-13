@@ -44,10 +44,12 @@ public final class HtmlGameCheck implements AutoCloseable {
             <template>
               <probe id="action" text="N{{count}}" onclick="count = count + helper.add()"/>
               <text id="label" text="{{label}}"/>
-              <div scope="host" probe-if="visible" style="height: 16px"><text text="inside {{count}}"/></div>
+              <div scope="host" probe-if="visible" style="height: 16px; text-align: center; color: #98eabb; font-size: 10px; white-space: pre">
+                <div><text text="inside {{count}}"/></div>
+              </div>
               <card style="height: 16px"/>
-              <div scope="rows" for="item in rows" track-by="key" style="height: 24px; row-height: 12px">
-                <text text="{{item.label}}"/><text text="{{count}}"/>
+              <div id="rows" scope="rows" for="item in rows" track-by="key" style="height: 24px; row-height: 12px">
+                <text text="{{item.label}}"/><text text="{{count}}" style="text-align: left"/>
               </div>
               <div id="unrelated" style="display: none"><!-- cold --></div>
             </template>
@@ -184,6 +186,12 @@ public final class HtmlGameCheck implements AutoCloseable {
                 case 0 -> {
                     if (draws.get() == 0) return false;
                     check(watches.get() > 0 && root.rootList().size() == 2, "分域未生效");
+                    var inside = root.rootList().getFirst().nodes().getFirst().childNodes().getFirst();
+                    var style = inside.slots().getFirst().source();
+                    check("center".equals(style.property("text-align")) && "#98eabb".equals(style.property("color"))
+                            && "10px".equals(style.property("font-size")) && "pre".equals(style.property("white-space")),
+                            "首次发布未继承宿主样式 " + inside.values());
+                    log.accept("HTML_INHERIT first=true scope=true align=center color=true fontSize=true whiteSpace=true");
                     check(node.values().get("color").equals("#ff0000") && node.slots().getLast().method()
                             == label.slots().getFirst().method(), "CSS 或共享绘制方法错误");
                     held = page.acquire();
@@ -343,6 +351,28 @@ public final class HtmlGameCheck implements AutoCloseable {
                     check("0".equals(root.rootList().getLast().nodes().getLast().values().get("text"))
                             && "OK7".equals(node.values().get("text")), "同名 Lua 字段在不同作用域之间串写");
                     UpdateCounts.verify(root, "scoped-lua", 1, 1, log);
+                    write("theme.css", "#action { height: 18px; probe-paint: on; } #rows { text-align: right; }");
+                }
+                case 19 -> {
+                    if (!"right".equals(root.nodes().get(4).values().get("text-align"))) return false;
+                    for (var row : root.rootList().subList(1, 3)) {
+                        check("right".equals(row.nodes().getFirst().slots().getFirst().source().property("text-align"))
+                                && "left".equals(row.nodes().getLast().slots().getFirst().source().property("text-align")),
+                                "宿主样式更新遗漏了子作用域或覆盖了子节点的显式声明");
+                    }
+                    // 只有宿主和两行中继承了该属性的文字需要更新。
+                    UpdateCounts.verify(root, "alignment", 3, 0, log);
+                    write("theme.css", "#action { height: 18px; probe-paint: on; }");
+                }
+                case 20 -> {
+                    if (root.nodes().get(4).values().containsKey("text-align")) return false;
+                    for (var row : root.rootList().subList(1, 3)) {
+                        check(!row.nodes().getFirst().values().containsKey("text-align")
+                                && "left".equals(row.nodes().getLast().values().get("text-align")),
+                                "移除继承样式后残留旧值或丢失了显式声明");
+                    }
+                    UpdateCounts.verify(root, "alignment-remove", 3, 0, log);
+                    log.accept("HTML_INHERIT reload=true removal=true explicitOverride=true");
                     return true;
                 }
             }

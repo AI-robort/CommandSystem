@@ -233,6 +233,13 @@ final class SimpleDiff implements Diff {
         styled = owner;
     }
 
+    private void propagate(List<RenderNode> children, int changed) {
+        for (var child : children) {
+            var node = (SimpleRenderNode) child;
+            if ((node.inheritedMask & changed) != 0) mark(node, VALUE);
+        }
+    }
+
     private void visit(SimpleRenderNode node, ReloadLevel level) {
         var root = node.root;
         var old = previous(node);
@@ -249,11 +256,10 @@ final class SimpleDiff implements Diff {
         var values = node.values();
         frame.layout |= node.sync(old, level == VALUE, frame.partialTick());
         if (old != null && values != node.values()) {
-            for (String key : HtmlBindings.INHERITED) {
-                if (!Objects.equals(values.get(key), node.values().get(key))) {
-                    for (var child : node.nodes) mark((SimpleRenderNode) child, VALUE);
-                    break;
-                }
+            int changed = HtmlBindings.changedInheritance(values, node.values());
+            if (changed != 0) {
+                propagate(node.nodes, changed);
+                for (var scope : node.scopes) propagate(scope.nodes, changed);
             }
         }
         if (node.declaration.content() != null && (old == null || level == STRUCTURE
