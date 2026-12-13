@@ -1,5 +1,10 @@
 {
   "key.categories.commandsystem": "Command System",
   "key.commandsystem.control_packs": "Open control pack selector",
-  "screen.commandsystem.control_packs": "Control packs"
+  "screen.commandsystem.control_packs": "Control packs",
+  "hud.commandsystem.bake.active": "Baking resources",
+  "hud.commandsystem.bake.finished": "Baking finished",
+  "hud.commandsystem.bake.config": "Configuration",
+  "hud.commandsystem.bake.control_pack": "Control pack",
+  "hud.commandsystem.bake.cache": "Cache"
 }

@@ -179,7 +179,7 @@ final class StorageSlot extends ModuleChain {
             selected = methods != null || instance instanceof RootModule ? root.get() : null;
             retired = generation != selected ? discardChildren() : Set.of();
             generation = selected;
-            first = new BakeBatch(instance, initial.get(), tree, () -> !cache.isClosed() && valid.getAsBoolean()
+            first = new BakeBatch(key, cache, instance, initial.get(), tree, () -> !cache.isClosed() && valid.getAsBoolean()
                     && (selected == null || selected.live()),
                     (processor, file) -> process(processor, instance, cache, selected, file), firstLoad);
             batch = first;

@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.api;
 import net.neoforged.fml.loading.FMLPaths;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
@@ -20,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -121,6 +123,9 @@ public final class CacheCheck {
             a.pending = new CompletableFuture<>();
             b.pending = new CompletableFuture<>();
             var recipe = new Recipe();
+            var signal = new DirtyMarkTransfer();
+            var monitor = cache.monitor();
+            check(monitor.read(signal).total() == 0 && !signal.isDirty(), "监听不能触发烘焙");
             check(cache.progress("controlPack").isEmpty(), "未发起烘焙时无进度");
             var first = cache.bake(a, recipe);
             var second = cache.bake(b, recipe);
@@ -131,17 +136,25 @@ public final class CacheCheck {
             await(joined);
             check(cache.progress("controlPack").orElseThrow().equals(new Bake.Progress(0, 2))
                     && cache.progress("command_system").isEmpty(), "不同产物按注册键计数，合并等待只算一次");
+            var visible = monitor.read(signal);
+            check(signal.markClean() && visible.total() == 2 && visible.completed() == 0
+                    && visible.modules().equals(List.of("controlPack")), "合并等待不应重复通知实际进度");
             check(a.fingerprints.get() == 1 && b.fingerprints.get() == 1, "进度统计不额外查询指纹");
             a.pending.complete("data1");
             get(first);
             get(other);
+            check(signal.markClean() && monitor.read(null).completed() == 1, "部分完成未通知");
             get(cache.bake(a, recipe));
             get(cache.bake(new Source(), new Recipe()));
             check(cache.progress("controlPack").orElseThrow().equals(new Bake.Progress(1, 2)),
                     "内存与本地命中均不增加进度总量");
+            check(!signal.isDirty(), "缓存命中不应置脏进度");
             b.pending.completeExceptionally(new IOException("加载失败"));
             reject(second, IOException.class);
             check(cache.progress("controlPack").isEmpty(), "最后一项失败也要结束进度");
+            var end = monitor.read(null);
+            check(signal.markClean() && !end.running() && end.completed() == 2 && end.cycle() == visible.cycle(),
+                    "失败项也要结束本轮计数");
 
             var valid = new AtomicBoolean(true);
             var c = new Source();
@@ -150,10 +163,14 @@ public final class CacheCheck {
             await(c.loading);
             check(cache.progress("controlPack").orElseThrow().equals(new Bake.Progress(0, 1)),
                     "下一批独立计数，可定位的非持久化产物也显示进度");
+            check(signal.markClean() && monitor.read(null).cycle() > end.cycle(), "新任务未开启新一轮");
             valid.set(false);
+            monitor.invalidate();
+            check(signal.markClean() && monitor.read(null).total() == 0, "绑定失效须撤下进度，不能显示完成");
             check(cache.progress("controlPack").isEmpty(), "绑定失效立即隐藏进度");
             c.pending.complete("late");
             reject(late, IllegalStateException.class);
+            check(!signal.isDirty() && monitor.read(null).total() == 0, "旧请求恢复了失效进度");
         }
     }
 
@@ -253,7 +270,9 @@ public final class CacheCheck {
             var recipe = new Recipe();
             var misses = new AtomicInteger();
             var view = cache.observed(misses::incrementAndGet);
-            check(get(view.bake(source, recipe)).equals("result:data1") && misses.get() == 0
+            var signal = new DirtyMarkTransfer();
+            cache.monitor().read(signal);
+            check(get(view.bake(source, recipe)).equals("result:data1") && misses.get() == 0 && !signal.isDirty()
                     && source.loads.get() == 0 && recipe.calls.get() == 0, "跨启动命中无需读原文、烘焙或显示进度");
             try (var files = Files.list(path)) {
                 Path saved = files.findFirst().orElseThrow();
@@ -303,8 +322,11 @@ public final class CacheCheck {
         var cache = new CacheImpl(path);
         var job = cache.bake(source, new Recipe());
         await(source.loading);
+        var signal = new DirtyMarkTransfer();
+        check(cache.monitor().read(signal).running(), "关闭前遗漏在途任务");
         cache.close();
         cache.close();
+        check(signal.isDirty() && cache.monitor().read(null).total() == 0, "关闭后残留 HUD 进度");
         check(cache.progress("controlPack").isEmpty(), "关闭后无遗留进度");
         reject(job, IllegalStateException.class);
         reject(cache.read(source), IllegalStateException.class);

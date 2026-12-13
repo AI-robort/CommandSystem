@@ -1,5 +1,10 @@
 {
   "key.categories.commandsystem": "指令系统",
   "key.commandsystem.control_packs": "打开控制包选择界面",
-  "screen.commandsystem.control_packs": "控制包选择"
+  "screen.commandsystem.control_packs": "控制包选择",
+  "hud.commandsystem.bake.active": "正在烘焙资源",
+  "hud.commandsystem.bake.finished": "烘焙结束",
+  "hud.commandsystem.bake.config": "本地配置",
+  "hud.commandsystem.bake.control_pack": "控制包",
+  "hud.commandsystem.bake.cache": "缓存"
 }

@@ -618,6 +618,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
                 control = next;
             }
             notify.run();
+            cache.monitor().invalidate();
             retireChildren(ControlPack.KEY);
             removeExpiredWatches();
         }

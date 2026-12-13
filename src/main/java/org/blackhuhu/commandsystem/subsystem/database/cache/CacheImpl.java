@@ -35,6 +35,7 @@ public final class CacheImpl implements Cache, AutoCloseable {
     private final ConcurrentMap<Path, Work<?>> products = new ConcurrentHashMap<>();
     private final Map<Thread, CompletableFuture<?>> requests = new ConcurrentHashMap<>();
     private final Map<String, List<Part>> batches = new HashMap<>();
+    private final BakeMonitor monitor = new BakeMonitor();
     private final Path directory;
     private volatile boolean closed;
 
@@ -49,6 +50,9 @@ public final class CacheImpl implements Cache, AutoCloseable {
     public boolean isClosed() {
         return closed;
     }
+
+    /** 与缓存同寿命的本地监听入口，账号视图不对外暴露其他账号的监视器。 */
+    public BakeMonitor monitor() { return monitor; }
 
     public Cache observed(Runnable onMiss) {
         return observed(onMiss, ALWAYS);
@@ -74,6 +78,14 @@ public final class CacheImpl implements Cache, AutoCloseable {
 
     /** 观察者和绑定只属于本次等待。命中原文、内存成品或磁盘成品均不触发进度。 */
     public Cache observed(Runnable onMiss, BooleanSupplier valid) {
+        return observed(onMiss, valid, null);
+    }
+
+    public Cache forBatch(BakeMonitor.Batch owner, BooleanSupplier valid) {
+        return observed(owner::miss, valid, owner);
+    }
+
+    private Cache observed(Runnable onMiss, BooleanSupplier valid, BakeMonitor.Batch owner) {
         Objects.requireNonNull(onMiss);
         Objects.requireNonNull(valid);
         return new Cache() {
@@ -88,7 +100,7 @@ public final class CacheImpl implements Cache, AutoCloseable {
                 AtomicBoolean notified = new AtomicBoolean();
                 return submit(valid, () -> product(source, baker, () -> {
                     if (valid.getAsBoolean() && notified.compareAndSet(false, true)) onMiss.run();
-                }, valid));
+                }, valid, owner));
             }
         };
     }
@@ -100,7 +112,7 @@ public final class CacheImpl implements Cache, AutoCloseable {
 
     @Override
     public <S, T> CompletionStage<T> bake(Source<S> source, Baker<S, T> baker) {
-        return submit(ALWAYS, () -> product(source, baker, SILENT, ALWAYS));
+        return submit(ALWAYS, () -> product(source, baker, SILENT, ALWAYS, null));
     }
 
     private <T> T load(Source<T> source, Entries entries, BooleanSupplier valid) throws Exception {
@@ -115,11 +127,11 @@ public final class CacheImpl implements Cache, AutoCloseable {
     }
 
     private <S, T> T product(Source<S> source, Baker<S, T> baker, Runnable onMiss,
-                             BooleanSupplier valid) throws Exception {
+                             BooleanSupplier valid, BakeMonitor.Batch owner) throws Exception {
         Entries entries = versions(source);
         T result = share(entries.tasks, baker, onMiss, valid, work -> {
             ProductFile<T> file = ProductFile.forRequest(directory, source, entries.stamp, baker);
-            if (file == null) return calculate(source, entries, baker, work, valid);
+            if (file == null) return calculate(source, entries, baker, work, valid, owner);
             // 不同模块实例可指向同一磁盘产物。在途只计算一次，落盘后释放此处的强引用。
             T value = share(products, file.path(), work::miss, valid, pending -> {
                 T saved = file.read();
@@ -127,7 +139,7 @@ public final class CacheImpl implements Cache, AutoCloseable {
                     verify(source, entries, valid);
                     return saved;
                 }
-                T baked = calculate(source, entries, baker, pending, valid);
+                T baked = calculate(source, entries, baker, pending, valid, owner);
                 file.save(baked, () -> verify(source, entries, valid));
                 verify(source, entries, valid);
                 return baked;
@@ -140,11 +152,13 @@ public final class CacheImpl implements Cache, AutoCloseable {
     }
 
     private <S, T> T calculate(Source<S> source, Entries entries, Baker<S, T> baker,
-                               Work<?> work, BooleanSupplier valid) throws Exception {
+                               Work<?> work, BooleanSupplier valid, BakeMonitor.Batch owner) throws Exception {
         check(valid);
         // 只有成功取得两级计算权的请求到达这里，合并等待者只接收各自的 miss 通知。
         Part part = begin(source, valid);
+        BakeMonitor.Batch direct = null;
         try {
+            direct = monitor.computing(part == null ? "cache" : part.moduleKey, baker, valid, owner);
             work.miss();
             S snapshot = load(source, entries, valid);
             T value = Objects.requireNonNull(baker.bake(snapshot));
@@ -152,6 +166,7 @@ public final class CacheImpl implements Cache, AutoCloseable {
             return value;
         } finally {
             if (part != null) finish(part);
+            if (direct != null) direct.complete();
         }
     }
 
@@ -240,6 +255,7 @@ public final class CacheImpl implements Cache, AutoCloseable {
                 batches.clear();
             }
         }
+        monitor.close();
         pending.forEach((thread, result) -> {
             if (result.isDone() && !result.isCancelled()) return;
             thread.interrupt();

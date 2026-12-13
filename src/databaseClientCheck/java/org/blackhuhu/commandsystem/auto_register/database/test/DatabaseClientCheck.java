@@ -30,6 +30,7 @@ import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaSession;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
+import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -54,7 +55,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class DatabaseClientCheck {
     private enum Step {
         TITLE, WORLD, BIND, CHAIN, REBUILD, PACK, PACK_READ, UNPACK,
-        PRELOAD, READ, DIRTY, REFRESH, REMOTE, SIGNAL, VERIFY, LUA_FILES, HTML, DASHBOARD, STOP
+        PRELOAD, READ, DIRTY, REFRESH, REMOTE, SIGNAL, VERIFY, LUA_FILES, HTML, DASHBOARD, BAKE_HUD, STOP
     }
 
     private static final String REPORT = System.getProperty("commandsystem.databaseCheck");
@@ -75,6 +76,13 @@ public final class DatabaseClientCheck {
     private static LuaFileGameCheck luaFiles;
     private static HtmlGameCheck html;
     private static DashboardGameCheck dashboard;
+    private static BakeHudGameCheck hud;
+
+    @SubscribeEvent
+    public static void observeBakeHud(net.neoforged.neoforge.client.event.RenderGuiLayerEvent.Post event) {
+        if (step == Step.BAKE_HUD) hud.observe(event);
+    }
+
     @SubscribeEvent
     public static void draw(net.neoforged.neoforge.client.event.RenderGuiEvent.Post event) {
         if (step == Step.HTML && html != null) html.render(event.getGuiGraphics());
@@ -108,6 +116,7 @@ public final class DatabaseClientCheck {
                 step = Step.STOP;
                 if (luaFiles != null) luaFiles.close();
                 if (html != null) html.close();
+                if (hud != null) hud.close();
                 clientLua.close();
                 serverLua.close();
                 game.stop();
@@ -199,6 +208,10 @@ public final class DatabaseClientCheck {
             case PRELOAD -> {
                 if (!source.baked.containsAll(EXPECTED) || ticks - since < 10 || client.bakeProgress("test").isPresent()) return;
                 check(source.baked.equals(EXPECTED) && source.calls.get() == 4, "unexpected preload " + source.baked);
+                var completed = ((CacheImpl) client.cache()).monitor().read(null);
+                check(completed.total() == 4 && completed.completed() == 4 && completed.modules().equals(List.of("test")),
+                        "文件预热和底层缓存重复计数 " + completed);
+                log("BAKE_HUD preload=4/4 forwardedRootCountedOnce=true");
                 entry = web.retainRoot("test:index.probe", String.class, webMark).toCompletableFuture();
                 pending = CompletableFuture.allOf(
                         entry,
@@ -312,6 +325,12 @@ public final class DatabaseClientCheck {
             }
             case DASHBOARD -> {
                 if (!dashboard.tick(game)) return;
+                hud = new BakeHudGameCheck(DatabaseClientCheck::log);
+                advance(Step.BAKE_HUD, "BAKE_HUD starting");
+            }
+            case BAKE_HUD -> {
+                if (!hud.tick()) return;
+                hud.close();
                 step = Step.STOP;
                 game.level.disconnect();
                 game.disconnect();

@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
+import org.blackhuhu.commandsystem.subsystem.database.cache.BakeMonitor;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootModule;
@@ -27,7 +28,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.BiFunction;
 
@@ -60,47 +60,41 @@ final class BakeBatch {
     private final PathTree<DatabaseRegistryImpl.Getter> tree;
     private final boolean preload;
     private final BooleanSupplier valid;
-    private final AtomicInteger completed = new AtomicInteger();
-    private volatile int total;
-    private volatile boolean computing;
+    private final BakeMonitor.Batch progress;
 
-    BakeBatch(Module instance, DataObject initial, PathTree<DatabaseRegistryImpl.Getter> tree, BooleanSupplier valid,
+    BakeBatch(String key, CacheImpl cache, Module instance, DataObject initial,
+              PathTree<DatabaseRegistryImpl.Getter> tree, BooleanSupplier valid,
               BiFunction<FileProcessor, FileSource.Snapshot, DataObject> process, boolean firstLoad) {
         methods = firstLoad ? METHODS.get(instance.getClass()) : List.of();
         this.tree = tree;
         this.valid = valid;
-        for (var getter : tree.values()) {
-            FileProcessor processor = getter.processor();
-            if (processor == null || !processor.bake()) continue;
-            bakers.put(processor, processor.bind(file -> process.apply(processor, file), initial, () -> computing = true));
+        var processors = tree.values().stream().map(DatabaseRegistryImpl.Getter::processor)
+                .filter(Objects::nonNull).filter(FileProcessor::bake).toList();
+        preload = firstLoad && instance instanceof FileSource.Indexed && processors.stream().anyMatch(FileProcessor::preload);
+        progress = cache.monitor().batch(key, taskCount(), valid);
+        for (var processor : processors) {
+            bakers.put(processor, processor.bind(file -> process.apply(processor, file), initial, progress::miss));
         }
-        preload = firstLoad && instance instanceof FileSource.Indexed && bakers.keySet().stream().anyMatch(FileProcessor::preload);
-        total = methods.size() + (preload ? 1 : 0);
     }
 
     Cache.Baker<FileSource.Snapshot, DataObject> baker(FileProcessor processor) {
         return Objects.requireNonNull(bakers.get(processor), "文件烘焙器未绑定");
     }
 
-    boolean running() {
-        return completed.get() < total && valid.getAsBoolean();
-    }
+    private int taskCount() { return methods.size() + (preload ? 1 : 0); }
 
-    Optional<Bake.Progress> progress() {
-        int count = completed.get();
-        int size = total;
-        return computing && count < size && valid.getAsBoolean()
-                ? Optional.of(new Bake.Progress(count, size)) : Optional.empty();
-    }
+    boolean running() { return progress.running(); }
+
+    Optional<Bake.Progress> progress() { return progress.progress(); }
 
     CompletionStage<Void> start(String key, Module instance, CacheImpl cache, RootFiles selected) {
-        Cache observed = cache.observed(() -> computing = true, valid);
-        CompletableFuture<?>[] tasks = new CompletableFuture<?>[total];
+        Cache observed = cache.forBatch(progress, valid);
+        CompletableFuture<?>[] tasks = new CompletableFuture<?>[taskCount()];
         for (int i = 0; i < methods.size(); ++i) {
             Method method = methods.get(i);
             var task = new CompletableFuture<Void>();
             tasks[i] = task.whenComplete((ignored, failure) -> {
-                completed.incrementAndGet();
+                progress.complete();
                 if (failure != null && valid.getAsBoolean()) {
                     LOGGER.warn("数据库烘焙失败 {} / {}", key, method.getName(), failure);
                 }
@@ -151,16 +145,17 @@ final class BakeBatch {
             if (valid.getAsBoolean()) LOGGER.warn("枚举预热文件失败 {}", key, failure);
             jobs.clear();
         } finally {
-            total = methods.size() + jobs.size();
+            progress.fileCount(jobs.size());
         }
         for (Job job : jobs) {
             if (!valid.getAsBoolean()) return;
             try {
-                source.bakeFile(job.path, baker(job.processor), null).toCompletableFuture().join();
+                var recipe = baker(job.processor);
+                progress.warm(recipe, () -> source.bakeFile(job.path, recipe, null).toCompletableFuture().join());
             } catch (RuntimeException failure) {
                 if (valid.getAsBoolean()) LOGGER.warn("预热失败 {} / {}", job.processor.key(), job.path, failure);
             } finally {
-                completed.incrementAndGet();
+                progress.complete();
             }
         }
     }

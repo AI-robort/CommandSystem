@@ -1,11 +1,13 @@
 package org.blackhuhu.commandsystem.api;
 
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 
 import java.util.ArrayList;
@@ -113,6 +115,9 @@ public final class DatabaseBakeCheck {
             database.registerDataGetter("asset:id", Storage::identity);
             database.init(EMPTY);
             var cache = database.cache();
+            var monitor = ((CacheImpl) cache).monitor();
+            var signal = new DirtyMarkTransfer();
+            check(monitor.read(signal).total() == 0, "监听不能构造未加载的存储");
             check(database.bakeProgress("unused").isEmpty() && database.bakeProgress("asset").isEmpty(),
                     "尚未访问的模块不应有进度");
             check(resolved.get() == 0 && CREATED.get() == 0, "登记、初始化、查询缓存和进度都应保持懒加载");
@@ -124,6 +129,9 @@ public final class DatabaseBakeCheck {
                 check(COMPUTING.await(10, TimeUnit.SECONDS), "预期至少一项实际烘焙");
                 await(() -> database.bakeProgress("asset").equals(Optional.of(new Bake.Progress(1, 2))),
                         "单项失败应计入进度，不影响其余任务");
+                var status = monitor.read(null);
+                check(signal.isDirty() && status.running() && status.completed() == 1 && status.total() == 2
+                        && status.modules().equals(java.util.List.of("asset")), "应按声明计数，不能再叠加内部计算");
                 check(!database.release("asset"), "计算中不允许释放");
                 var shared = cache.bake(SOURCE, DOUBLE);
                 FINISH.countDown();
@@ -140,6 +148,9 @@ public final class DatabaseBakeCheck {
             check(database.get("asset", Module.class).orElseThrow() == first, "刷新保留原实例");
             await(() -> database.release("asset"), "所有阶段结束后可释放实例");
             verifyOnce(first);
+            var end = monitor.read(null);
+            check(!end.running() && end.total() == 2 && end.completed() == 2, "计算结束未交付完整快照");
+            signal.markClean();
 
             int id = database.read("asset:id", EMPTY).toCompletableFuture().get(10, TimeUnit.SECONDS).getInt("id");
             check(id == 2 && CREATED.get() == 2, "只通过 read 也能重建存储");
@@ -149,6 +160,7 @@ public final class DatabaseBakeCheck {
                 check(next.product.get(10, TimeUnit.SECONDS) == 42, "重建后应取得同版成品");
                 check(database.bakeProgress("asset").isEmpty(), "缓存命中时即使阶段尚未完成也不显示进度");
                 check(LOADED.get() == 1 && COMPUTED.get() == 1, "同版重建不能重复加载或计算");
+                check(!signal.isDirty() && end.equals(monitor.read(null)), "整批命中缓存也触发了 HUD");
             } finally {
                 next.done.complete(null);
             }
