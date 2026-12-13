@@ -15,6 +15,7 @@ import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.auto_register.construction.ConstructionViewImpl;
+import org.blackhuhu.commandsystem.auto_register.lua.LuaRefIndex;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionClient;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
@@ -193,6 +194,17 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     private BooleanSupplier fileBinding(Storage store) {
         CacheImpl cache = store.cache;
         return () -> valid() && store.cache == cache && !cache.isClosed();
+    }
+
+    /** 为本次账号和文件根提供 Lua 索引视图，后端不自行推算存档目录。 */
+    public final LuaRefIndex.View luaRefs() {
+        var store = storage(true);
+        var index = (LuaRefIndex) get(LuaRefIndex.KEY, Module.class).orElseThrow(
+                () -> new IllegalStateException("未登记 Lua Ref 索引"));
+        synchronized (store) {
+            checkAccess();
+            return index.bound(store.directory, fileBinding(store));
+        }
     }
 
     /** 文件网在图锁外一次捕获账号存储。每个入口再单独固定文件根，换包不撤销普通配置的图。 */
@@ -568,6 +580,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
     /** 客户端保存登记的句柄。服务端只在首次命中具体键时创建账号自己的句柄。 */
     protected static final class Storage {
+        private Path directory;
         private final Map<String, StorageSlot> slots = new HashMap<>();
         private final FileSubscriptions files = new FileSubscriptions();
         private volatile CacheImpl cache;
@@ -580,6 +593,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         private volatile DataObject initial;
 
         public Storage(Path directory) {
+            this.directory = directory;
             cache = new CacheImpl(directory);
             command = new RootFiles(cache, CommandSystem.KEY, null);
             control = new RootFiles(cache, ControlPack.KEY, null);
@@ -613,6 +627,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
             Runnable notifyCommand, notifyControl;
             synchronized (this) {
                 previous = cache;
+                this.directory = directory;
                 var next = new CacheImpl(directory);
                 notifyCommand = command.retire();
                 notifyControl = control.retire();

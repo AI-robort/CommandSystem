@@ -25,6 +25,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** 只模拟文件变化和异步交付，实际路由、存储释放及整组确认由数据库处理。 */
 public final class DatabaseFileCheck {
@@ -111,7 +112,8 @@ public final class DatabaseFileCheck {
             db.registerDatabaseMethod("other", () -> Source.class);
             db.init(empty);
             server.init(empty);
-            var mark = new DirtyMarkTransfer();
+            var callbacks = new AtomicInteger();
+            var mark = new DirtyMarkTransfer(callbacks::incrementAndGet);
             check(!server.isCommon(FIRST) && !db.supportsWatch(FIRST), "双端存储的文件获取方法不生成网络读取入口");
             reject(server.read(FIRST, empty));
             reject(db.read(FIRST, empty, mark));
@@ -145,6 +147,7 @@ public final class DatabaseFileCheck {
 
             raw.change("demo:asset.bin");
             other.change("asset.bin");
+            check(callbacks.get() == 1, "多文件共用同一标记时只安排一轮刷新");
             result(db.readFile(FIRST, mark));
             check(mark.isDirty() && !db.markCleanIfCurrent(mark), "只交付部分文件不得确认整组");
             result(db.bakeFile(SECOND, LENGTH, mark));
@@ -155,7 +158,7 @@ public final class DatabaseFileCheck {
             other.change("asset.bin");
             check(!mark.isDirty() && db.release("other"), "单独解除后停止通知并允许释放");
             independentMarks(db, raw, mark);
-            failedAndStale(db, raw, mark);
+            failedAndStale(db, raw, mark, callbacks);
             cancelledRead(db, raw, mark);
             lateUnwatch(db, raw, mark);
         }
@@ -188,7 +191,9 @@ public final class DatabaseFileCheck {
         check(db.markCleanIfCurrent(mark), "保留的监听继续有效");
     }
 
-    private static void failedAndStale(DatabaseRegistry db, Source raw, DirtyMarkTransfer mark) throws Exception {
+    private static void failedAndStale(DatabaseRegistry db, Source raw, DirtyMarkTransfer mark,
+                                       AtomicInteger callbacks) throws Exception {
+        int before = callbacks.get();
         result(db.readFile(FIRST, null));
         raw.change("demo:asset.bin");
         check(mark.isDirty(), "不带标记读取不能撤销已有监听");
@@ -204,6 +209,7 @@ public final class DatabaseFileCheck {
         raw.change("demo:asset.bin");
         gate.complete(null);
         result(pending.handle((value, error) -> null));
+        check(callbacks.get() == before + 1, "文件确认后重新通知，刷新中再变更不重复触发");
         check(!db.markCleanIfCurrent(mark) && mark.isDirty(), "读取中再次修改不能被旧结果置净");
         result(db.readFile(FIRST, mark));
         check(mark.isDirty() && db.markCleanIfCurrent(mark) && !mark.isDirty(), "重读成功后由调用方确认");

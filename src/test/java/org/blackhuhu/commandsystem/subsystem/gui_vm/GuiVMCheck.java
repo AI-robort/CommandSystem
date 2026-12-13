@@ -3,13 +3,17 @@ package org.blackhuhu.commandsystem.subsystem.gui_vm;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.gui.GuiGraphics;
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry.LayerInfo;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderLayer;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.backend.command.CommandWatch;
 import org.blackhuhu.commandsystem.util.Side;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.ref.Reference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -134,9 +138,21 @@ public final class GuiVMCheck {
         check(vm.isFocused() && !vm.keyPressed(65, 0, 0), "焦点改变了输入激活状态");
         vm.render(null, 0, 0, 0);
         events("click popup", "move base", "draw base", "draw popup");
+        var reply = data.with("code", "SUCCESS").with("message", "").with("data", data);
+        backend.registerCommand("watch", "remote", MethodHandles.dropArguments(
+                MethodHandles.constant(DataObject.class, reply), 0, DataObject.class, DirtyMarkTransfer.class));
+        var watch = (CommandWatch) base.context;
+        var dirty = new DirtyMarkTransfer();
+        check(watch.execute("watch", dirty).toCompletableFuture().join() == reply && watch.watching(dirty),
+                "界面应沿用原上下文建立监听");
+        var closed = new AtomicInteger();
+        Runnable onClose = closed::incrementAndGet;
+        watch.onClose(dirty, onClose);
         base.onRender = vm::close;
         vm.render(null, 0, 0, 0);
         vm.close();
+        check(closed.get() == 1 && !watch.watching(dirty), "开始关闭界面时应立即注销监听且只通知一次");
+        Reference.reachabilityFence(onClose);
         check(!vm.isFocused() && !vm.isMouseOver(0, 0), "关闭后仍有焦点");
         events("draw base", "close popup", "close base");
         gui.create(List.of("base"), data);

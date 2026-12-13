@@ -4,6 +4,7 @@ import net.neoforged.api.distmarker.Dist;
 import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.Command;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.module.Module;
@@ -24,7 +25,7 @@ public final class GuiCommandCheck {
     private static final CompletableFuture<Void> resume = new CompletableFuture<>();
     private static int calls;
 
-    private static final class Context implements RenderContext {
+    private static final class Context implements RenderContext, Command.Watch {
         private final BackendRegistryImpl backend;
         private final int id;
         private volatile boolean open = true;
@@ -34,6 +35,9 @@ public final class GuiCommandCheck {
         @Override public boolean isOpen() { return open; }
         @Override public boolean hasLayer(String key) { return open && "popup".equals(key); }
         @Override public CompletionStage<DataObject> execute(String input) { return backend.executeFromGui(this, input); }
+        @Override public CompletionStage<DataObject> execute(String input, DirtyMarkTransfer dirty) {
+            return backend.executeFromGui(this, input, dirty);
+        }
     }
 
     private abstract static class Probe implements Module {
@@ -59,6 +63,15 @@ public final class GuiCommandCheck {
 
     @Version("1") @BackendMethod(key = "page", side = Side.CLIENT)
     private static final class Page extends Probe {
+        static final CompletableFuture<DataObject> pending = new CompletableFuture<>();
+        static DirtyMarkTransfer mark;
+
+        @Command(template = "page query", side = Side.CLIENT)
+        private CompletionStage<DataObject> query(RenderContext context, DataObject args, DirtyMarkTransfer dirty) {
+            mark = dirty;
+            return pending.thenApply(ignored -> args.with("actual", context.guiVmId()));
+        }
+
         @Command(template = "page later", side = Side.CLIENT)
         private CompletionStage<DataObject> later(RenderContext context, DataObject args) {
             return resume.thenCompose(ignored -> context.execute("popup show 42"));
@@ -105,11 +118,28 @@ public final class GuiCommandCheck {
                 "普通指令的业务参数中混入了上下文");
         reply(client.execute("page plain"), Code.SUCCESS);
 
+        var dirty = new DirtyMarkTransfer();
+        reply(client.execute("page query", new DirtyMarkTransfer()), Code.FORBIDDEN);
+        var query = a.execute("page query", dirty);
+        var originalMark = Page.mark;
+        originalMark.markDirty();
+        check(!dirty.isDirty(), "查询成功前不能转发通知");
+        reply(b.execute("page query", dirty), Code.FORBIDDEN);
         var old = a.execute("page later");
         var current = b.execute("page later");
         a.open = false;
         reply(a.execute("page plain"), Code.UNAVAILABLE);
         var replacement = new Context(client, a.id);
+        Page.pending.complete(null);
+        reply(query, Code.UNAVAILABLE);
+        originalMark.markDirty();
+        check(!dirty.isDirty() && !client.watching(dirty), "关闭后仍交付原界面的查询结果或通知");
+        reply(replacement.execute("page query", dirty), Code.COMMAND_DISABLED);
+        var other = new DirtyMarkTransfer();
+        check(reply(b.execute("page query", other), Code.SUCCESS).getInt("data.actual") == b.id,
+                "监听没有使用原界面身份");
+        Page.mark.markDirty();
+        check(other.markClean() && client.watching(other), "其他界面的监听被误清理");
         reply(replacement.execute("popup show 2"), Code.SUCCESS);
         CompletableFuture.runAsync(() -> resume.complete(null)).get(5, TimeUnit.SECONDS);
         check(reply(old, Code.SUCCESS).getString("data.code").equals("UNAVAILABLE"), "旧回调误投到复用编号的界面");

@@ -29,6 +29,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 /** 验证服务端账号隔离、惰性实例和经过对象编解码的双向订阅。无需启动游戏。 */
@@ -93,7 +94,9 @@ public final class DatabaseCheck {
     }
 
     public static void main(String[] args) {
+        dirtyTransitions();
         localReads();
+        listenerCallbacks();
         accounts();
         cacheBindings();
         network();
@@ -133,25 +136,69 @@ public final class DatabaseCheck {
         check(result(client.read("role:health", EMPTY)).getInt("health") == 75, "普通读取取得最新快照");
         role.changeHealth(60);
         check(dirty.markClean(), "置净和普通读取不取消监听");
-        var later = new DirtyMarkTransfer();
+        var callbacks = new AtomicInteger();
+        var later = new DirtyMarkTransfer(callbacks::incrementAndGet);
         role.armorResult = new CompletableFuture<>();
         var firstRead = client.read("role:armor", EMPTY, later);
         role.armorChanges.markDirty();
+        role.armorChanges.markDirty();
+        check(!later.isDirty() && callbacks.get() == 0, "首次异步读取成功前不向调用方转发变化");
         role.armorResult.complete(EMPTY);
         result(firstRead);
-        check(later.markClean(), "取得快照到首次异步交付之间的变化不能漏报");
-        var failed = new DirtyMarkTransfer();
+        check(later.markClean() && callbacks.get() == 1, "首次读取成功后合并补发期间的变化");
+        var failedCallbacks = new AtomicInteger();
+        var failed = new DirtyMarkTransfer(failedCallbacks::incrementAndGet);
         role.armorResult = new CompletableFuture<>();
         var failedRead = client.read("role:armor", EMPTY, failed);
+        role.armorChanges.markDirty();
         role.armorResult.completeExceptionally(new IllegalStateException("读取失败"));
         reject(IllegalStateException.class, () -> result(failedRead));
         role.armorChanges.markDirty();
-        check(!failed.isDirty() && later.markClean(), "失败的读取不能新增监听，也不能取消先前成功的监听");
+        check(!failed.isDirty() && failedCallbacks.get() == 0, "失败的首次读取不转发暂存及后续变化");
+        check(later.markClean() && callbacks.get() == 2, "其他读取失败不影响先前成功的监听");
         client.disconnect();
         check(role(client) == role, "断开远端连接应保留客户端的本地存储");
         role.armorChanges.markDirty();
         check(later.markClean(), "客户端本地监听不依赖网络连接");
         client.close();
+    }
+
+    private static void dirtyTransitions() {
+        var silent = new DirtyMarkTransfer(null);
+        silent.markDirty();
+        check(silent.markClean() && !silent.isDirty(), "空回调保留原有置脏和置净行为");
+
+        var calls = new AtomicInteger();
+        var owner = new AtomicReference<DirtyMarkTransfer>();
+        var mark = new DirtyMarkTransfer(() -> {
+            check(owner.get().isDirty(), "回调开始前必须完成置脏");
+            calls.incrementAndGet();
+        });
+        owner.set(mark);
+        check(!mark.isDirty() && calls.get() == 0, "构造时不通知");
+        IntStream.range(0, 1024).parallel().forEach(i -> mark.markDirty());
+        check(calls.get() == 1 && mark.isDirty(), "并发置脏只触发一次回调");
+        check(mark.markClean() && !mark.markClean() && calls.get() == 1, "置净不通知");
+        mark.markDirty();
+        check(calls.get() == 2, "置净后的下一次变化立即触发新一轮回调");
+    }
+
+    private static void listenerCallbacks() {
+        var listeners = new DirtyListeners();
+        var added = new DirtyMarkTransfer();
+        var failing = new DirtyMarkTransfer(() -> {
+            listeners.add(added);
+            throw new IllegalStateException("模拟监听回调失败");
+        });
+        var calls = new AtomicInteger();
+        var other = new DirtyMarkTransfer(calls::incrementAndGet);
+        listeners.add(failing);
+        listeners.add(other);
+        listeners.markDirty();
+        check(failing.isDirty() && other.markClean() && calls.get() == 1, "回调失败不影响其他监听者");
+        check(!added.isDirty(), "回调中新增的监听者不参与本轮通知");
+        listeners.markDirty();
+        check(added.isDirty() && other.isDirty() && calls.get() == 2, "下一轮同时通知新增和原有监听者");
     }
 
     private static void accounts() {
@@ -579,15 +626,17 @@ public final class DatabaseCheck {
         link.pump();
         Role source = role(server.forPlayer(player));
         source.armorResult = new CompletableFuture<>();
-        var mark = new DirtyMarkTransfer();
+        var callbacks = new AtomicInteger();
+        var mark = new DirtyMarkTransfer(callbacks::incrementAndGet);
         var read = link.client.read("role:armor", EMPTY, mark);
         link.pump();
         source.armorChanges.markDirty();
         link.pump();
-        check(!mark.isDirty() && !read.toCompletableFuture().isDone(), "首次读取成功前暂存脏信号");
+        check(!mark.isDirty() && callbacks.get() == 0 && !read.toCompletableFuture().isDone(), "首次读取成功前暂存脏信号");
         source.armorResult.complete(EMPTY);
+        check(callbacks.get() == 0, "服务端完成读取时不能直接触发客户端回调");
         link.pump();
-        check(result(read).values().isEmpty() && mark.markClean(), "首次读取完成后补发期间发生的变化");
+        check(result(read).values().isEmpty() && mark.markClean() && callbacks.get() == 1, "客户端接收补发信号后回调一次");
         link.client.close();
         link.session.close();
         server.close();

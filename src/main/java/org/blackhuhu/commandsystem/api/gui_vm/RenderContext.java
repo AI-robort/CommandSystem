@@ -17,6 +17,7 @@ import java.util.concurrent.CompletionStage;
  *
  * <p>异步调用保留发起时的上下文。提交界面变更时须回到客户端渲染线程，
  * 在同一次操作中复核目标层并写入。关闭后即使编号被复用，旧上下文也永远失效。
+ * 支持 {@link Command.Watch} 的上下文对每条回执复核原界面，开始关闭时取消全部监听。
  */
 public interface RenderContext {
     /** 与所属 {@link GuiVM#id()} 相同的本地实例键，供各层区分自己的界面数据。 */

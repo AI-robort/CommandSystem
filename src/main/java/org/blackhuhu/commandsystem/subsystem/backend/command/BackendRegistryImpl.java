@@ -3,8 +3,10 @@ package org.blackhuhu.commandsystem.subsystem.backend.command;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
+import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.util.Side;
 
@@ -17,14 +19,17 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /** 一个逻辑端、一次运行时的后端模块表和指令森林。宿主按调用上下文提供来源端和数据库绑定。 */
-public final class BackendRegistryImpl implements BackendRegistry {
+public final class BackendRegistryImpl implements BackendRegistry, CommandWatch {
     // 输入分词时跳过空词，空串可唯一表示参数分支。
     private static final String PARAMETER = "";
     private static final Pattern PLACEHOLDER = Pattern.compile("<([^<>:]+)(?::([^<>:]+))?>");
@@ -76,9 +81,11 @@ public final class BackendRegistryImpl implements BackendRegistry {
     // root 锁保护树和按模块键索引的有效终点。替换时只访问该键的终点，不遍历整片森林。
     private final Node root = new Node();
     private final Map<String, Set<Node>> moduleCommands = new HashMap<>();
+    // 由 root 锁保护。关闭后仅保留弱键和空值，迟到的刷新不能重新匹配到其他指令。
+    private final Map<DirtyMarkTransfer, CommandSubscription> subscriptions = new WeakHashMap<>();
     private volatile DataObject initData;
     private final DataObjectCodec objects;
-    private final CommandResults results;
+    final CommandResults results;
     private final Side side;
     private final Supplier<Side> source;
     private final Supplier<ServerDatabaseRegistry> database;
@@ -102,12 +109,14 @@ public final class BackendRegistryImpl implements BackendRegistry {
         Objects.requireNonNull(handle, "handle");
         if (initData != null) handle.init(initData);
         synchronized (root) {
-            if (modules.put(key, handle) == null) return;
-            Set<Node> previous = moduleCommands.remove(key);
-            if (previous != null) {
-                for (Node node : previous) node.target = node.target.disabled();
+            if (modules.put(key, handle) != null) {
+                Set<Node> previous = moduleCommands.remove(key);
+                if (previous != null) {
+                    for (Node node : previous) node.target = node.target.disabled();
+                }
             }
         }
+        closeReplaced();
     }
 
     @Override
@@ -126,6 +135,7 @@ public final class BackendRegistryImpl implements BackendRegistry {
             node.target = target;
             moduleCommands.computeIfAbsent(moduleKey, ignored -> new HashSet<>()).add(node);
         }
+        closeReplaced();
     }
 
     @Override
@@ -143,8 +153,9 @@ public final class BackendRegistryImpl implements BackendRegistry {
             Set<Node> commands = moduleCommands.get(target.moduleKey());
             commands.remove(node);
             if (commands.isEmpty()) moduleCommands.remove(target.moduleKey());
-            return true;
         }
+        closeReplaced();
+        return true;
     }
 
     @Override
@@ -156,34 +167,71 @@ public final class BackendRegistryImpl implements BackendRegistry {
 
     @Override
     public CompletionStage<DataObject> execute(String input) {
-        return execute(input, source, database, null);
+        return execute(input, null);
+    }
+
+    @Override
+    public CompletionStage<DataObject> execute(String input, DirtyMarkTransfer dirty) {
+        return execute(input, source, null, null, dirty);
+    }
+
+    /** 只接受宿主为本次服务端调用捕获的权限视图，不从业务参数或默认会话推断账号。 */
+    public CompletionStage<DataObject> executeForAccount(ServerDatabaseRegistry database, String input,
+                                                         DirtyMarkTransfer dirty) {
+        if (side != Side.SERVER || database == null) return results.reject(Code.FORBIDDEN);
+        if (!valid(database)) {
+            invalidateExisting(dirty);
+            return results.reject(Code.FORBIDDEN);
+        }
+        return execute(input, () -> Side.SERVER, database, null, dirty).thenApply(reply -> {
+            if (valid(database)) return reply;
+            invalidateExisting(dirty);
+            return results.error(Code.FORBIDDEN);
+        });
+    }
+
+    private static boolean valid(ServerDatabaseRegistry account) {
+        try {
+            return account.account() != null;
+        } catch (SecurityException | IllegalStateException expired) {
+            return false;
+        }
     }
 
     /** 由客户端宿主绑定到单个 GuiVM。来源只跟随本次调用，不写入参数快照或共享模块。 */
     public CompletionStage<DataObject> executeFromGui(RenderContext context, String input) {
+        return executeFromGui(context, input, null);
+    }
+
+    public CompletionStage<DataObject> executeFromGui(RenderContext context, String input, DirtyMarkTransfer dirty) {
         if (context == null || side == Side.SERVER) return results.reject(Code.FORBIDDEN);
-        return execute(input, () -> Side.CLIENT, () -> {
-            throw new SecurityException("客户端不能注入服务端数据库");
-        }, context);
+        return execute(input, () -> Side.CLIENT, null, context, dirty);
     }
 
     private CompletionStage<DataObject> execute(String input, Supplier<Side> caller,
-                                                Supplier<ServerDatabaseRegistry> binding, RenderContext context) {
+                                                ServerDatabaseRegistry binding, RenderContext context,
+                                                DirtyMarkTransfer dirty) {
         try {
             if (context != null) {
                 if (side == Side.COMMON && source.get() != Side.CLIENT) return results.reject(Code.FORBIDDEN);
-                if (!context.isOpen()) return results.reject(Code.UNAVAILABLE);
+                if (!context.isOpen()) {
+                    closeFromGui(context);
+                    return results.reject(Code.UNAVAILABLE);
+                }
             }
-            return dispatch(input, caller, binding, context);
+            return dispatch(input, caller, binding, context, dirty);
         } catch (SecurityException denied) {
+            invalidateExisting(dirty);
             return results.reject(Code.FORBIDDEN);
         } catch (RuntimeException failure) {
+            invalidateExisting(dirty);
             return CompletableFuture.completedFuture(results.failure(Code.INTERNAL, "后端分发", failure));
         }
     }
 
     private CompletionStage<DataObject> dispatch(String input, Supplier<Side> caller,
-                                                 Supplier<ServerDatabaseRegistry> binding, RenderContext context) {
+                                                 ServerDatabaseRegistry binding, RenderContext context,
+                                                 DirtyMarkTransfer dirty) {
         if (initData == null) return results.reject(Code.UNAVAILABLE);
         if (input == null || input.isBlank()) return results.reject(Code.SYNTAX);
         var parser = new CommandInput(objects);
@@ -210,7 +258,130 @@ public final class BackendRegistryImpl implements BackendRegistry {
         } catch (IllegalArgumentException invalid) {
             return results.reject(Code.INVALID_ARGUMENT);
         }
-        return target.invoke(owner, bound, caller, binding, context, results);
+        Side origin = target.caller() == null && dirty == null ? null : caller.get();
+        if (target.caller() != null && target.caller() != origin) {
+            invalidateExisting(dirty);
+            return results.reject(Code.FORBIDDEN);
+        }
+        if (context != null && target.needsDatabase()) return results.reject(Code.FORBIDDEN);
+        var account = binding == null && target.needsDatabase()
+                ? Objects.requireNonNull(database.get(), "缺少服务端数据库绑定") : binding;
+        if (dirty == null) return target.invoke(this, owner, bound, account, context, null);
+
+        CommandSubscription watch;
+        synchronized (root) {
+            if (target != root.find(words, 0)) return results.reject(Code.COMMAND_DISABLED);
+            watch = subscriptions.get(dirty);
+            if (watch != null) {
+                if (watch.context != context || watch.caller != origin || (watch.database == null) != (account == null)) {
+                    return results.reject(Code.FORBIDDEN);
+                }
+                if (watch.target != target || !watch.words.equals(words)) return results.reject(Code.COMMAND_DISABLED);
+            } else {
+                if (subscriptions.containsKey(dirty)) return results.reject(Code.COMMAND_DISABLED);
+                if (target.watchable()) {
+                    watch = new CommandSubscription(words, target, context, origin, account, dirty);
+                    subscriptions.put(dirty, watch);
+                }
+            }
+        }
+        if (watch == null) {
+            var receipt = target.invoke(this, owner, bound, account, context, null);
+            return context == null ? receipt : receipt.thenApply(reply ->
+                    context.isOpen() ? reply : results.error(Code.UNAVAILABLE));
+        }
+        return query(watch, owner, bound, account);
+    }
+
+    private CompletionStage<DataObject> query(CommandSubscription watch, ModuleHandle<?> owner, DataObject args,
+                                              ServerDatabaseRegistry account) {
+        if (!watch.live() || account != null && !watch.database.account().get(ServerDatabaseRegistry.ACCOUNT_ID, UUID.class)
+                .equals(account.account().get(ServerDatabaseRegistry.ACCOUNT_ID, UUID.class))) {
+            watch.close();
+            return results.reject(watch.context != null ? Code.UNAVAILABLE : Code.FORBIDDEN);
+        }
+        var pending = watch.target.invoke(this, owner, args, watch.database, watch.context, watch.link.source());
+        return watch.untilClosed(pending)
+                .thenApply(reply -> {
+                    if (reply == null || !watch.live()) return results.error(Code.UNAVAILABLE);
+                    // 业务失败照常交付。已生效的订阅由调用方在消费回执后决定是否关闭。
+                    if (Code.SUCCESS.name().equals(reply.getString("code"))) watch.activate();
+                    return reply;
+                });
+    }
+
+    @Override
+    public boolean registered(DirtyMarkTransfer dirty) {
+        CommandSubscription watch;
+        synchronized (root) { watch = subscriptions.get(dirty); }
+        return watch != null && watch.live();
+    }
+
+    @Override
+    public boolean invalidated(DirtyMarkTransfer dirty) {
+        CommandSubscription watch;
+        synchronized (root) {
+            watch = subscriptions.get(dirty);
+            if (watch == null) return subscriptions.containsKey(dirty);
+        }
+        return !watch.live();
+    }
+
+    @Override
+    public boolean watching(DirtyMarkTransfer dirty) {
+        CommandSubscription watch;
+        synchronized (root) { watch = subscriptions.get(dirty); }
+        return watch != null && watch.watching();
+    }
+
+    @Override
+    public void unwatch(DirtyMarkTransfer dirty) {
+        if (dirty == null) return;
+        // GUI 指令可能还在主线程队列中。提前退订也要阻止该标记随后建立新监听。
+        CommandSubscription watch;
+        synchronized (root) { watch = subscriptions.put(dirty, null); }
+        if (watch != null) watch.close();
+    }
+
+    private void invalidateExisting(DirtyMarkTransfer dirty) {
+        if (dirty == null) return;
+        CommandSubscription watch;
+        // 初次鉴权失败、普通写入等没有订阅。不能将它们的单次回执误判成注销后的迟到结果。
+        synchronized (root) { watch = subscriptions.replace(dirty, null); }
+        if (watch != null) watch.close();
+    }
+
+    @Override
+    public void onClose(DirtyMarkTransfer dirty, Runnable callback) {
+        Objects.requireNonNull(callback);
+        CommandSubscription watch;
+        synchronized (root) { watch = subscriptions.get(dirty); }
+        if (watch == null || !watch.live()) CommandSubscription.notifyClosed(callback);
+        else watch.onClose(callback);
+    }
+
+    public void closeFromGui(RenderContext context) {
+        Objects.requireNonNull(context);
+        closeMatching(watch -> watch.context == context);
+    }
+
+    private void closeReplaced() {
+        // 新登记的固定路径也可能遮挡原来命中的参数分支。
+        closeMatching(watch -> root.find(watch.words, 0) != watch.target);
+    }
+
+    private void closeMatching(Predicate<CommandSubscription> invalid) {
+        var removed = new ArrayList<CommandSubscription>();
+        synchronized (root) {
+            for (var entry : subscriptions.entrySet()) {
+                var watch = entry.getValue();
+                if (watch != null && invalid.test(watch)) {
+                    entry.setValue(null);
+                    removed.add(watch);
+                }
+            }
+        }
+        removed.forEach(CommandSubscription::close);
     }
 
     @Override
@@ -223,9 +394,17 @@ public final class BackendRegistryImpl implements BackendRegistry {
         ModuleHandle<?> handle = lookup(key, type, required);
         if (handle == null) return Optional.empty();
         try {
-            return Optional.of(type.cast(handle.get()));
+            var module = handle.get();
+            bind(module);
+            return Optional.of(type.cast(module));
         } catch (IllegalStateException failure) {
             throw new IllegalStateException("后端模块加载失败 " + key, failure);
+        }
+    }
+
+    void bind(Module module) {
+        if (module instanceof BackendBinding binding) {
+            binding.bind(side == Side.COMMON ? source.get() : side, this);
         }
     }
 
@@ -248,6 +427,7 @@ public final class BackendRegistryImpl implements BackendRegistry {
 
     @Override
     public void saveOnRelease() {
+        closeMatching(watch -> true);
         modules.keySet().forEach(this::release);
     }
 
@@ -255,6 +435,8 @@ public final class BackendRegistryImpl implements BackendRegistry {
     public boolean release(String key) {
         checkKey(key);
         ModuleHandle<?> handle = modules.get(key);
-        return handle != null && handle.release();
+        if (handle == null || !handle.release()) return false;
+        closeMatching(watch -> watch.target.moduleKey().equals(key));
+        return true;
     }
 }

@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.subsystem.backend.command;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.Command;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
@@ -16,21 +17,24 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.function.Supplier;
 
 /** 不可变的指令入口。树中替换入口不影响已经匹配的调用，失效入口不再引用旧方法。 */
-record CommandTarget(String moduleKey, List<CommandInput.Parameter> parameters, MethodHandle method, Side caller) {
+record CommandTarget(String moduleKey, List<CommandInput.Parameter> parameters, MethodHandle method, Side caller,
+                     boolean watchable) {
     static CommandTarget resolve(String moduleKey, List<CommandInput.Parameter> parameters, MethodHandle method,
                                  Side execution) {
         var type = method.type();
         int count = type.parameterCount();
+        boolean watchable = count > 0 && type.parameterType(count - 1) == DirtyMarkTransfer.class;
+        if (watchable) count--;
         if (count < 1 || count > 3 || type.parameterType(count - 1) != DataObject.class
                 || !(DataObject.class.isAssignableFrom(type.returnType())
                 || CompletionStage.class.isAssignableFrom(type.returnType()))) {
             throw new IllegalArgumentException("指令需要接收 DataObject 并返回快照或完成阶段 " + type);
         }
-        // 由宿主提供的转发方法只接收参数快照。
-        if (count == 1) return new CommandTarget(moduleKey, parameters, method, null);
+        // 统一调用形状。普通方法忽略末尾标记，只有声明了该参数的入口能参与刷新。
+        MethodHandle call = watchable ? method : MethodHandles.dropArguments(method, count, DirtyMarkTransfer.class);
+        if (count == 1) return new CommandTarget(moduleKey, parameters, call, null, watchable);
         Method declaration = MethodHandles.reflectAs(Method.class, method);
         if (Modifier.isStatic(declaration.getModifiers())) {
             throw new IllegalArgumentException("本地指令须为未绑定的实例方法 " + declaration);
@@ -48,7 +52,7 @@ record CommandTarget(String moduleKey, List<CommandInput.Parameter> parameters, 
                 throw new IllegalArgumentException("无效的指令注入参数 " + declaration);
             }
         }
-        return new CommandTarget(moduleKey, parameters, method, caller);
+        return new CommandTarget(moduleKey, parameters, call, caller, watchable);
     }
 
     boolean enabled() {
@@ -56,41 +60,45 @@ record CommandTarget(String moduleKey, List<CommandInput.Parameter> parameters, 
     }
 
     CommandTarget disabled() {
-        return new CommandTarget(moduleKey, parameters, null, null);
+        return new CommandTarget(moduleKey, parameters, null, null, false);
     }
 
     // 已失效的路径仍须命中并报错。尚未配齐本地模块的声明则允许回退到参数分支。
     boolean matches(ModuleHandle<?> module) {
-        return !enabled() || method.type().parameterCount() == 1
+        return !enabled() || method.type().parameterCount() == 2
                 || module != null && method.type().parameterType(0).isAssignableFrom(module.type());
     }
 
-    CompletionStage<DataObject> invoke(ModuleHandle<?> owner, DataObject args, Supplier<Side> source,
-                                      Supplier<ServerDatabaseRegistry> database, RenderContext context,
-                                      CommandResults results) {
-        if (caller != null && caller != source.get()) return results.reject(Code.FORBIDDEN);
+    boolean needsDatabase() {
+        return method.type().parameterCount() == 4 && method.type().parameterType(1) == ServerDatabaseRegistry.class;
+    }
+
+    CompletionStage<DataObject> invoke(BackendRegistryImpl backend, ModuleHandle<?> owner, DataObject args,
+                                       ServerDatabaseRegistry database, RenderContext context, DirtyMarkTransfer dirty) {
+        CommandResults results = backend.results;
         if (context != null && !context.isOpen()) return results.reject(Code.UNAVAILABLE);
-        if (method.type().parameterCount() == 1) return call(null, null, args, results);
+        if (method.type().parameterCount() == 2) return call(null, null, args, results, dirty);
         Object injected;
-        if (method.type().parameterCount() == 2) injected = null;
+        if (method.type().parameterCount() == 3) injected = null;
         else if (method.type().parameterType(1) == RenderContext.class) {
             if (context == null) return results.reject(Code.FORBIDDEN);
             injected = context;
-        } else injected = Objects.requireNonNull(database.get(), "缺少服务端数据库绑定");
+        } else injected = Objects.requireNonNull(database, "缺少服务端数据库绑定");
         return owner.invoke(instance -> {
+            backend.bind(instance);
             // 首次加载模块可能触发界面关闭。交给实际方法前重新检查发起时绑定的上下文。
             if (context != null && !context.isOpen()) return results.reject(Code.UNAVAILABLE);
-            return call(instance, injected, args, results);
+            return call(instance, injected, args, results, dirty);
         }).exceptionally(failure -> results.failure(Code.UNAVAILABLE, moduleKey, failure));
     }
 
     private CompletionStage<DataObject> call(Object instance, Object injected,
-                                            DataObject args, CommandResults results) {
+                                            DataObject args, CommandResults results, DirtyMarkTransfer dirty) {
         try {
             Object result;
-            if (instance == null) result = method.invoke(args);
-            else if (injected != null) result = method.invoke(instance, injected, args);
-            else result = method.invoke(instance, args);
+            if (instance == null) result = method.invoke(args, dirty);
+            else if (injected != null) result = method.invoke(instance, injected, args, dirty);
+            else result = method.invoke(instance, args, dirty);
 
             CompletionStage<?> stage = result instanceof CompletionStage<?> pending
                     ? pending : CompletableFuture.completedFuture(result);

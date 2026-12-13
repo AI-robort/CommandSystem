@@ -18,9 +18,11 @@ import org.blackhuhu.commandsystem.subsystem.module.ModuleChain;
 import java.lang.ref.WeakReference;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -169,12 +171,13 @@ final class StorageSlot extends ModuleChain {
         if (loaded == instance && (methods == null || generation == root.get())) return;
         BakeBatch first;
         RootFiles selected;
+        Set<DirtyMarkTransfer> retired;
         synchronized (treeLock) {
             boolean firstLoad = loaded != instance;
             if (!firstLoad && (methods == null || generation == root.get())) return;
             // 主表的声明实例没有文件权限。给本轮预热固定一个根，避免换包后继续扫描新目录。
             selected = methods != null || instance instanceof RootModule ? root.get() : null;
-            if (generation != selected) discardChildren();
+            retired = generation != selected ? discardChildren() : Set.of();
             generation = selected;
             first = new BakeBatch(instance, initial.get(), tree, () -> !cache.isClosed() && valid.getAsBoolean()
                     && (selected == null || selected.live()),
@@ -182,6 +185,7 @@ final class StorageSlot extends ModuleChain {
             batch = first;
             loaded = instance;
         }
+        retired.forEach(DirtyMarkTransfer::markDirty);
         if (first.running()) {
             invokeChain(module -> first.start(key, module, cache, selected));
         }
@@ -247,19 +251,23 @@ final class StorageSlot extends ModuleChain {
         return watch;
     }
 
-    private synchronized void finish(DirtyMarkTransfer target, Query query, Watch watch, boolean success) {
-        watch.pending--;
-        if (success && !watch.active) {
-            watch.active = true;
-            watch.link.activate();
-        }
-        if (watch.pending == 0 && !watch.active) {
-            var group = watches.get(target);
-            if (group != null) {
-                group.remove(query, watch);
-                if (group.isEmpty()) watches.remove(target);
+    private void finish(DirtyMarkTransfer target, Query query, Watch watch, boolean success) {
+        synchronized (this) {
+            watch.pending--;
+            if (watch.active) return;
+            if (!success) {
+                if (watch.pending > 0) return;
+                var group = watches.get(target);
+                if (group != null) {
+                    group.remove(query, watch);
+                    if (group.isEmpty()) watches.remove(target);
+                }
+                return;
             }
+            watch.active = true;
         }
+        // 首次读取期间可能已发生变化，激活时会同步补发通知。
+        watch.link.activate();
     }
 
     private synchronized boolean listening() {
@@ -292,22 +300,29 @@ final class StorageSlot extends ModuleChain {
     }
 
     void rootChanged() {
+        Set<DirtyMarkTransfer> retired;
         synchronized (treeLock) {
-            if (generation != null && !generation.live()) discardChildren();
+            if (generation == null || generation.live()) return;
+            retired = discardChildren();
         }
+        retired.forEach(DirtyMarkTransfer::markDirty);
     }
 
-    private void discardChildren() {
+    /** 先完整移除旧子项，再在树锁外通知，避免回调重新登记到已失效的树。 */
+    private Set<DirtyMarkTransfer> discardChildren() {
+        if (children.isEmpty()) return Set.of();
+        Set<DirtyMarkTransfer> retired = new HashSet<>();
         for (StorageSlot child : children.values()) {
-            child.invalidateWatches();
+            child.invalidateWatches(retired);
             child.close();
         }
         children.clear();
+        return retired;
     }
 
-    private synchronized void invalidateWatches() {
+    private synchronized void invalidateWatches(Set<DirtyMarkTransfer> retired) {
         watches.forEach((mark, group) -> {
-            if (mark != null && group.values().stream().anyMatch(watch -> watch.active)) mark.markDirty();
+            if (mark != null && group.values().stream().anyMatch(watch -> watch.active)) retired.add(mark);
         });
         watches.clear();
     }

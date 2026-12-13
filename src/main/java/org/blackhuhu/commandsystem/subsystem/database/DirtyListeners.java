@@ -14,9 +14,13 @@ public final class DirtyListeners {
         if (dirty != null) listeners.add(dirty);
     }
 
-    /** 数据提交后调用，只置脏，不执行调用方的业务逻辑。 */
-    public synchronized void markDirty() {
-        listeners.forEach(DirtyMarkTransfer::markDirty);
+    /** 固定本轮监听范围，出锁后才触发回调。回调中新登记的标记从下一轮开始参与。 */
+    public void markDirty() {
+        DirtyMarkTransfer[] snapshot;
+        synchronized (this) {
+            snapshot = listeners.toArray(DirtyMarkTransfer[]::new);
+        }
+        for (var mark : snapshot) mark.markDirty();
     }
 
     /** 弱引用清除与入队分两步完成。迭代器会跳过已经清除但尚未出队的项。 */

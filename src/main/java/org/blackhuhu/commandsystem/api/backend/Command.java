@@ -1,17 +1,24 @@
 package org.blackhuhu.commandsystem.api.backend;
 
+import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.util.concurrent.CompletionStage;
 
 /**
  * {@link BackendMethod} 的公开指令，版本跟随所属类。调用端与执行端不同时生成转发桩。
  * 指令方法接收 DataObject，返回业务快照 DataObject 或 CompletionStage&lt;DataObject&gt;。
  * {@link BackendRegistry#execute(String)} 将业务快照放在结果的 {@code data} 字段中，
  * 统一填写 {@code code} 和 {@code message}。无需业务数据时返回空快照。
+ *
+ * <p>支持监听的只读查询在 DataObject 后声明 {@link DirtyMarkTransfer}。
+ * 普通执行时传 null，监听时传入调用方的标记，查询将它交给实际读取的数据源。
+ * 该参数由宿主注入，不参与模板匹配。修改数据的指令不能声明此参数，避免刷新时重复写入。
  *
  * <p>客户端本地指令可在 DataObject 前声明
  * {@link org.blackhuhu.commandsystem.api.gui_vm.RenderContext}。宿主注入发起指令的界面上下文，
@@ -28,6 +35,22 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)
 public @interface Command {
+    /** 后端和界面上下文提供的可监听指令入口。 */
+    @FunctionalInterface
+    interface Watch {
+        /**
+         * 以原始来源执行一次指令，回执、权限与 {@link BackendRegistry#execute(String)} 一致。
+         * 非空标记仅对声明了监听参数的查询生效，普通指令只执行一次。
+         * 每次刷新都复核原绑定和原查询入口，禁止改投替换后的指令或其他界面。
+         * 跨端只转发订阅编号和变更信号，标记与回调留在调用端。
+         *
+         * @param input 完整指令文本
+         * @param dirty 调用方持有的标记，null 表示只取本次结果
+         * @return 本次读取的统一回执
+         */
+        CompletionStage<DataObject> execute(String input, DirtyMarkTransfer dirty);
+    }
+
     /**
      * 完整指令模板，例如 {@code unit move [targets] {options} <speed:double>}。
      * 固定词参与路径匹配。占位符名称作为参数快照的字段名，同一模板内必须唯一。

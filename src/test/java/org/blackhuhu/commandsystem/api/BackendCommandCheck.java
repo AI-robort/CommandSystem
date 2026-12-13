@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.Command;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.module.Module;
@@ -12,12 +13,17 @@ import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.subsystem.backend.command.BackendBinding;
+import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.backend.command.CommandWatch;
+import org.blackhuhu.commandsystem.subsystem.database.DirtyListeners;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.lang.ref.Reference;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,6 +43,11 @@ public final class BackendCommandCheck {
     private static DataObject forward(DataObject empty, DataObject args) {
         return empty.toBuilder().put("code", "SUCCESS").put("message", "")
                 .put("data", args.with("forwarded", true)).build();
+    }
+
+    private static DataObject forwardQuery(DataObject empty, DirtyListeners local, DataObject args, DirtyMarkTransfer dirty) {
+        local.add(dirty);
+        return forward(empty, args);
     }
 
     private abstract static class Probe implements Module {
@@ -116,6 +127,43 @@ public final class BackendCommandCheck {
 
         private DataObject echo(DataObject args) { return args.with("initial", initial); }
         private CompletionStage<DataObject> waitForResult(DataObject args) { return result; }
+    }
+
+    @Version("1") @BackendMethod(key = "query", side = Side.SERVER)
+    private static final class Query extends Probe implements BackendBinding {
+        final DirtyListeners changes = new DirtyListeners();
+        final CompletableFuture<DataObject> deferred = new CompletableFuture<>();
+        BackendRegistry backend;
+        boolean fail;
+        int writes;
+
+        @Override public void bind(Side side, BackendRegistry backend) {
+            check(initial != null && side == Side.SERVER, "应在模块初始化后绑定逻辑端");
+            this.backend = backend;
+        }
+
+        @Command(template = "inspect <name>", side = Side.SERVER)
+        private DataObject inspect(DataObject args, DirtyMarkTransfer dirty) {
+            check(backend != null, "首次调用指令时尚未绑定后端");
+            changes.add(dirty);
+            if (fail) throw new IllegalStateException("查询失败");
+            return args.with("watch", dirty != null);
+        }
+
+        @Command(template = "account", side = Side.SERVER)
+        private DataObject account(ServerDatabaseRegistry bound, DataObject args, DirtyMarkTransfer dirty) {
+            changes.add(dirty);
+            return bound.account();
+        }
+
+        @Command(template = "write", side = Side.SERVER)
+        private DataObject write(DataObject args) { return args.with("writes", ++writes); }
+
+        @Command(template = "deferred", side = Side.SERVER)
+        private CompletionStage<DataObject> deferred(DataObject args, DirtyMarkTransfer dirty) {
+            changes.add(dirty);
+            return deferred;
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -245,7 +293,132 @@ public final class BackendCommandCheck {
             check(server.account(account).orElseThrow().getString(ControlPack.ACCOUNT_FIELD).equals("Demo"),
                     "后端只传包键，宿主绑定决定修改哪个账号");
         }
+        checkWatches();
         System.out.println("BackendCommandCheck passed");
+    }
+
+    private static void checkWatches() throws Exception {
+        var register = new BackendMethodRegister();
+        AutoRegistry.scan(VersionRegistrationCheck.read(Query.class), Dist.DEDICATED_SERVER,
+                "example", Map.of(BackendMethod.class.getName(), register));
+        var codec = DataObjectTypeRegister.builtins().create();
+        var empty = codec.builder().build();
+        try (var server = new ServerDatabaseRegistryImpl()) {
+            UUID player = UUID.randomUUID(), first = UUID.randomUUID(), second = UUID.randomUUID();
+            var account = empty.with("playerId", player).with("accountId", first);
+            server.putAccount(first, account);
+            server.putAccount(second, account.with("accountId", second));
+            var backend = register.create(Side.SERVER, codec, () -> Side.SERVER, () -> server.forPlayer(player));
+            backend.init(empty);
+            var watch = (CommandWatch) backend;
+            check(!run(backend, "inspect test").getBoolean("watch"), "普通查询不应创建监听");
+            var query = (Query) backend.get("query", Module.class).orElseThrow();
+            check(query.backend == backend, "绑定了错误的后端");
+            var plain = new DirtyMarkTransfer();
+            check(success(watch.execute("write", plain)).getInt("writes") == 1
+                            && !watch.registered(plain) && !watch.invalidated(plain),
+                    "写入只执行一次，不登记监听");
+
+            var notifications = new AtomicInteger();
+            var dirty = new DirtyMarkTransfer(notifications::incrementAndGet);
+            check(success(watch.execute("inspect test", dirty)).getBoolean("watch") && watch.watching(dirty),
+                    "末尾标记应由后端注入");
+            var closed = new AtomicInteger();
+            Runnable onClose = closed::incrementAndGet;
+            watch.onClose(dirty, onClose);
+            query.changes.markDirty();
+            check(dirty.markClean() && notifications.get() == 1, "查询未转发变化");
+            query.fail = true;
+            reply(watch.execute("inspect test", dirty), Code.EXECUTION_FAILED);
+            check(watch.watching(dirty) && !watch.invalidated(dirty) && closed.get() == 0, "查询失败不能抢先关闭回执接收方");
+            query.fail = false;
+            success(watch.execute("inspect test", dirty));
+            check(query.changes.size() == 1, "刷新应复用同一标记");
+            var write = MethodHandles.lookup().findVirtual(Query.class, "write",
+                    MethodType.methodType(DataObject.class, DataObject.class));
+            backend.registerCommand("inspect test", "query", write);
+            check(closed.get() == 1 && !watch.watching(dirty), "新增固定入口遮挡参数查询后应关闭原监听");
+            reply(watch.execute("inspect test", dirty), Code.COMMAND_DISABLED);
+            check(query.writes == 1, "过期刷新重放了新的写入入口");
+            query.changes.markDirty();
+            check(!dirty.isDirty(), "原数据源仍在通知已失效的监听");
+
+            var owned = new DirtyMarkTransfer();
+            success(watch.execute("account", owned));
+            watch.onClose(owned, onClose);
+            server.putAccount(first, account.with("title", "changed"));
+            check(success(watch.execute("account", owned)).getString("title").equals("changed"),
+                    "同一账号更新资料不应中止监听");
+            server.bindAccount(player, second);
+            server.bindAccount(player, first);
+            query.changes.markDirty();
+            check(!owned.isDirty() && !watch.watching(owned) && closed.get() == 2, "切号后旧订阅不能复活");
+            reply(watch.execute("account", owned), Code.FORBIDDEN);
+
+            var local = new DirtyListeners();
+            var forward = MethodHandles.lookup().findStatic(BackendCommandCheck.class, "forwardQuery",
+                    MethodType.methodType(DataObject.class, DataObject.class, DirtyListeners.class, DataObject.class, DirtyMarkTransfer.class));
+            backend.registerCommand("relay <value>", "remote", forward.bindTo(empty).bindTo(local));
+            var remote = new DirtyMarkTransfer();
+            check(success(watch.execute("relay hello", remote)).getBoolean("forwarded"), "转发回执被重复包装");
+            watch.onClose(remote, onClose);
+            local.markDirty();
+            check(remote.markClean(), "转发桩没有收到本地监听标记");
+            watch.unwatch(remote);
+            watch.unwatch(remote);
+            local.markDirty();
+            check(!remote.isDirty() && closed.get() == 3, "注销后仍收到通知或重复关闭");
+            watch.onClose(remote, onClose);
+            check(closed.get() == 4, "已失效的监听应立即通知");
+
+            var retired = new DirtyMarkTransfer();
+            success(watch.execute("inspect old", retired));
+            watch.onClose(retired, onClose);
+            check(backend.unregisterCommand("inspect <name>") && closed.get() == 5, "注销指令应立即关闭订阅");
+            backend.registerCommand("inspect <name>", "query", write);
+            reply(watch.execute("inspect old", retired), Code.COMMAND_DISABLED);
+            check(query.writes == 1, "注销后的刷新改投了同名新指令");
+            Reference.reachabilityFence(onClose);
+            checkAccountWatches(register, server, player, second);
+        }
+    }
+
+    private static void checkAccountWatches(BackendMethodRegister register, ServerDatabaseRegistryImpl server,
+                                            UUID player, UUID next) {
+        var codec = DataObjectTypeRegister.builtins().create();
+        var backend = (BackendRegistryImpl) register.create(Side.SERVER, codec, () -> Side.CLIENT,
+                () -> { throw new AssertionError("显式绑定不应读取默认账号"); });
+        backend.init(codec.builder().build());
+        var bound = server.forPlayer(player);
+        var client = (BackendRegistryImpl) register.create(Side.CLIENT, codec, () -> Side.CLIENT, () -> bound);
+        reply(client.executeForAccount(bound, "write", null), Code.FORBIDDEN);
+        var denied = new DirtyMarkTransfer();
+        reply(backend.executeForAccount(server, "write", denied), Code.FORBIDDEN);
+        check(!backend.registered(denied) && !backend.invalidated(denied), "首次拒绝的回执被误判为已取消");
+        var selected = success(backend.executeForAccount(bound, "account", null));
+        check(selected.get("accountId", UUID.class).equals(bound.account().get("accountId", UUID.class)),
+                "服务端指令没有使用调用方的真实绑定");
+        var query = (Query) backend.get("query", Module.class).orElseThrow();
+        var dirty = new DirtyMarkTransfer();
+        var pending = backend.executeForAccount(bound, "deferred", dirty);
+        var plain = backend.executeForAccount(bound, "deferred", null);
+        check(backend.registered(dirty) && !backend.watching(dirty) && !backend.invalidated(dirty),
+                "首次异步读取应先登记，成功后再激活");
+        var count = new AtomicInteger();
+        Runnable close = count::incrementAndGet;
+        backend.onClose(dirty, close);
+        query.changes.markDirty();
+        check(backend.unregisterCommand("deferred") && count.get() == 1 && backend.invalidated(dirty)
+                && !backend.registered(dirty) && pending.toCompletableFuture().isDone(),
+                "注销未立即终止在途监听");
+        reply(pending, Code.UNAVAILABLE);
+        check(!plain.toCompletableFuture().isDone() && !query.deferred.isDone(), "注销监听中断了原业务");
+        server.bindAccount(player, next);
+        reply(backend.executeForAccount(bound, "write", null), Code.FORBIDDEN);
+        query.deferred.complete(codec.builder().build());
+        reply(plain, Code.FORBIDDEN);
+        check(!dirty.isDirty() && query.writes == 0 && count.get() == 1, "旧身份执行了写入或迟到结果复活了监听");
+        Reference.reachabilityFence(close);
     }
 
     private static void checkModuleKeys(BackendRegistry backend, MethodHandle method) {

@@ -100,6 +100,8 @@ public interface BackendRegistry extends Module {
      * 首次初始化前返回 {@link Code#UNAVAILABLE}。指令方法的同步异常和异步失败均转换为
      * {@link Code#EXECUTION_FAILED}。调用方无需捕获执行异常来判断指令状态。
      *
+     * <p>每次调用只接收一条结果。支持监听的后端通过 {@link Command.Watch} 接收脏标记。
+     *
      * @param input 包含全部参数的完整指令文本，列表和映射分别使用 JSON 数组和对象表示
      * @return 异步完成的统一指令结果，可用 {@code result.getString("code")} 读取状态
      */

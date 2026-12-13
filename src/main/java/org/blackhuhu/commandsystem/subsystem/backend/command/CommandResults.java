@@ -31,7 +31,7 @@ final class CommandResults {
         return error(code);
     }
 
-    private DataObject error(Code code) {
+    DataObject error(Code code) {
         String message = switch (code) {
             case SYNTAX -> "指令语法错误";
             case UNKNOWN_COMMAND -> "未知指令";

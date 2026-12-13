@@ -10,7 +10,7 @@ import java.util.function.BooleanSupplier;
 /**
  * 由调用方持有的脏标记。每个新对象初始为净，三个操作均为线程安全的原子操作。
  * 调用方可在多次 {@link DatabaseRegistry#read(String, DataObject, DirtyMarkTransfer)}
- * 中传入同一个标记。任一目标更新都会置脏，多次更新合并为一次待刷新状态。
+ * 中传入同一个标记。任一目标更新都会置脏，同一轮只在从净变脏时通知一次。
  * 标记不记录哪个目标发生了变化。需要分别刷新时，各自使用独立标记。
  *
  * <p>调用方在自己的生命周期内强持有标记，数据源、注册表和请求桩只弱引用它。
@@ -23,24 +23,40 @@ import java.util.function.BooleanSupplier;
  * 不能用无条件的 {@link #markClean()} 清除文件刷新期间收到的新通知。
  */
 public final class DirtyMarkTransfer {
+    private static final System.Logger LOGGER = System.getLogger(DirtyMarkTransfer.class.getName());
+
     // 最低位表示脏状态，高位记录变更代次，避免异步读取后的置净吞掉后续通知。
     private final AtomicLong state = new AtomicLong();
-    private final Link link;
+    private final Runnable onDirty;
 
+    /** 仅记录脏状态，供调用方主动检查。 */
     public DirtyMarkTransfer() {
-        this.link = null;
-    }
-
-    private DirtyMarkTransfer(Link link) {
-        this.link = link;
+        this(null);
     }
 
     /**
-     * 置脏。已脏时保持脏状态。数据源在变更提交并释放写锁后调用，不触发读取。
+     * 创建初始为净的标记。普通数据用 {@link #markClean()} 置净，文件用
+     * {@link DatabaseRegistry#markCleanIfCurrent} 确认后才能开启下一轮通知。
+     *
+     * @param onDirty 从净变脏后在置脏线程立即调用的刷新通知，传 null 等同于无参构造。
+     *                回调只安排刷新，不阻塞等待结果。不同轮次的回调可能并发。
+     */
+    public DirtyMarkTransfer(Runnable onDirty) {
+        this.onDirty = onDirty;
+    }
+
+    /**
+     * 数据源在变更提交并释放写锁后调用。每次都推进变更代次，只有从净变脏的线程调用回调。
+     * 回调不会自动置净。回调抛出的运行时异常只记录日志，不中断其余标记的通知。
      */
     public void markDirty() {
-        state.updateAndGet(value -> (value + 2) | 1L);
-        if (link != null) link.forward();
+        long previous = state.getAndUpdate(value -> (value + 2) | 1L);
+        if ((previous & 1L) != 0 || onDirty == null) return;
+        try {
+            onDirty.run();
+        } catch (RuntimeException failure) {
+            LOGGER.log(System.Logger.Level.WARNING, "脏标记刷新通知失败", failure);
+        }
     }
 
     /**
@@ -80,7 +96,7 @@ public final class DirtyMarkTransfer {
 
         private final WeakReference<DirtyMarkTransfer> target;
         private final BooleanSupplier valid;
-        private final DirtyMarkTransfer source = new DirtyMarkTransfer(this);
+        private final DirtyMarkTransfer source = new DirtyMarkTransfer(this::forward);
         private volatile boolean active;
 
         public Link(DirtyMarkTransfer target, BooleanSupplier valid) {

@@ -13,11 +13,13 @@ import org.blackhuhu.commandsystem.api.sub_system.command_system.RegisterCommand
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.RegisterControlPackMethod;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.RegisterWebNodeFactory;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
+import org.blackhuhu.commandsystem.api.sub_system.lua.lua_register.LuaApiHost;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.gui_vm.GuiRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectCodecImpl;
 
+import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -27,6 +29,7 @@ public final class AutoRegistryHandler {
     private static final BackendMethodRegister BACKENDS = new BackendMethodRegister();
     private static final DatabaseMethodRegister DATABASES = new DatabaseMethodRegister();
     private static final WebNodeFactoryRegister WEB_NODE_FACTORIES = new WebNodeFactoryRegister();
+    private static final LuaApiHostRegister LUA_HOSTS = new LuaApiHostRegister();
 
     private AutoRegistryHandler() {
     }
@@ -63,6 +66,12 @@ public final class AutoRegistryHandler {
         return WEB_NODE_FACTORIES.create(side);
     }
 
+    /** 本端 Lua 模块装配时取得已选版的宿主声明。 */
+    public static List<LuaApiHostRegister.Host> luaHosts(Side side) {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return LUA_HOSTS.hosts(side);
+    }
+
     /** 由 {@link AutoRegistry#init()} 手动装配。只登记独立注册项，桥接方法由所属实例绑定。 */
     public static void registerAll() {
         // 双端通用规则（包括单人游戏的内置服务端）
@@ -72,6 +81,7 @@ public final class AutoRegistryHandler {
         AutoRegistry.registerVersionedHandler(RegisterCommandSystemMethod.class, DATABASES);
         AutoRegistry.registerVersionedHandler(RegisterControlPackMethod.class, DATABASES);
         AutoRegistry.registerVersionedHandler(RegisterWebNodeFactory.class, WEB_NODE_FACTORIES);
+        AutoRegistry.registerVersionedHandler(LuaApiHost.class, LUA_HOSTS);
 
         if (FMLEnvironment.dist == Dist.CLIENT) {
             // 物理端筛选先于注册桥的加载，独立服务端不解析 GUI 的胜出类。

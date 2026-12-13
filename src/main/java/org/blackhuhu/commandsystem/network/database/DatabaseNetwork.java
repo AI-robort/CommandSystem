@@ -25,7 +25,11 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry;
+import org.blackhuhu.commandsystem.api.sub_system.lua.LuaModule;
+import org.blackhuhu.commandsystem.api.sub_system.lua.lua_instance.LuaRef;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
+import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaExecutorImpl;
+import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaSession;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionClient;
@@ -74,6 +78,22 @@ public final class DatabaseNetwork {
         ClientRuntime runtime = client;
         if (runtime == null) throw new IllegalStateException("客户端数据库尚未启动或已关闭");
         return runtime.database;
+    }
+
+    /** 与当前客户端界面共用的后端，监听绑定到该运行时。 */
+    public static BackendRegistry clientBackend() {
+        ClientRuntime runtime = client;
+        if (runtime == null) throw new IllegalStateException("客户端后端尚未启动或已关闭");
+        return runtime.backend;
+    }
+
+    /** 使用真实玩家的连接和当前账号建立脚本来源，所有玩家共用本服后端。 */
+    public static LuaSession serverLua(ServerPlayer player, LuaRef ref) {
+        var runtime = SERVERS.get(player.server);
+        var connection = player.connection;
+        if (runtime == null || connection == null) throw new IllegalStateException("服务端或连接不可用");
+        return LuaSession.forAccount(runtime.backend, ref, runtime.database.forPlayer(player.getUUID()),
+                () -> connection.isAcceptingMessages() && player.connection == connection);
     }
 
     @SubscribeEvent
@@ -146,13 +166,19 @@ public final class DatabaseNetwork {
         if (runtime.channel == null) runtime.connect(listener);
         if (runtime.channel.listener == listener) runtime.channel.receive(payload, message -> {
             if (belongsTo(message, "construction.")) runtime.construction.receive(message);
-            else runtime.database.receive(message);
+            else {
+                var previous = runtime.database.accountTag();
+                runtime.database.receive(message);
+                if (previous != null && !previous.equals(runtime.database.accountTag())) runtime.closeLuaSessions();
+            }
         });
     }
 
     private static final class ServerRuntime {
         final DataObjectCodec objects = AutoRegistryHandler.createDataObjects();
         final ServerDatabaseRegistryImpl database;
+        final BackendRegistry backend;
+        final LuaModule lua;
         final ConstructionServer construction;
         final MinecraftServer server;
         final Map<ICommonPacketListener, ServerPeer> peers = new IdentityHashMap<>();
@@ -164,7 +190,12 @@ public final class DatabaseNetwork {
             try {
                 database.attachFileWeb(new FileWebRuntime(AutoRegistryHandler.createWebNodeFactories(Side.SERVER)));
                 construction = new ConstructionServer(database, objects);
-                database.init(objects.builder().build());
+                DataObject initial = objects.builder().build();
+                database.init(initial);
+                backend = AutoRegistryHandler.createBackend(Side.SERVER, objects, () -> Side.SERVER,
+                        () -> { throw new SecurityException("服务端指令需要原调用账号"); });
+                backend.init(initial);
+                lua = backend.get(LuaModule.KEY, LuaModule.class).orElseThrow();
             } catch (RuntimeException failure) {
                 database.close();
                 throw failure;
@@ -182,6 +213,7 @@ public final class DatabaseNetwork {
         }
 
         void tick() {
+            lua.executor().beat(new Object());
             database.pollFileChanges();
             var iterator = peers.values().iterator();
             while (iterator.hasNext()) {
@@ -211,6 +243,7 @@ public final class DatabaseNetwork {
         void close() {
             peers.values().forEach(ServerPeer::close);
             peers.clear();
+            backend.saveOnRelease();
             database.close();
         }
     }
@@ -228,6 +261,7 @@ public final class DatabaseNetwork {
         final ClientDatabaseRegistryImpl database;
         final ConstructionClient construction;
         final BackendRegistry backend;
+        final LuaModule lua;
         final GuiRegistryImpl gui;
         volatile DatabaseChannel channel;
 
@@ -243,6 +277,7 @@ public final class DatabaseNetwork {
                         () -> { throw new SecurityException("客户端不能注入服务端数据库"); });
                 try {
                     backend.init(objects.builder().build());
+                    lua = backend.get(LuaModule.KEY, LuaModule.class).orElseThrow();
                     gui = AutoRegistryHandler.createGui(backend);
                     gui.init(objects.builder().build());
                 } catch (RuntimeException | Error failure) {
@@ -289,11 +324,16 @@ public final class DatabaseNetwork {
             return client.resolve(id);
         }
 
+        void closeLuaSessions() {
+            if (lua.executor() instanceof LuaExecutorImpl executor) executor.closeSessions();
+        }
+
         void disconnect(Connection connection) {
             DatabaseChannel old = channel;
             if (old == null || connection != null && old.listener.getConnection() != connection) return;
             channel = null;
             old.close();
+            closeLuaSessions();
             database.disconnect();
             construction.reset();
         }
@@ -350,6 +390,7 @@ public final class DatabaseNetwork {
                 else channel.expire();
             }
             runtime.database.tick();
+            runtime.lua.executor().beat(new Object());
             var level = net.minecraft.client.Minecraft.getInstance().level;
             runtime.construction.tick(level == null ? null : level.dimension());
         }
