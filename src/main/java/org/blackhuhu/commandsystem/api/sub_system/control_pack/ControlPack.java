@@ -18,7 +18,9 @@ import java.util.Optional;
  * 读取其数据时使用 {@code controlPack:} 加上方法声明的包内相对路径，路径中不含包键。
  *
  * <p>{@code database.readFile("controlPack:pages/main.html", dirty)} 将包内路径
- * {@code pages/main.html} 和原标记交给本模块。根为 {@code config/command_system/controlpacks/<当前包>/}。
+ * {@code pages/main.html} 和原标记交给本模块。普通包根为 {@code config/command_system/controlpacks/<当前包>/}。
+ * 选择 {@code resource:模组ID:包名} 或 {@code builtin:模组ID:包名} 时，根为该命名空间的
+ * {@code controlpacks/<包名>/}，客户端读取 assets，服务端读取 data。shared 是公共资源目录，不能作为资源包键。
  * 调用方只能提供包内规范相对路径，不能指定账号、包键或其他来源。
  * 未绑定账号或未选包时读取和烘焙以 {@link IllegalStateException} 异常完成。
  *

@@ -34,7 +34,7 @@ public interface WebNodeFactory<T> {
      */
     interface WithImports<T> extends WebNodeFactory<T> {
         /**
-         * 从本次 {@link #parse} 的结果提取直接引用的相对路径，按声明顺序返回。
+         * 从本次 {@link #parse} 的结果提取直接引用的原始路径（相对路径或带来源的完整键），按声明顺序返回。
          * 无引用时返回空列表。文件网对同一声明路径去重，保留首次出现的顺序。
          */
         List<String> imports(T data);

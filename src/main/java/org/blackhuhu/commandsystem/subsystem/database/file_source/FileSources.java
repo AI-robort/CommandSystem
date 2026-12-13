@@ -51,17 +51,27 @@ final class FileSources {
     private final Path base;
     private final Path root;
     private final Supplier<ResourceProvider> resources;
+    private final GameResources.Mount mount;
     private final Map<String, Entry> entries = new ConcurrentHashMap<>();
 
     FileSources(Path root, Supplier<ResourceProvider> resources) {
         this.base = null;
         this.root = real(root.toAbsolutePath().normalize());
         this.resources = Objects.requireNonNull(resources);
+        this.mount = null;
     }
 
     private FileSources(Path base, String pack) {
         this.base = base.toAbsolutePath().normalize();
         this.root = pack == null ? this.base : this.base.resolve("controlpacks").resolve(pack);
+        this.resources = () -> ResourceProvider.EMPTY;
+        this.mount = null;
+    }
+
+    FileSources(GameResources.Mount mount) {
+        this.mount = Objects.requireNonNull(mount);
+        this.root = null;
+        this.base = null;
         this.resources = () -> ResourceProvider.EMPTY;
     }
 
@@ -105,6 +115,7 @@ final class FileSources {
 
     /** 根目录传空串。动态分支列当前目录，固定分支只探测指定子项，空集合跳过整棵子树。 */
     List<String> fileKeys(Function<String, Optional<Set<String>>> children) throws IOException {
+        if (mount != null) return mount.keys();
         if (base == null) throw new IllegalStateException("需要本地文件根");
         var pending = new ArrayDeque<Path>();
         var keys = new ArrayList<String>();
@@ -235,8 +246,8 @@ final class FileSources {
         int split = fullKey.indexOf(':');
         if (split <= 0 || fullKey.substring(0, split).isBlank()) throw new IllegalArgumentException("缺少文件来源键");
         String canonical = normalize(fullKey.substring(split + 1));
-        Path file = watchedFile(canonical);
-        String name = canonical;
+        Path file = mount == null ? watchedFile(canonical) : null;
+        String name = mount != null && fullKey.startsWith("controlPack:") ? mount.cacheKey(canonical) : canonical;
         if (file != null) {
             name = (base == null ? root : base).relativize(file).toString().replace('\\', '/');
             if (name.isEmpty()) throw new IllegalArgumentException("缺少文件名");
@@ -352,6 +363,7 @@ final class FileSources {
     }
 
     String normalize(String path) {
+        if (mount != null) return mount.resolve(path);
         if (base != null) return watchPath(path).toString();
         String name = checked(path);
         if (name.startsWith("zip:")) {
@@ -378,7 +390,7 @@ final class FileSources {
         return disk(name).toString();
     }
 
-    /** 已规范化的父文件决定来源及包根，import 只能给出相对文件名。 */
+    /** 同一物理来源内部的相对定位工具。文件网的跨来源引用由 FileKey 统一解析。 */
     String resolve(String parent, String child) {
         String relative = checked(child);
         if (relative.startsWith("/") || relative.contains(":")) {
@@ -410,6 +422,7 @@ final class FileSources {
     }
 
     byte[] read(String canonical) throws IOException {
+        if (mount != null) return limited(mount.open(canonical), canonical);
         if (base != null && isResource(canonical)) throw new SecurityException("文件根不提供归档或资源标识读取");
         Path file = watchedFile(canonical);
         if (file == null) {

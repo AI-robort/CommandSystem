@@ -14,10 +14,13 @@ import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWebReader;
+import org.blackhuhu.commandsystem.api.sub_system.file_web.ImportWebNode;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.auto_register.command_system.CommandSystemImpl;
 import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackImpl;
 import org.blackhuhu.commandsystem.auto_register.file_web.FileWebImpl;
+import org.blackhuhu.commandsystem.auto_register.resource.BuiltinImpl;
+import org.blackhuhu.commandsystem.auto_register.resource.ResourceImpl;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
@@ -51,7 +54,8 @@ public final class FileRootCheck {
         try {
             FMLPaths.loadAbsolutePaths(game);
             var bridge = new DatabaseMethodRegister();
-            AutoRegistry.scan(VersionRegistrationCheck.read(CommandSystemImpl.class, ControlPackImpl.class),
+            AutoRegistry.scan(VersionRegistrationCheck.read(CommandSystemImpl.class, ControlPackImpl.class,
+                            ResourceImpl.class, BuiltinImpl.class),
                     Dist.CLIENT, "test", Map.of(RegisterDatabase.class.getName(), bridge));
             try (var local = new DatabaseRegistryImpl(); var server = new ServerDatabaseRegistryImpl()) {
                 bridge.install(Side.CLIENT, local);
@@ -71,6 +75,7 @@ public final class FileRootCheck {
                 ordinaryFiles(local, root);
                 pathPreload(server);
                 fileWebSwitch(server);
+                qualifiedImports(server, root);
                 controlPacks(server, root);
             }
         } finally {
@@ -139,9 +144,12 @@ public final class FileRootCheck {
     }
 
     private static void fileWebSwitch(ServerDatabaseRegistryImpl server) throws Exception {
-        var html = new WebNodeFactory<String>() {
+        var html = new WebNodeFactory.WithImports<String>() {
             @Override public Class<String> type() { return String.class; }
             @Override public String parse(String path, byte[] bytes) { return new String(bytes, UTF_8); }
+            @Override public List<String> imports(String data) {
+                return data.lines().filter(line -> line.startsWith(">")).map(line -> line.substring(1)).toList();
+            }
         };
         server.registerDatabaseMethod(FileWeb.KEY, () -> FileWebImpl.class);
         server.attachFileWeb(new FileWebRuntime(suffix -> suffix.equals("html") ? html : null));
@@ -172,6 +180,81 @@ public final class FileRootCheck {
         check(web.getNode(PAGE).orElseThrow() == fresh && get(web.read(fresh, dirty)).data().equals("B"),
                 "迟到的旧入口归还不能撤销新入口");
         web.releaseRoot(fresh, dirty);
+    }
+
+    private static void qualifiedImports(ServerDatabaseRegistryImpl server, Path root) throws Exception {
+        var player = UUID.randomUUID();
+        var account = UUID.randomUUID();
+        server.putAccount(account, EMPTY.with("playerId", player).with("accountId", account)
+                .with(ControlPack.ACCOUNT_FIELD, "bridge"));
+        var db = server.forPlayer(player);
+        var web = db.get(FileWeb.KEY, FileWebReader.class).orElseThrow();
+        Path pack = Files.createDirectories(root.resolve("controlpacks/bridge"));
+        Path shared = Files.createDirectories(root.resolve("shared"));
+        Files.writeString(root.resolve("shell.html"), ">controlPack:main.html");
+        Files.writeString(root.resolve("private.html"), "private");
+        Files.writeString(shared.resolve("child.html"), ">./leaf.html");
+        Files.writeString(shared.resolve("leaf.html"), "shared");
+        Files.writeString(shared.resolve("escape.html"), ">../private.html");
+        Files.writeString(pack.resolve("main.html"), ">command_system:shared/child.html\n>controlPack:local.html");
+        Files.writeString(pack.resolve("local.html"), "local");
+        var mixed = new DirtyMarkTransfer();
+        var independent = new DirtyMarkTransfer();
+        var shell = get(web.retainRoot("command_system:shell.html", mixed));
+        var sharedNode = get(web.retainRoot("command_system:shared/child.html", independent));
+        var main = (ImportWebNode<?>) web.getNode("controlPack:main.html").orElseThrow();
+        check(main.read(mixed).children().get("command_system:shared/child.html") == sharedNode
+                && web.getNode("command_system:shared/leaf.html").orElseThrow().read(mixed).data().equals("shared")
+                && web.getNode("controlPack:local.html").orElseThrow().read(mixed).data().equals("local"),
+                "跨来源引用未保留原始键或相对路径未继承目标来源");
+        check(db.markCleanIfCurrent(mixed) && db.markCleanIfCurrent(independent), "混合图确认失败");
+        Files.writeString(shared.resolve("leaf.html"), "changed");
+        awaitChange(server, mixed);
+        awaitChange(server, independent);
+        get(web.read(shell, mixed));
+        confirm(db, mixed);
+        check(independent.isDirty(), "一张图不能替其他订阅者确认");
+        get(web.read(sharedNode, independent));
+        confirm(db, independent);
+
+        for (var denied : List.of("command_system:private.html", "command_system:shared/../private.html",
+                "command_system:shared/escape.html", "command_system:controlpacks/B/pages/main.html",
+                "command_system:cache/private.html", "controlPack:../B/pages/main.html", "raw:secret.html",
+                "resource:commandsystem:private.html", "builtin:commandsystem:controlpacks/other/main.html")) {
+            String name = "deny" + Math.abs(denied.hashCode()) + ".html";
+            Files.writeString(pack.resolve(name), ">" + denied);
+            forbidden(() -> web.retainRoot("controlPack:" + name, new DirtyMarkTransfer()));
+        }
+        for (String denied : List.of("resource:demo:controlpacks/other/main.html",
+                "builtin:demo:controlpacks/other/main.html", "builtin:demo:controlpacks/shared/../../x.html",
+                "resource:demo:/root.html", "resource:demo:../private.html", "resource:demo:dir//file.html",
+                "builtin:../private.html", "builtin:C:\\windows\\file.html")) {
+            forbidden(() -> db.readFile(denied, null));
+        }
+        for (String invalid : List.of("resource:demo:shared", "resource:demo:../other",
+                "builtin:demo:pack/sub", "builtin::name", "fake:demo:name")) {
+            try {
+                db.selectControlPack(invalid);
+                throw new AssertionError("非法选择仍通过 " + invalid);
+            } catch (IllegalArgumentException expected) { }
+        }
+
+        db.selectControlPack("B");
+        check(mixed.isDirty() && web.getNode("command_system:shell.html").isEmpty(), "普通入口中的旧包依赖没有失效");
+        check(!independent.isDirty() && sharedNode.read(independent).data().equals(">./leaf.html"), "切包污染了独立配置图");
+        reject(() -> web.read(shell, mixed));
+        web.releaseRoot(sharedNode, independent);
+        check(web.getNode("command_system:shared/leaf.html").isEmpty(), "混合图未完整解除");
+    }
+
+    private static void forbidden(Supplier<CompletionStage<?>> action) throws Exception {
+        try {
+            get(action.get());
+            throw new AssertionError("越权读取成功");
+        } catch (ExecutionException rejected) {
+            check(rejected.getCause() instanceof SecurityException || rejected.getCause() instanceof IllegalArgumentException,
+                    "应在触碰实体文件前拒绝读取 " + rejected.getCause());
+        } catch (SecurityException | IllegalArgumentException expected) { }
     }
 
     private static void controlPacks(ServerDatabaseRegistryImpl server, Path root) throws Exception {

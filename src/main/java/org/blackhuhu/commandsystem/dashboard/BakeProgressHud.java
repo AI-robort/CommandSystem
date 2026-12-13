@@ -61,7 +61,7 @@ public final class BakeProgressHud {
     @SubscribeEvent
     private static void tick(ClientTickEvent.Post event) {
         var game = Minecraft.getInstance();
-        if (game.level == null || game.player == null || !(DatabaseNetwork.client().cache() instanceof CacheImpl cache)) {
+        if (!game.isRunning() || game.level == null || game.player == null || !(DatabaseNetwork.client().cache() instanceof CacheImpl cache)) {
             clear();
             return;
         }

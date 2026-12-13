@@ -13,8 +13,15 @@ import java.util.concurrent.CompletionStage;
  * 客户端和服务端各自维护文件图。同一运行时只有来源、实际包根、规范路径和有效文件身份
  * 相同的节点才可复用。调用方的访问权限和订阅按绑定隔离。
  *
- * <p>入口使用完整文件键，例如 {@code controlPack:pages/main.html}。依赖路径相对于引用文件
- * 解析，继承来源及实际包根，不能切换来源或越界。所有文件内容及文件戳都只能通过
+ * <p>入口使用完整文件键，例如 {@code controlPack:pages/main.html}。相对引用继承声明文件的
+ * 来源、包根和所在目录。显式引用从对应根解析，支持 {@code command_system:路径}、
+ * {@code controlPack:包内路径}、{@code resource:模组ID:路径} 和 {@code builtin:模组ID:路径}。
+ * 资源引用保留各自的命名空间。普通资源服从资源包优先级，builtin 只读模组原件。
+ * resource 和 builtin 使用已注册的后缀工厂，未注册后缀的资源提供 byte[] 叶节点。
+ *
+ * <p>控制包跨根只可导入配置中的 shared、common、components 目录及模组资源中的
+ * controlpacks/shared 目录，后续间接引用也遵守这一边界。包的实际根只能由账号选包决定。
+ * 任何一步都不允许越出所属目录或退回其他来源。所有文件内容及文件戳都只能通过
  * {@link DatabaseRegistry#readFile} 调用 {@link DataGetter.File} 获取。文件网不直接读盘、
  * 监听目录或在收到变更后自行重建。
  *

@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -46,7 +47,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
 
     private final String key;
     private final String pack;
-    private final Stamp stamp;
+    private volatile Stamp stamp;
     private final FileSources files;
     private final Cache cache;
     private final FileWatcherImpl watcher = new FileWatcherImpl();
@@ -55,17 +56,40 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     private volatile boolean closed;
 
     public static String packName(String name) {
-        return FileSources.validPack(name) ? name : null;
+        return FileSources.validPack(name) || GameResources.pack(name) != null ? name : null;
     }
 
     public RootFiles(CacheImpl cache, String key, String selected) {
+        this(cache, key, selected, null);
+    }
+
+    public RootFiles(CacheImpl cache, String key, String selected, GameResources resources) {
         this.key = key;
         pack = ControlPack.KEY.equals(key) ? packName(selected) : null;
-        files = CommandSystem.KEY.equals(key) || pack != null ? FileSources.openRoot(DatabasePaths.root(), pack) : null;
+        var resourcePack = GameResources.pack(pack);
+        boolean mounted = GameResources.source(key) || resourcePack != null;
+        boolean fixed = GameResources.BUILTIN.equals(key) || resourcePack != null && pack.startsWith(GameResources.BUILTIN + ":");
+        if (mounted) files = new FileSources(Objects.requireNonNull(resources).new Mount(fixed, resourcePack));
+        else files = CommandSystem.KEY.equals(key) || pack != null ? FileSources.openRoot(DatabasePaths.root(), pack) : null;
+        stamp = revision();
+        this.cache = cache.observed(() -> {}, this::live);
+        if (mounted && !fixed) resources.subscribe(this);
+    }
+
+    private static Stamp revision() {
         var clock = new ProducerStamp();
         clock.now();
-        stamp = new Revision(clock.value());
-        this.cache = cache.observed(() -> {}, this::live);
+        return new Revision(clock.value());
+    }
+
+    /** 同一份文件保留身份，失效缓存戳。所有相关根先完成换戳，再统一发送通知。 */
+    synchronized void resourceChanged(Set<DirtyMarkTransfer> marks) {
+        if (closed) return;
+        stamp = revision();
+        for (var file : tracked.values()) {
+            if (file.entry != null) file.entry.invalidate();
+            marks.addAll(file.marks.keySet());
+        }
     }
 
     public boolean live() { return !closed; }
@@ -139,7 +163,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
         if (--file.pending == 0 && !file.loaded) {
             tracked.remove(path, file);
             if (file.entry != null) {
-                if (watched.remove(file.entry.path(), file)) watcher.unwatch(file.entry.path());
+                if (file.entry.path() != null && watched.remove(file.entry.path(), file)) watcher.unwatch(file.entry.path());
                 file.entry.forget();
             }
         }
@@ -151,14 +175,16 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
         synchronized (this) {
             check();
             if (file.entry == null) {
-                try {
-                    watcher.watch(entry.path());
-                } catch (IOException failure) {
-                    entry.forget();
-                    throw new UncheckedIOException(failure);
+                if (entry.path() != null) {
+                    try {
+                        watcher.watch(entry.path());
+                    } catch (IOException failure) {
+                        entry.forget();
+                        throw new UncheckedIOException(failure);
+                    }
+                    watched.put(entry.path(), file);
                 }
                 file.entry = entry;
-                watched.put(entry.path(), file);
             }
             return file.entry;
         }

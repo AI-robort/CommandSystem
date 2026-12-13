@@ -55,7 +55,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class DatabaseClientCheck {
     private enum Step {
         TITLE, WORLD, BIND, CHAIN, REBUILD, PACK, PACK_READ, UNPACK,
-        PRELOAD, READ, DIRTY, REFRESH, REMOTE, SIGNAL, VERIFY, LUA_FILES, HTML, DASHBOARD, BAKE_HUD, STOP
+        PRELOAD, READ, DIRTY, REFRESH, REMOTE, SIGNAL, VERIFY, LUA_FILES, HTML, DASHBOARD, BAKE_HUD, IMPORTS, STOP
     }
 
     private static final String REPORT = System.getProperty("commandsystem.databaseCheck");
@@ -77,6 +77,7 @@ public final class DatabaseClientCheck {
     private static HtmlGameCheck html;
     private static DashboardGameCheck dashboard;
     private static BakeHudGameCheck hud;
+    private static ImportGameCheck imports;
 
     @SubscribeEvent
     public static void observeBakeHud(net.neoforged.neoforge.client.event.RenderGuiLayerEvent.Post event) {
@@ -86,6 +87,7 @@ public final class DatabaseClientCheck {
     @SubscribeEvent
     public static void draw(net.neoforged.neoforge.client.event.RenderGuiEvent.Post event) {
         if (step == Step.HTML && html != null) html.render(event.getGuiGraphics());
+        if (step == Step.IMPORTS && imports != null) imports.render(event.getGuiGraphics());
     }
     private static Step step = Step.TITLE;
     private static int ticks, since;
@@ -117,6 +119,7 @@ public final class DatabaseClientCheck {
                 if (luaFiles != null) luaFiles.close();
                 if (html != null) html.close();
                 if (hud != null) hud.close();
+                if (imports != null) imports.close();
                 clientLua.close();
                 serverLua.close();
                 game.stop();
@@ -331,6 +334,12 @@ public final class DatabaseClientCheck {
             case BAKE_HUD -> {
                 if (!hud.tick()) return;
                 hud.close();
+                imports = new ImportGameCheck(server, player, empty, web, DatabaseClientCheck::log);
+                advance(Step.IMPORTS, "IMPORTS starting");
+            }
+            case IMPORTS -> {
+                if (!imports.tick(game)) return;
+                imports.close();
                 step = Step.STOP;
                 game.level.disconnect();
                 game.disconnect();

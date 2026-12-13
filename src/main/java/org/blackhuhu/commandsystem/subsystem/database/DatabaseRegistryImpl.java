@@ -1,5 +1,8 @@
 package org.blackhuhu.commandsystem.subsystem.database;
 
+import org.blackhuhu.commandsystem.subsystem.database.file_source.GameResources;
+
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.neoforged.neoforge.common.util.Lazy;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
@@ -80,6 +83,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     }
 
     private final Catalog catalog;
+    protected final GameResources resources;
     private final boolean owner;
     private final Storage local;
     private boolean initialized;
@@ -93,14 +97,22 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     protected DatabaseRegistryImpl(boolean server) {
         catalog = new Catalog();
         owner = true;
-        local = server ? null : new Storage(DatabasePaths.localCache());
+        resources = new GameResources(server);
+        local = server ? null : new Storage(DatabasePaths.localCache(), resources);
     }
 
     /** 账号访问入口只共享声明，不能修改主表。 */
     protected DatabaseRegistryImpl(DatabaseRegistryImpl master) {
         catalog = master.catalog;
+        resources = master.resources;
         owner = false;
         local = null;
+    }
+
+    /** 仅由本端宿主在初始装配和 Minecraft 资源重载完成时调用。 */
+    public final void reloadResources(ResourceManager manager) {
+        checkOwner();
+        resources.reload(manager);
     }
 
     protected boolean valid() {
@@ -586,23 +598,30 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         private volatile CacheImpl cache;
         private volatile RootFiles command;
         private volatile RootFiles control;
+        private final GameResources resources;
+        private volatile RootFiles resource, builtin;
         private long packVersion = -1;
         private volatile FileWebRuntime fileWeb;
         private Object scope;
         private BooleanSupplier scopeValid;
         private volatile DataObject initial;
 
-        public Storage(Path directory) {
+        public Storage(Path directory, GameResources resources) {
+            this.resources = resources;
             this.directory = directory;
             cache = new CacheImpl(directory);
             command = new RootFiles(cache, CommandSystem.KEY, null);
             control = new RootFiles(cache, ControlPack.KEY, null);
+            resource = new RootFiles(cache, GameResources.RESOURCE, null, resources);
+            builtin = new RootFiles(cache, GameResources.BUILTIN, null, resources);
         }
 
         private RootFiles root(String key) {
             return switch (key) {
                 case CommandSystem.KEY -> command;
                 case ControlPack.KEY -> control;
+                case GameResources.RESOURCE -> resource;
+                case GameResources.BUILTIN -> builtin;
                 default -> null;
             };
         }
@@ -612,7 +631,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
             Runnable notify;
             synchronized (this) {
                 if (cache.isClosed() || version <= packVersion) return;
-                var next = new RootFiles(cache, ControlPack.KEY, key);
+                var next = new RootFiles(cache, ControlPack.KEY, key, resources);
                 packVersion = version;
                 notify = control.retire();
                 control = next;
@@ -625,20 +644,26 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
         private void resetCache(Path directory) {
             CacheImpl previous;
-            Runnable notifyCommand, notifyControl;
+            Runnable notifyCommand, notifyControl, notifyResource, notifyBuiltin;
             synchronized (this) {
                 previous = cache;
                 this.directory = directory;
                 var next = new CacheImpl(directory);
                 notifyCommand = command.retire();
                 notifyControl = control.retire();
+                notifyResource = resource.retire();
+                notifyBuiltin = builtin.retire();
                 packVersion = -1;
                 command = new RootFiles(next, CommandSystem.KEY, null);
                 control = new RootFiles(next, ControlPack.KEY, null);
+                resource = new RootFiles(next, GameResources.RESOURCE, null, resources);
+                builtin = new RootFiles(next, GameResources.BUILTIN, null, resources);
                 cache = next;
             }
             notifyCommand.run();
             notifyControl.run();
+            notifyResource.run();
+            notifyBuiltin.run();
             retireChildren(CommandSystem.KEY);
             retireChildren(ControlPack.KEY);
             previous.close();
@@ -706,6 +731,8 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         public void close() {
             control.close();
             command.close();
+            resource.close();
+            builtin.close();
             cache.close();
             try {
                 files.removeExpired();

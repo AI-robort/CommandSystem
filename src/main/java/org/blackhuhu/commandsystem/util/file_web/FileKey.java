@@ -1,5 +1,9 @@
 package org.blackhuhu.commandsystem.util.file_web;
 
+import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.GameResources;
+
 import java.util.ArrayDeque;
 import java.util.regex.Pattern;
 
@@ -13,6 +17,15 @@ final class FileKey {
         int split = key.indexOf(':');
         if (split <= 0 || key.substring(0, split).isBlank() || key.substring(split + 1).isBlank()) {
             throw new IllegalArgumentException("文件键应为 注册键:内部键 " + key);
+        }
+        String source = key.substring(0, split);
+        String internal = key.substring(split + 1);
+        if (GameResources.source(source)) {
+            int colon = internal.indexOf(':');
+            if (colon <= 0 || colon != internal.lastIndexOf(':') || internal.contains("!/") || ARCHIVE.matcher(internal).find())
+                throw new IllegalArgumentException("资源键应为 来源:模组ID:路径 " + key);
+        } else if ((CommandSystem.KEY.equals(source) || ControlPack.KEY.equals(source)) && internal.contains(":")) {
+            throw new SecurityException("磁盘根不接受嵌套来源 " + key);
         }
         // 内部资源命名空间和归档边界不参与相对路径的回退。
         int start = Math.max(key.lastIndexOf(':') + 1, key.lastIndexOf("!/") + 2);
@@ -33,21 +46,59 @@ final class FileKey {
             }
         }
         if (names.isEmpty()) throw new IllegalArgumentException("文件路径为空 " + key);
-        return key.substring(0, start) + String.join("/", names);
+        String normalized = key.substring(0, start) + String.join("/", names);
+        if (GameResources.source(source)) GameResources.location(normalized.substring(split + 1));
+        return normalized;
     }
 
-    static String resolve(String parent, String relative) {
-        if (relative.isBlank() || relative.startsWith("/") || relative.contains(":") || relative.contains("!/")
-                || ARCHIVE.matcher(relative).find()) {
-            throw new SecurityException("文件引用必须使用相对路径 " + relative);
+    static boolean resource(String key) { return GameResources.source(key.substring(0, key.indexOf(':'))); }
+
+    static boolean pack(String key) { return key.startsWith(ControlPack.KEY + ":"); }
+
+    private static boolean sharedConfig(String key) {
+        return key.startsWith(CommandSystem.KEY + ":shared/") || key.startsWith(CommandSystem.KEY + ":common/")
+                || key.startsWith(CommandSystem.KEY + ":components/");
+    }
+
+    private static boolean sharedAsset(String key) {
+        return key.startsWith(GameResources.SHARED, key.lastIndexOf(':') + 1);
+    }
+
+    /** 显式来源从对应根开始，未写前缀时继承当前文件。每一跳都检查归一化后的目标。 */
+    static String resolve(String parent, String reference) {
+        if (reference.isBlank() || reference.startsWith("/") || reference.contains("!/")
+                || ARCHIVE.matcher(reference).find()) throw new SecurityException("非法文件引用 " + reference);
+        String origin = parent.substring(0, parent.indexOf(':'));
+        int colon = reference.indexOf(':');
+        String target;
+        if (colon < 0) {
+            int start = Math.max(parent.lastIndexOf(':'), parent.lastIndexOf('/')) + 1;
+            target = normalize(parent.substring(0, start) + reference);
+        } else {
+            String source = reference.substring(0, colon);
+            if (!known(origin) || !known(source)) throw new SecurityException("不支持跨来源引用 " + reference);
+            target = normalize(reference);
         }
-        int start = Math.max(parent.lastIndexOf(':'), parent.lastIndexOf('/')) + 1;
-        return normalize(parent.substring(0, start) + relative);
+
+        String source = target.substring(0, target.indexOf(':'));
+        boolean restricted = pack(parent) || sharedConfig(parent) || GameResources.source(origin) && sharedAsset(parent);
+        if (CommandSystem.KEY.equals(source) && (restricted || GameResources.source(origin)) && !sharedConfig(target)) {
+            throw new SecurityException("该配置未开放共享 " + target);
+        }
+        if (GameResources.source(source) && restricted && !sharedAsset(target)) {
+            throw new SecurityException("控制包只能引用 controlpacks/shared/ 下的公共资源 " + target);
+        }
+        return target;
+    }
+
+    private static boolean known(String source) {
+        return source.equals(CommandSystem.KEY) || source.equals(ControlPack.KEY) || GameResources.source(source);
     }
 
     static String suffix(String path) {
         int dot = path.lastIndexOf('.');
         if (dot <= Math.max(path.lastIndexOf(':'), path.lastIndexOf('/')) || dot == path.length() - 1) {
+            if (resource(path)) return "";
             throw new IllegalArgumentException("未指定文件类型 " + path);
         }
         return path.substring(dot + 1);

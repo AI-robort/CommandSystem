@@ -67,7 +67,7 @@ public interface LuaFileDetail extends WebNode<String> {
         /** 已清洗的 UTF-8 Lua 源码。 */
         String source();
 
-        /** 原始相对路径 → Lua 别名；只读，无 null，不包含 CSS 或 HTML 挂载依赖。 */
+        /** 原始引用路径 → Lua 别名；只读，无 null，不包含 CSS 或 HTML 挂载依赖。 */
         Map<String, String> imports();
     }
 }

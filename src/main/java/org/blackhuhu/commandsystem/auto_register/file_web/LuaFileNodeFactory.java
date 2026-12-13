@@ -12,7 +12,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
-/** 只解析单个脚本。相对路径解析、依赖复用和热更新由文件网统一处理。 */
+/** 只解析单个脚本。引用路径解析、依赖复用和热更新由文件网统一处理。 */
 @Version("1.0.0")
 @RegisterWebNodeFactory(suffix = "lua")
 public final class LuaFileNodeFactory implements WebNodeFactory.WithImports<Source> {

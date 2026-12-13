@@ -56,7 +56,7 @@ public interface ServerDatabaseRegistry extends DatabaseRegistry {
      * 保留其他账号字段，变更随账号存档，并通知客户端切换根。重复选择相同包不换代。
      * 不要求服务端与客户端安装完全相同的本地文件，缺失文件在读取时报告。
      *
-     * @param key 单段控制包键，传 null 清除选择
+     * @param key 单段磁盘包名，或 resource:模组ID:包名、builtin:模组ID:包名。包名不能含目录，传 null 清除选择
      * @throws IllegalArgumentException 非法包键或路径
      * @throws SecurityException 当前绑定无效、未选账号或只有读取权限
      */

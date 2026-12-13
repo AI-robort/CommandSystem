@@ -45,6 +45,12 @@ public final class FileWebRuntime implements AutoCloseable {
         boolean published();
     }
 
+    // 资源包也可能提供没有专用解析器的字体、贴图或语言文件。已登记的工厂始终优先。
+    private static final WebNodeFactory<byte[]> BYTES = new WebNodeFactory<>() {
+        @Override public Class<byte[]> type() { return byte[].class; }
+        @Override public byte[] parse(String path, byte[] bytes) { return bytes; }
+    };
+
     private static final int MAX_NODES = 4096;
     private static final int MAX_IMPORTS = 256;
     private static final System.Logger LOGGER = System.getLogger(FileWebRuntime.class.getName());
@@ -63,6 +69,7 @@ public final class FileWebRuntime implements AutoCloseable {
         final FileWebView access;
         final String key;
         final BooleanSupplier bound;
+        volatile BooleanSupplier packBinding;
         final CompletableFuture<Void> ended = new CompletableFuture<>();
         Map<String, FileNode<?>> paths = Map.of();
         int holds;
@@ -72,7 +79,11 @@ public final class FileWebRuntime implements AutoCloseable {
         Root(FileWebView access, String key) {
             this.access = access;
             this.key = key;
-            bound = access.database.bind(key);
+            var entry = access.database.bind(key);
+            bound = () -> {
+                var pack = packBinding;
+                return entry.getAsBoolean() && (pack == null || pack.getAsBoolean());
+            };
         }
 
         FileNode<?> node() { return paths.get(key); }
@@ -123,7 +134,9 @@ public final class FileWebRuntime implements AutoCloseable {
     }
 
     private WebNodeFactory<?> factory(String path) {
-        WebNodeFactory<?> factory = factories.apply(FileKey.suffix(path));
+        String suffix = FileKey.suffix(path);
+        WebNodeFactory<?> factory = suffix.isEmpty() ? null : factories.apply(suffix);
+        if (factory == null && FileKey.resource(path)) return BYTES;
         if (factory == null) throw new IllegalArgumentException("文件后缀没有登记工厂 " + path);
         return factory;
     }
@@ -184,6 +197,7 @@ public final class FileWebRuntime implements AutoCloseable {
         final Map<FileSource.Identity, Parsing> owned = new IdentityHashMap<>();
         final Graph graph;
         String currentKey;
+        BooleanSupplier packBinding;
 
         Load(Root root, DirtyMarkTransfer dirty, boolean retain, Function<FileNode<?>, R> result) {
             this.root = root;
@@ -232,7 +246,8 @@ public final class FileWebRuntime implements AutoCloseable {
         }
 
         void checkCurrent() {
-            if (!root.live() || delivery.isCancelled() || !graph.current()) {
+            if (!root.live() || delivery.isCancelled() || !graph.current()
+                    || packBinding != null && !packBinding.getAsBoolean()) {
                 throw new CancellationException("文件网读取已过期 " + root.key);
             }
         }
@@ -249,6 +264,7 @@ public final class FileWebRuntime implements AutoCloseable {
             while (!queue.isEmpty()) {
                 currentKey = queue.remove();
                 if (!attempted.add(currentKey)) continue;
+                if (packBinding == null && FileKey.pack(currentKey)) packBinding = root.access.database.bind(currentKey);
                 if (attempted.size() > MAX_NODES) throw new IOException("文件网读取超过 " + MAX_NODES + " 个文件");
                 checkCurrent();
                 WebNodeFactory<?> factory = factory(currentKey);
@@ -299,8 +315,8 @@ public final class FileWebRuntime implements AutoCloseable {
                 body = await(work.result);
             }
             var links = new LinkedHashMap<String, String>();
-            for (String relative : body.imports) {
-                links.putIfAbsent(relative, FileKey.resolve(currentKey, relative));
+            for (String reference : body.imports) {
+                links.putIfAbsent(reference, FileKey.resolve(currentKey, reference));
                 if (links.size() > MAX_IMPORTS) throw new IOException("单个文件的依赖数超过 " + MAX_IMPORTS);
             }
             return new Plan(id, currentKey, factory, stamp, before, body, links);
@@ -348,6 +364,8 @@ public final class FileWebRuntime implements AutoCloseable {
             if (!delivery.sealed.compareAndSet(false, true) || !graph.published()) {
                 throw new CancellationException("文件图在发布前已失效");
             }
+            // 配置页也可引用当前包。只有成功发布的图才跟随该次选包失效。
+            root.packBinding = packBinding;
             nodes.putAll(selected);
             changes.forEach(Runnable::run);
             for (FileNode<?> previous : root.paths.values()) previous.listeners.remove(dirty);

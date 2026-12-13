@@ -57,7 +57,7 @@ end)
 
 ## 文件入口与 refKey
 
-入口接受完整的 `command_system:` 或 `controlPack:` 文件键。文件网异步读取入口和所有 import，成功后返回持有该根的 [LuaRef](lua_instance/LuaRef.java)。下例在宿主侧新建并复用同一实例，`session` 使用同一个账号和界面来源。
+入口接受 `command_system:`、`controlPack:`、`resource:` 或 `builtin:` 开头的[完整文件键](../file_web/README.md)。文件网异步读取入口和所有 import，成功后返回持有该根的 [LuaRef](lua_instance/LuaRef.java)。下例在宿主侧新建并复用同一实例，`session` 使用同一个账号和界面来源。
 
 ```java
 String path = "command_system:lua/main.lua";

@@ -92,7 +92,7 @@ public interface CompiledFile {
     String luaSource();
 
     /**
-     * 提交给 Lua 文件装载方的静态输入。只保留 {@link HtmlImport.Kind#LUA} 的相对路径与别名，
+     * 提交给 Lua 文件装载方的静态输入。只保留 {@link HtmlImport.Kind#LUA} 的原始路径与别名，
      * 不把 CSS 或 HTML 子页面作为 Lua 导入。读取快照不创建运行库、代码页或 Ref。
      */
     LuaFileDetail.Source luaInput();

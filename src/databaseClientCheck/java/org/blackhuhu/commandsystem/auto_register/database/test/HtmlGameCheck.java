@@ -29,7 +29,7 @@ import java.util.function.Consumer;
 public final class HtmlGameCheck implements AutoCloseable {
     private static final Path DIR = DatabasePaths.root().resolve("html_probe");
     private static final AtomicInteger draws = new AtomicInteger(), watches = new AtomicInteger();
-    private static RenderContext captured;
+    static RenderContext captured;
     private static final java.util.concurrent.atomic.AtomicReference<Runnable> duringUpdate =
             new java.util.concurrent.atomic.AtomicReference<>();
     private static final String PAGE = """

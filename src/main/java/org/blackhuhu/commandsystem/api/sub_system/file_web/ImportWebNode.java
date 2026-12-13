@@ -19,7 +19,7 @@ public interface ImportWebNode<T> extends WebNode<T> {
     /** 直接依赖与本文件的数据属于同一次发布。 */
     interface Snapshot<T> extends WebNode.Snapshot<T> {
         /**
-         * 声明的相对路径到直接子节点的只读映射，保留声明顺序。
+         * 原始引用（相对路径或带来源的完整键）到直接子节点的只读映射，保留声明顺序。
          * 指向同一实际文件的路径复用节点。读取子节点快照时仍使用本根的原标记。
          * 子节点可以独立更新，其版本不能从父节点的戳推断。
          *

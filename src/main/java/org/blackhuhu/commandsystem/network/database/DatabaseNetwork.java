@@ -4,6 +4,7 @@ import com.google.common.hash.Hashing;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.api.distmarker.Dist;
@@ -12,6 +13,8 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
+import net.neoforged.neoforge.event.OnDatapackSyncEvent;
 import net.neoforged.neoforge.common.extensions.ICommonPacketListener;
 import net.neoforged.neoforge.event.GameShuttingDownEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -111,6 +114,14 @@ public final class DatabaseNetwork {
     }
 
     @SubscribeEvent
+    public static void dataReloaded(OnDatapackSyncEvent event) {
+        if (event.getPlayer() != null) return; // 登录同步不代表整端资源已切换。
+        var server = event.getPlayerList().getServer();
+        var runtime = SERVERS.get(server);
+        if (runtime != null) runtime.database.reloadResources(server.getResourceManager());
+    }
+
+    @SubscribeEvent
     public static void stop(ServerStoppedEvent event) {
         ServerRuntime runtime = SERVERS.remove(event.getServer());
         if (runtime != null) runtime.close();
@@ -188,6 +199,7 @@ public final class DatabaseNetwork {
             database = AccountSavedData.open(server.overworld(), objects);
             AutoRegistryHandler.installDatabase(Side.SERVER, database);
             try {
+                database.reloadResources(server.getResourceManager());
                 database.attachFileWeb(new FileWebRuntime(AutoRegistryHandler.createWebNodeFactories(Side.SERVER)));
                 construction = new ConstructionServer(database, objects);
                 DataObject initial = objects.builder().build();
@@ -269,6 +281,7 @@ public final class DatabaseNetwork {
             database = new ClientDatabaseRegistryImpl(objects, this::send);
             AutoRegistryHandler.installDatabase(Side.CLIENT, database);
             try {
+                database.reloadResources(net.minecraft.client.Minecraft.getInstance().getResourceManager());
                 database.attachFileWeb(new FileWebRuntime(AutoRegistryHandler.createWebNodeFactories(Side.CLIENT)));
                 construction = new ConstructionClient(database::accountTag);
                 database.attachConstruction(construction);
@@ -362,6 +375,14 @@ public final class DatabaseNetwork {
             ClientRuntime runtime = client;
             if (runtime == null) throw new IllegalStateException("客户端界面尚未启动或已关闭");
             return runtime.gui;
+        }
+
+        @SubscribeEvent
+        public static void resources(RegisterClientReloadListenersEvent event) {
+            event.registerReloadListener((ResourceManagerReloadListener) manager -> {
+                var runtime = client;
+                if (runtime != null) runtime.database.reloadResources(manager);
+            });
         }
 
         @SubscribeEvent

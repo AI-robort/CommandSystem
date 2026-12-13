@@ -39,7 +39,7 @@ public interface ParsedFile {
 
     /**
      * 按文档顺序合并全部顶层导入，未声明时返回空列表。
-     * 声明中的相对路径对应 {@link ImportWebNode.Snapshot#children()} 的键。
+     * 声明中的原始路径对应 {@link ImportWebNode.Snapshot#children()} 的键。
      * 仅 {@link HtmlImport.Kind#LUA} 项进入 {@link LuaFileDetail.Source#imports()}。
      */
     List<HtmlImport> importDeclarations();
