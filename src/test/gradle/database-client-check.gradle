@@ -15,6 +15,9 @@ allprojects {
             sourceSet = probe
             gameDirectory = game
             systemProperty 'commandsystem.databaseCheck', report.absolutePath
+            systemProperty 'commandsystem.controlPackCheck', project.providers.gradleProperty('controlPackCheck').getOrElse('false')
+            systemProperty 'commandsystem.customPackCheck', project.providers.gradleProperty('customPackCheck').getOrElse('false')
+            systemProperty 'commandsystem.legacyPackPage', project.providers.gradleProperty('legacyPackPage').getOrElse('false')
             // 目视核对时可加 -PdashboardPreviewSeconds=30，默认不停留。
             systemProperty 'commandsystem.dashboardPreviewSeconds', project.providers.gradleProperty('dashboardPreviewSeconds').getOrElse('0')
             logLevel = org.slf4j.event.Level.INFO
@@ -23,6 +26,13 @@ allprojects {
             doFirst {
                 logger.lifecycle('Database game check: {}', report)
                 game.mkdirs()
+                if (project.providers.gradleProperty('legacyPackPage').getOrElse('false').toBoolean()) {
+                    def ui = new File(game, 'config/command_system/custom_gui_setting')
+                    ui.mkdirs()
+                    def old = project.file('src/databaseClientCheck/resources/dashboard-fixture/main.html').getText('UTF-8')
+                    new File(ui, 'main.html').setText(old + '\n<!-- keep-edits -->', 'UTF-8')
+                    new File(ui, 'theme.css').setText('/* keep-edits */', 'UTF-8')
+                }
                 new File(game, 'options.txt').setText(
                         'onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:4\nsimulationDistance:5\nmaxFps:60\n',
                         'UTF-8')

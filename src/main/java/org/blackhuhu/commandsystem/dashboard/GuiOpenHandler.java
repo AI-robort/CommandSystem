@@ -29,6 +29,9 @@ public final class GuiOpenHandler {
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_H, "key.categories.commandsystem");
 
     private static boolean waitForRelease;
+    private static String entry = CustomGuiSettingFiles.ENTRY;
+
+    static String page() { return CustomGuiSettingFiles.directory() + entry; }
 
     private GuiOpenHandler() {}
 
@@ -63,25 +66,30 @@ public final class GuiOpenHandler {
     @SubscribeEvent
     private static void setup(FMLClientSetupEvent event) {
         Path root = DatabasePaths.root();
-        Path directory = root.resolve(CustomGuiSettingFiles.DIRECTORY);
+        Path directory = root.resolve(CustomGuiSettingFiles.directory());
         try {
-            if (Files.isSymbolicLink(root) || Files.isSymbolicLink(directory)) {
-                throw new IOException("配置路径包含目录链接");
+            DatabasePaths.requireDirectory(root);
+            DatabasePaths.requireDirectory(directory);
+            Path main = directory.resolve(CustomGuiSettingFiles.ENTRY);
+            if (Files.exists(main, LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.isRegularFile(main, LinkOption.NOFOLLOW_LINKS) || Files.size(main) > 65536) return;
+                String previous = Files.readString(main);
+                // 旧版演示页可能已被玩家用于试排版。保留原件，另装选包页。
+                if (!previous.contains("可用的控制包将在这里显示。") || !previous.contains("试着修改 main.html")) return;
+                entry = "packs.html";
             }
-            if (Files.exists(root.resolve(CustomGuiSettingFiles.MAIN), LinkOption.NOFOLLOW_LINKS)) return;
-            Files.createDirectories(directory);
-            install(directory, "theme.css");
-            install(directory, "main.html");
+            install(directory, "packs.css", "packs.css");
+            install(directory, CustomGuiSettingFiles.ENTRY, entry);
         } catch (IOException error) {
             LogUtils.getLogger().warn("无法安装控制包选择页示例 {}", directory, error);
         }
     }
 
-    private static void install(Path directory, String name) throws IOException {
+    private static void install(Path directory, String name, String destination) throws IOException {
         String resource = "/defaults/" + CustomGuiSettingFiles.DIRECTORY + "/" + name;
         try (var source = GuiOpenHandler.class.getResourceAsStream(resource)) {
             if (source == null) throw new IOException("缺少页面资源 " + resource);
-            Files.copy(source, directory.resolve(name));
+            Files.copy(source, directory.resolve(destination));
         } catch (FileAlreadyExistsException existing) {
             // 保留用户已修改的文件。
         }

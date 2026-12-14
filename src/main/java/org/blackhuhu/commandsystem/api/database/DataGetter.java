@@ -24,8 +24,8 @@ import java.util.concurrent.CompletionStage;
  * 返回 {@link DataObject} 或 {@code CompletionStage<DataObject>}。扫描时检查完整参数列表
  * 和泛型返回类型，静态方法、额外参数、原始 {@link CompletionStage} 等不匹配的声明拒绝登记。
  *
- * <p>本地文件读取使用 {@link File}。注册桥为实现 {@link FileSource} 的存储按注册键
- * 登记一个文件获取方法，动态内部键是文件路径。文件快照不参与业务数据编码或网络导出。
+ * <p>文件读取使用 {@link File}。注册桥为实现 {@link FileSource} 的存储按注册键
+ * 登记一个文件获取方法，动态内部键是文件路径。文件快照对象不作为 COMMON 业务结果导出。
  *
  * <p>路径参数在执行端按名称作为字符串加入业务参数快照。例如模板 {@code <id>/health}
  * 在上述调用中得到 {@code id = "10086"}。与调用方传入的字段重名时拒绝读取。
@@ -77,7 +77,9 @@ public @interface DataGetter {
     /**
      * 本地文件获取方法，绑定 {@link FileSource#readFile} 的未绑定方法引用。
      * 文件网只能经 {@link DatabaseRegistry#readFile} 调用它。每次都校验调用方的绑定和文件权限，
-     * 传递原标记对象，不包装为业务监听的转发标记。即使所属存储在两端都有实例，也只访问本端。
+     * 调用本端来源时传递原标记对象，不包装为业务监听的转发标记。客户端控制包来源通过
+     * {@link org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer}
+     * 取得公开文件，原标记保留在本端。远端不直接调用此方法或客户端的文件处理方法。
      *
      * @param <T> 提供文件快照的存储类型
      */
@@ -94,6 +96,8 @@ public @interface DataGetter {
 
     /**
      * 存储内的相对路径模板，不重复填写存储前缀。用 {@code /} 分段，区分大小写。
+     * 接收 {@link FileSource.Snapshot} 的文件方法从所属 {@link RegistrationPath#directory()} 起算，
+     * 无需重复声明本层和上级目录。普通业务查询的键始终从存储前缀后起算。
      * 固定段逐字匹配，{@code <name>} 匹配一个非空段，{@code <name>.html} 提取去掉后缀的名称。
      * {@code **} 可在末段前出现一次，匹配零到多级目录，不产生参数。
      * 空段、点段、父目录、反斜杠、非法占位符和重复参数名均拒绝。

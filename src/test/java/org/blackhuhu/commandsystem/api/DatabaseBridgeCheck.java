@@ -420,6 +420,7 @@ public final class DatabaseBridgeCheck {
             }
         }
         FileModuleCheck.run();
+        RegistrationPathCheck.run();
         System.out.println("DatabaseBridgeCheck passed");
     }
 

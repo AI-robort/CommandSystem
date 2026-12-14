@@ -5,6 +5,7 @@ import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.neoforged.fml.ModList;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -13,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.Function;
 
 /** 每端一份资源管理器。账号缓存、文件身份与订阅仍由各自的 RootFiles 管理。 */
 public final class GameResources {
@@ -20,6 +22,18 @@ public final class GameResources {
     public static final String BUILTIN = "builtin";
     public static final String PACKS = "controlpacks/";
     public static final String SHARED = PACKS + "shared/";
+    public static final String PUBLIC = "control_pack/shared/";
+    private volatile PackIndex packs;
+    private Function<String, ControlPackTransfer> remote;
+    public void remote(Function<String, ControlPackTransfer> source) {
+        remote = source;
+    }
+    ControlPackTransfer remote(String key) {
+        return remote == null || key == null ? null : remote.apply(key);
+    }
+
+    public void packs(PackIndex next) { packs = Objects.requireNonNull(next); }
+    PackIndex packs() { return packs; }
     private final PackType type;
     private final Set<RootFiles> subscribers = Collections.newSetFromMap(new WeakHashMap<>());
     private volatile ResourceManager manager = ResourceManager.Empty.INSTANCE;
@@ -85,14 +99,27 @@ public final class GameResources {
         private final boolean fixed;
         private final ResourceLocation selected;
         private final String prefix;
+        private final String serverPack;
+
+        Mount(String key) {
+            serverPack = key;
+            fixed = false;
+            selected = null;
+            prefix = "";
+        }
 
         Mount(boolean fixed, ResourceLocation selected) {
+            serverPack = null;
             this.fixed = fixed;
             this.selected = selected;
             this.prefix = selected == null ? "" : PACKS + selected.getPath() + "/";
         }
 
         String resolve(String path) {
+            if (serverPack != null) {
+                PackIndex.validate(path);
+                return path;
+            }
             if (selected != null) return location(selected.getNamespace() + ":" + prefix + path).toString();
             var id = location(path);
             if (!publicPath(id.getPath())) throw new SecurityException("控制包私有资源只能经选包后的 controlPack: 读取");
@@ -100,12 +127,17 @@ public final class GameResources {
         }
 
         private boolean publicPath(String name) {
+            if (name.startsWith("control_pack/")) return name.startsWith(PUBLIC);
             return !name.startsWith(PACKS) || name.startsWith(SHARED);
         }
 
-        String cacheKey(String canonical) { return (fixed ? BUILTIN : RESOURCE) + ":" + canonical; }
+        String cacheKey(String canonical) {
+            if (serverPack != null) return serverPack + "/server/" + canonical;
+            return (fixed ? BUILTIN : RESOURCE) + ":" + canonical;
+        }
 
         InputStream open(String canonical) throws IOException {
+            if (serverPack != null) return new java.io.ByteArrayInputStream(packs.read(serverPack, "server", canonical));
             var id = location(canonical);
             if (!fixed) return manager.open(id);
             Path base = original(id.getNamespace());
@@ -116,6 +148,7 @@ public final class GameResources {
         }
 
         List<String> keys() throws IOException {
+            if (serverPack != null) return packs.files(serverPack, "server");
             var keys = new TreeSet<String>();
             if (fixed) {
                 var namespaces = selected == null ? ModList.get().getMods().stream().map(mod -> mod.getModId()).toList()

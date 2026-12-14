@@ -8,6 +8,7 @@ import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.sub_system.command_system.RegisterCommandSystemMethod;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.RegisterControlPackMethod;
@@ -58,6 +59,17 @@ public final class AutoRegistryHandler {
     public static void installDatabase(Side side, DatabaseRegistryImpl registry) {
         if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
         DATABASES.install(side, registry);
+    }
+
+    /** 物理客户端同时准备集成服务端的声明，独立服扫描时已过滤客户端专用声明。 */
+    public static List<RegistrationPath> databaseDirectories() {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return DATABASES.directories();
+    }
+
+    public static RegistrationPath databaseDirectory(Side side, String root, String child) {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return DATABASES.directory(side, root, child);
     }
 
     /** 每张共享文件网装配一份本端的后缀索引。 */

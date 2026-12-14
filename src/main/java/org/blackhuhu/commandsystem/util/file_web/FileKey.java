@@ -14,6 +14,12 @@ final class FileKey {
     private FileKey() {}
 
     static String normalize(String key) {
+        if (preview(key)) {
+            int split = key.indexOf('/');
+            if (split < 0) throw new IllegalArgumentException("预览键缺少文件");
+            org.blackhuhu.commandsystem.subsystem.database.file_source.PackIndex.validate(key.substring(split + 1), true);
+            return key;
+        }
         int split = key.indexOf(':');
         if (split <= 0 || key.substring(0, split).isBlank() || key.substring(split + 1).isBlank()) {
             throw new IllegalArgumentException("文件键应为 注册键:内部键 " + key);
@@ -51,17 +57,20 @@ final class FileKey {
         return normalized;
     }
 
+    static boolean preview(String key) { return key.startsWith("controlPackPreview:"); }
     static boolean resource(String key) { return GameResources.source(key.substring(0, key.indexOf(':'))); }
 
     static boolean pack(String key) { return key.startsWith(ControlPack.KEY + ":"); }
 
     private static boolean sharedConfig(String key) {
-        return key.startsWith(CommandSystem.KEY + ":shared/") || key.startsWith(CommandSystem.KEY + ":common/")
-                || key.startsWith(CommandSystem.KEY + ":components/");
+        return key.startsWith(CommandSystem.KEY + ":" + CommandSystem.SHARED + "/")
+                || key.startsWith(CommandSystem.KEY + ":" + CommandSystem.COMMON + "/")
+                || key.startsWith(CommandSystem.KEY + ":" + CommandSystem.COMPONENTS + "/");
     }
 
     private static boolean sharedAsset(String key) {
-        return key.startsWith(GameResources.SHARED, key.lastIndexOf(':') + 1);
+        int start = key.lastIndexOf(':') + 1;
+        return key.startsWith(GameResources.SHARED, start) || key.startsWith(GameResources.PUBLIC, start);
     }
 
     /** 显式来源从对应根开始，未写前缀时继承当前文件。每一跳都检查归一化后的目标。 */
@@ -69,6 +78,12 @@ final class FileKey {
         if (reference.isBlank() || reference.startsWith("/") || reference.contains("!/")
                 || ARCHIVE.matcher(reference).find()) throw new SecurityException("非法文件引用 " + reference);
         String origin = parent.substring(0, parent.indexOf(':'));
+        if (preview(parent)) {
+            if (reference.contains(":")) throw new SecurityException("预览禁止跨来源");
+            int split = parent.indexOf('/') + 1;
+            return normalize(parent.substring(0, split) + normalize("preview:" +
+                    parent.substring(split, parent.lastIndexOf('/') + 1) + reference).substring(8));
+        }
         int colon = reference.indexOf(':');
         String target;
         if (colon < 0) {
@@ -86,7 +101,7 @@ final class FileKey {
             throw new SecurityException("该配置未开放共享 " + target);
         }
         if (GameResources.source(source) && restricted && !sharedAsset(target)) {
-            throw new SecurityException("控制包只能引用 controlpacks/shared/ 下的公共资源 " + target);
+            throw new SecurityException("控制包只能引用 control_pack/shared/ 下的公共资源 " + target);
         }
         return target;
     }

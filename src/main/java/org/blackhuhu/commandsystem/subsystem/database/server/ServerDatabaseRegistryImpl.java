@@ -9,6 +9,7 @@ import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.PackIndex;
 
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -45,6 +46,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         // 变更通知也会检查版本，不能在数据源持锁时反向获取账号锁。
         final Map<UUID, Long> epochs = new ConcurrentHashMap<>();
         volatile long revision;
+        volatile PackIndex index;
         DataObject initial;
 
         Accounts(Path cacheDirectory) {
@@ -97,6 +99,48 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     /** 宿主从实际会话取玩家 UUID。未选账号时允许首次建号，不能读取存储。 */
     public ServerDatabaseRegistry forPlayer(UUID playerId) {
         return new ServerDatabaseRegistryImpl(this, current(playerId), false, () -> true);
+    }
+
+    /** 一份目录服务于所有账号。首次建号之前允许从已验证的连接浏览。 */
+    public void installPacks(PackIndex index) {
+        checkOwner();
+        Map<Storage, Pack> updates = new HashMap<>();
+        synchronized (accounts) {
+            var old = accounts.index;
+            resources.packs(index);
+            accounts.index = index;
+            // 存档恢复可能早于首次扫描。换代后同名包也不能继续使用旧的传输入口。
+            accounts.packs.replaceAll((id, active) -> {
+                var key = active.key();
+                if (key == null || !index.contains(key) && (old == null || !old.contains(key))) return active;
+                var next = new Pack(key, active.version() + 1);
+                var storage = accounts.stores.get(id);
+                if (storage != null) updates.put(storage, next);
+                return next;
+            });
+        }
+        updates.forEach((store, next) -> next.apply(store));
+    }
+
+    PackIndex packs() { return accounts.index; }
+
+    /** 仅在真实连接所在的服务端线程调用。先验证清单和绑定，再创建首个账号。 */
+    void choose(Binding expected, PackIndex index, String key, DataObject empty) {
+        checkOwner();
+        if (index == null || index != packs() || !index.contains(key) || !has(ControlPack.KEY, ControlPack.class))
+            throw new SecurityException("无效选包");
+        var player = expected.player();
+        var view = forPlayer(player);
+        if (!current(player).equals(expected)) throw new SecurityException("绑定已变化");
+        if (expected.account() == null) {
+            UUID id = UUID.randomUUID();
+            view.putAccount(id, empty.with(PLAYER_ID, player).with(ACCOUNT_ID, id).with(ControlPack.ACCOUNT_FIELD, key));
+            view = forPlayer(player);
+        } else {
+            view.selectControlPack(key);
+        }
+        var module = view.get(ControlPack.KEY, ControlPack.class).orElseThrow();
+        if (module.currentKey().filter(key::equals).isEmpty()) throw new IllegalStateException("选包加载失败");
     }
 
     Binding current(UUID playerId) {

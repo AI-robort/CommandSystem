@@ -134,6 +134,8 @@ public final class SimpleLayoutEngine implements LayoutEngine {
             row = "row".equals(plan.scratch.get("direction"));
             int requestedHeight = number(plan.scratch.get("height"), -1);
             if (requestedHeight >= 0) { height = requestedHeight; definiteHeight = true; }
+            // 百分比子盒需要以限制后的可用高度排布。自动高度仍等内容测量完成再限制。
+            if (!root && definiteHeight) height = clamp(height, values, "height", available.h(), parentDefinite);
             contentWidth = inner(width, padding[1], padding[3]);
             contentHeight = inner(definiteHeight ? height : available.h(), padding[0], padding[2]);
             if (hidden) { width = 0; height = 0; contentWidth = 0; contentHeight = 0; definiteHeight = true; padding = new int[4]; }
@@ -159,7 +161,7 @@ public final class SimpleLayoutEngine implements LayoutEngine {
         private void finish() {
             int measured = number(plan.scratch.get("minHeight"), 0);
             if (!definiteHeight) height = Math.addExact(Math.addExact(Math.max(measured, childHeight), padding[0]), padding[2]);
-            if (!root) height = clamp(height, box.values(), "height", available.h(), parentDefinite);
+            if (!root && !definiteHeight) height = clamp(height, box.values(), "height", available.h(), parentDefinite);
             if (hidden) height = 0;
             int left = available.x();
             int top = available.y();

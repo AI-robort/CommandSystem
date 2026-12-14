@@ -49,6 +49,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     private final String pack;
     private volatile Stamp stamp;
     private final FileSources files;
+    private final TransferredFiles transferred;
     private final Cache cache;
     private final FileWatcherImpl watcher = new FileWatcherImpl();
     private final Map<String, Tracked> tracked = new HashMap<>();
@@ -56,7 +57,18 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     private volatile boolean closed;
 
     public static String packName(String name) {
+        if (name != null && name.startsWith("custom:") && FileSources.validPack(name.substring(7))) return name;
         return FileSources.validPack(name) || GameResources.pack(name) != null ? name : null;
+    }
+
+    /** 注册目录和磁盘文件共用段名规则，额外拒绝可伪造 ZIP 根的目录名。 */
+    public static boolean validFolder(String name) {
+        return FileSources.validName(name) && !name.toLowerCase(java.util.Locale.ROOT).endsWith(".zip");
+    }
+
+    /** 与普通配置的读取边界一致。注册子项不得在缓存、安装包或展示副本里生成文件夹。 */
+    public static boolean reservedFolder(String name) {
+        return FileSources.reserved(name);
     }
 
     public RootFiles(CacheImpl cache, String key, String selected) {
@@ -67,13 +79,18 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
         this.key = key;
         pack = ControlPack.KEY.equals(key) ? packName(selected) : null;
         var resourcePack = GameResources.pack(pack);
+        var remote = resources == null ? null : resources.remote(pack);
+        transferred = remote == null ? null : new TransferredFiles(pack, remote, cache);
+        boolean indexed = pack != null && resources != null && resources.packs() != null && resources.packs().contains(pack);
         boolean mounted = GameResources.source(key) || resourcePack != null;
         boolean fixed = GameResources.BUILTIN.equals(key) || resourcePack != null && pack.startsWith(GameResources.BUILTIN + ":");
-        if (mounted) files = new FileSources(Objects.requireNonNull(resources).new Mount(fixed, resourcePack));
+        if (indexed) files = new FileSources(resources.new Mount(pack));
+        else if (remote != null || pack != null && pack.startsWith("custom:")) files = null;
+        else if (mounted) files = new FileSources(Objects.requireNonNull(resources).new Mount(fixed, resourcePack));
         else files = CommandSystem.KEY.equals(key) || pack != null ? FileSources.openRoot(DatabasePaths.root(), pack) : null;
         stamp = revision();
         this.cache = cache.observed(() -> {}, this::live);
-        if (mounted && !fixed) resources.subscribe(this);
+        if (indexed || mounted && !fixed && remote == null) resources.subscribe(this);
     }
 
     private static Stamp revision() {
@@ -93,7 +110,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     }
 
     public boolean live() { return !closed; }
-    public boolean available() { return files != null; }
+    public boolean available() { return files != null || transferred != null; }
     public Stamp stamp() { return stamp; }
     public Optional<String> currentKey() { return Optional.ofNullable(pack); }
 
@@ -102,11 +119,19 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     }
 
     @Override public List<String> fileKeys() {
+        check();
+        if (transferred != null) return transferred.knownKeys();
+        return listFiles();
+    }
+
+    /** 只在数据库枚举工作线程调用。主线程的同步视图仅读已同步的列表。 */
+    public List<String> listFiles() {
         return fileKeys(ignored -> Optional.empty());
     }
 
     List<String> fileKeys(Function<String, Optional<Set<String>>> children) {
         check();
+        if (transferred != null) return transferred.syncKeys();
         if (files == null) return List.of();
         try {
             var paths = files.fileKeys(folder -> {
@@ -121,11 +146,13 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     }
 
     @Override public CompletionStage<Snapshot> readFile(String path, DirtyMarkTransfer dirty) {
+        if (transferred != null) return transferred.readFile(path, dirty);
         return request(path, dirty, cache::read);
     }
 
     @Override public <T> CompletionStage<T> bakeFile(String path, Cache.Baker<Snapshot, T> baker,
                                                      DirtyMarkTransfer dirty) {
+        if (transferred != null) return transferred.bakeFile(path, baker, dirty);
         return request(path, dirty, entry -> cache.bake(entry, baker));
     }
 
@@ -191,6 +218,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     }
 
     @Override public synchronized void unwatchFile(String path, DirtyMarkTransfer dirty) {
+        if (transferred != null) transferred.unwatchFile(path, dirty);
         Tracked file = tracked.get(path);
         if (file != null) file.marks.remove(dirty);
     }
@@ -219,7 +247,10 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
         tracked.clear();
         watched.clear();
         watcher.close();
-        return () -> changed.forEach(DirtyMarkTransfer::markDirty);
+        return () -> {
+            if (transferred != null) transferred.close();
+            changed.forEach(DirtyMarkTransfer::markDirty);
+        };
     }
 
     @Override public void close() { retire().run(); }

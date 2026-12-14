@@ -1,15 +1,130 @@
-<import path="theme.css"/>
+<import path="packs.css"/>
+<parameters>option</parameters>
+<lua>
+    option = {}
+    entries = {}
+    rows = {}
+    focusKey = ""
+    activeKey = ""
+    title = "正在同步控制包"
+    byline = ""
+    summary = ""
+    origin = ""
+    countText = ""
+    status = "等待服务端清单"
+    buttonText = "选择"
+    buttonColor = "#345164"
+    blocked = true
+    sending = false
 
+    function label(value, fallback)
+        if type(value) == "string" and value ~= "" then return value end
+        if type(value) == "number" then return tostring(value) end
+        return fallback
+    end
+
+    function displayName(entry)
+        return label(entry.manifest.name, entry.key)
+    end
+
+    function show(key)
+        local candidate, active = nil, nil
+        for _, entry in ipairs(entries) do
+            if entry.key == key then candidate = entry end
+            if entry.key == activeKey then active = entry end
+        end
+        candidate = candidate or active or entries[1]
+        focusKey = candidate and candidate.key or ""
+        local options = {}
+        for i, entry in ipairs(entries) do
+            local focused = entry.key == focusKey
+            options[i] = {
+                key = entry.key, name = displayName(entry),
+                marker = entry.key == activeKey and "● " or "",
+                fill = focused and "#21473f" or "#192e40",
+                edge = focused and "#6de1bb" or "#31495c"
+            }
+        end
+        rows = options
+        countText = "可用控制包  /  " .. #options
+        status = active and ("使用中   " .. displayName(active)) or "尚未选择控制包"
+        if candidate then
+            local info = candidate.manifest
+            title = displayName(candidate)
+            byline = label(info.author, "未署名") .. "   /   " .. label(info.version, "未标注版本")
+            summary = label(info.description, "此控制包没有填写介绍。")
+            origin = (candidate.source == "CUSTOM" and "自定义  ·  " or "资源包  ·  ") .. candidate.key
+        else
+            title = "暂无可用控制包"
+            byline = ""
+            origin = ""
+            summary = "请在服务端安装控制包，再重新加载数据包。"
+        end
+        blocked = sending or not candidate or not candidate.selectable or focusKey == activeKey
+        buttonText = sending and "正在选择…" or (candidate and focusKey == activeKey and "已选择" or "选择")
+        buttonColor = blocked and "#436071" or "#70dfbd"
+    end
+
+    function start()
+        command.exec("control_pack list", function(reply)
+            if reply.code == "SUCCESS" and reply.data.ready then
+                entries = reply.data.entries
+                activeKey = reply.data.currentKey or ""
+                show(focusKey)
+            end
+        end)
+        command.exec("html data", function(reply)
+            if reply.code == "SUCCESS" and reply.data.focus then show(reply.data.focus) end
+        end)
+    end
+
+    function inspect()
+        local result = command.exec('control_pack detail "' .. option.key .. '"')
+        if result.code == "SUCCESS" then
+            command.exec('html data {"focus":"' .. result.data.key .. '"}')
+        end
+    end
+
+    function choose()
+        if blocked or sending then return end
+        local target = focusKey
+        sending = true
+        show(target)
+        local reply = command.exec('control_pack select "' .. target .. '"')
+        sending = false
+        if reply.code == "SUCCESS" then activeKey = reply.data.currentKey end
+        show(focusKey)
+        if reply.code ~= "SUCCESS" then status = "选择失败，请重新选择" end
+    end
+</lua>
 <template>
-    <div id="selector">
-        <div id="accent"/>
-        <div id="content">
-            <text id="brand" text="COMMAND SYSTEM"/>
+    <div id="selector" onload="start()">
+        <div id="header">
             <text id="heading" text="控制包选择"/>
-            <div class="divider"/>
-            <text id="description" text="可用的控制包将在这里显示。"/>
-            <text id="hint" text="试着修改 main.html 里的这行文字，保存后就能看到变化。"/>
+            <text id="brand" text="COMMAND SYSTEM"/>
         </div>
-        <text id="close" text="按 {{shortcut}} 或 Esc 返回游戏"/>
+        <div id="columns">
+            <div id="left">
+                <text id="count" text="{{countText}}"/>
+                <div id="packs" scope="options" for="option in rows" track-by="key">
+                    <button class="pack" text="{{option.marker}}{{option.name}}"
+                            background-color:="option.fill" border-color:="option.edge"
+                            onclick="if button == 0 then inspect() end"/>
+                </div>
+                <button id="choose" text="{{buttonText}}" disabled:="blocked"
+                        background-color:="buttonColor" onclick="if button == 0 then choose() end"/>
+            </div>
+            <div id="info">
+                <text id="origin" text="{{origin}}"/>
+                <text id="title" text="{{title}}"/>
+                <text id="byline" text="{{byline}}"/>
+                <div id="divider"/>
+                <text id="summary" text="{{summary}}"/>
+            </div>
+        </div>
+        <div id="footer">
+            <text id="status" text="{{status}}"/>
+            <text id="back" text="Esc  返回游戏"/>
+        </div>
     </div>
 </template>

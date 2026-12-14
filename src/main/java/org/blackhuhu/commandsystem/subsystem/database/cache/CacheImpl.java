@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.database.cache;
 
 import com.google.common.collect.MapMaker;
+import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
@@ -26,6 +27,21 @@ import java.util.function.BooleanSupplier;
 
 /** 当前数据库范围的缓存。文件目录由上层按端、存档和账号隔离。 */
 public final class CacheImpl implements Cache, AutoCloseable {
+    /** 缓存是数据库内建项，不要求业务模块注册，也不为建目录创建缓存实例。 */
+    public static final class Directories extends RegistrationPath {
+        public static final String ROOT = "cache";
+        public static final Directories INSTANCE = new Directories();
+        public final RegistrationPath local = new RegistrationPath(this, "local");
+        public final RegistrationPath client = new RegistrationPath(this, "client");
+        public final RegistrationPath server = new RegistrationPath(this, "server");
+
+        private Directories() { super(null, ROOT); }
+
+        @Override public List<RegistrationPath> directories() {
+            return List.of(local, client, server);
+        }
+    }
+
     private static final Object RAW = new Object();
     private static final Runnable SILENT = () -> {};
     private static final BooleanSupplier ALWAYS = () -> true;

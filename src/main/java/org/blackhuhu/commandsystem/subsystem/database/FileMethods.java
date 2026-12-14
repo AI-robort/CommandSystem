@@ -4,6 +4,7 @@ import net.neoforged.neoforge.common.util.Lazy;
 import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.module.Module;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,12 +15,19 @@ import java.util.function.Supplier;
 final class FileMethods implements FileModule.Registry {
     private final Map<String, Lazy<Class<? extends Module>>> types = new HashMap<>();
     private final Map<String, String> owners = new HashMap<>();
+    private final Map<String, List<String>> chains = new HashMap<>();
 
-    void register(String key, Supplier<Class<? extends Module>> type, List<String> paths) {
+    void register(String key, String parent, Supplier<Class<? extends Module>> type, List<String> paths) {
+        if (!parent.isEmpty() && !chains.containsKey(parent)) throw new IllegalArgumentException("上级未登记 " + parent);
         for (String path : paths) {
             if (owners.containsKey(path)) throw new IllegalArgumentException("重复的下属读取路径 " + path);
         }
         registerFileMethod(key, type);
+        if (!parent.isEmpty()) {
+            var chain = new ArrayList<>(chains.get(parent));
+            chain.add(key);
+            chains.put(key, List.copyOf(chain));
+        }
         for (String path : paths) owners.put(path, key);
     }
 
@@ -28,7 +36,10 @@ final class FileMethods implements FileModule.Registry {
         if (types.putIfAbsent(key, Lazy.of(Objects.requireNonNull(type))) != null) {
             throw new IllegalArgumentException("重复的文件子模块 " + key);
         }
+        chains.put(key, List.of(key));
     }
+
+    List<String> chain(String key) { return chains.getOrDefault(key, List.of()); }
 
     String owner(String template) { return owners.get(template); }
 

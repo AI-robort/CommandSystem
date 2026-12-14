@@ -49,6 +49,7 @@ public final class DashboardGameCheck {
     static final class TextProbe extends GuiGraphics {
         final ArrayList<String> lines = new ArrayList<>();
         final ArrayList<Float> centers = new ArrayList<>();
+        final ArrayList<Float> middleY = new ArrayList<>();
         final ArrayList<String> clipped = new ArrayList<>();
         final Map<String,RenderArea> boxes = new HashMap<>();
         final ArrayList<RenderArea> verticalBars = new ArrayList<>();
@@ -73,6 +74,7 @@ public final class DashboardGameCheck {
             var end = new Vector3f(x + width, y + font.lineHeight, 0).mulPosition(matrix);
             lines.add(line.toString());
             centers.add((start.x + end.x) / 2);
+            middleY.add((start.y + end.y) / 2);
             if (!containsPointInScissor((int) Math.floor(start.x), (int) Math.floor(start.y))
                     || !containsPointInScissor((int) Math.ceil(end.x) - 1, (int) Math.ceil(end.y) - 1)) {
                 clipped.add(line + " [" + start.x + "," + start.y + " - " + end.x + "," + end.y + "]");
@@ -140,6 +142,13 @@ public final class DashboardGameCheck {
         var database = DatabaseNetwork.client();
         check(database.get(CommandSystem.KEY, CommandSystem.class).orElseThrow()
                 .has(CustomGuiSettingFiles.DIRECTORY, Module.class), "配置文件子模块未装配");
+        // 保留单列首帧对齐、换行和滚动回归检查，双栏选包由 PackGameCheck 验证。
+        for (var name : List.of("main.html", "theme.css")) {
+            try (var in = DashboardGameCheck.class.getResourceAsStream("/dashboard-fixture/" + name)) {
+                Files.copy(java.util.Objects.requireNonNull(in), DIR.resolve(name),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
         original = Files.readString(DIR.resolve("main.html"));
         check(original.contains("控制包选择") && Files.isRegularFile(DIR.resolve("theme.css")), "示例缺失");
         Files.createDirectories(DIR.resolve("nested/pages"));

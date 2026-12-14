@@ -338,6 +338,8 @@ public final class CacheCheck {
     private static void databaseDirectories(Path root) throws Exception {
         Path game = Files.createDirectory(root.resolve("game"));
         FMLPaths.loadAbsolutePaths(game);
+        // 模拟连 FML 默认创建的 config 父目录也不存在的空实例。
+        Files.delete(game.resolve("config"));
         var objects = DataObjectTypeRegister.builtins().create();
         DataObject empty = objects.builder().build();
         Path directory = game.resolve("config/command_system/cache");
@@ -345,10 +347,14 @@ public final class CacheCheck {
         try (var database = new DatabaseRegistryImpl()) {
             check(Files.notExists(directory), "登记前不创建缓存目录");
             database.init(empty);
-            check(Files.isDirectory(directory), "无人访问存储时数据库初始化也要创建缓存根目录");
+            check(Files.isDirectory(directory) && Files.isDirectory(directory.resolve("local"))
+                    && Files.isDirectory(directory.resolve("client")) && Files.isDirectory(directory.resolve("server")),
+                    "初始化应补齐缺失的父目录及固定缓存目录");
+            Files.delete(directory.resolve("client"));
             Files.writeString(marker, "keep");
             database.init(empty);
-            check(Files.readString(marker).equals("keep"), "再次初始化不覆盖已有文件");
+            check(Files.isDirectory(directory.resolve("client")) && Files.readString(marker).equals("keep"),
+                    "再次初始化只补齐缺失的目录，不覆盖已有文件");
             checkProduct(database.cache(), directory.resolve("local"));
         }
         try (var reopened = new DatabaseRegistryImpl()) {
@@ -387,7 +393,7 @@ public final class CacheCheck {
             checkProduct(server.forPlayer(player).cache(), cache.resolve("server").resolve(account.toString()));
         }
 
-        for (String name : new String[]{"command_system", "command_system/cache"}) {
+        for (String name : new String[]{"command_system", "command_system/cache", "command_system/cache/client"}) {
             Path conflictGame = Files.createTempDirectory(root, "conflict-");
             FMLPaths.loadAbsolutePaths(conflictGame);
             Path conflict = conflictGame.resolve("config").resolve(name);

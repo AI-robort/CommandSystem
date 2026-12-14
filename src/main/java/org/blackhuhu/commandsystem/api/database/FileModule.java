@@ -15,9 +15,11 @@ import java.util.function.Supplier;
  * 下属类须实现 {@link Module}，直接标注 {@link Version}，并提供可访问的无参构造器。
  *
  * <p>子模块键用于按根、逻辑端和键选择版本，以及通过 {@link Module#has}、
- * {@link Module#get} 和 {@link Module#release} 访问直属子项。读取路径只由根前缀和
- * {@link DataGetter#key()} 组成。例如子模块 {@code ui} 中的 {@code pages/<name>.html}
- * 可匹配 {@code command_system:pages/main.html}，路径中不附加 {@code ui/}。
+ * {@link Module#get} 和 {@link Module#release} 访问子项。文件方法使用
+ * {@link RegistrationPath#directory()} 加上 {@link DataGetter#key()}。
+ * 例如子项 {@code ui} 声明 folder 为 {@code pages}，方法模板为 {@code <name>.html}，
+ * 可匹配 {@code command_system:pages/main.html}。注册键 ui 不加入文件路径。
+ * 未声明 folder 时继承上级目录，普通业务键不附加目录。
  * 不同根可以使用相同的子模块键和路径。每个根在同一端合并自身及所有胜出子项的声明，
  * 按 {@link DataGetter} 的规则检查冲突。父模块首次就绪时按这棵树筛选要预热的文件，
  * 每个文件只执行实际读取会命中的处理方法。只有需要调用时才取得对应的子模块实例。
@@ -26,6 +28,8 @@ import java.util.function.Supplier;
  * {@link Side#CLIENT} 或 {@link Side#SERVER}，可标注 {@link Bake}。
  * 父模块负责校验权限、读取文件并登记监听，子模块的实例方法接收 {@link FileSource.Snapshot}，
  * 无需另行实现 {@link FileSource}。原文仍通过 {@link DatabaseRegistry#readFile} 取得。
+ * 客户端控制包的路径树只匹配服务端授权的 client/ 相对键。跨端读取不改变处理方法的装配端，
+ * 本地处理和预热都不得触发服务端同名方法或读取 server/。
  *
  * <p>注册表只保存声明。首次访问沿归属链从上到下初始化，父模块初始化失败时不构造子项。
  * 直接取用、读取和烘焙在同一有效范围内共用子模块句柄，多次获取父模块视图不会重建子项。

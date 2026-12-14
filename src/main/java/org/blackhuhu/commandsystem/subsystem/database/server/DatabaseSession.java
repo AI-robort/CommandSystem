@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.PackIndex;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -49,6 +50,9 @@ public final class DatabaseSession implements AutoCloseable {
     private ServerDatabaseRegistryImpl.Binding binding;
     private ServerDatabaseRegistryImpl.Pack pack;
     private Tag tag;
+    private PackIndex announcedPacks;
+    private long lastPackRequest;
+    private final ServerPackSession packFiles;
     private final AtomicBoolean connected = new AtomicBoolean(true);
 
     public DatabaseSession(ServerDatabaseRegistryImpl database, UUID player, DataObjectCodec objects,
@@ -57,13 +61,14 @@ public final class DatabaseSession implements AutoCloseable {
         this.player = Objects.requireNonNull(player);
         this.objects = Objects.requireNonNull(objects);
         this.send = Objects.requireNonNull(send);
+        packFiles = new ServerPackSession(objects, send);
     }
 
     private boolean refreshBinding() {
         var state = database.projection(player);
         var current = state.binding();
         boolean changed = !current.equals(binding);
-        if (!changed && state.pack().equals(pack)) return false;
+        if (!changed && state.pack().equals(pack) && announcedPacks == database.packs()) return false;
         if (changed) {
             reset();
             // 账号变化时先撤销旧授权。仅换包时保留业务订阅、在途请求和原账号标签。
@@ -74,6 +79,8 @@ public final class DatabaseSession implements AutoCloseable {
         // 发送成功才记为已同步，失败后由下次 tick 重试。
         binding = current;
         pack = state.pack();
+        announcedPacks = database.packs();
+        packFiles.bind(next, announcedPacks, pack);
         tag = next;
         return true;
     }
@@ -81,6 +88,8 @@ public final class DatabaseSession implements AutoCloseable {
     private void announce(Tag current, ServerDatabaseRegistryImpl.Pack selection) {
         var packet = current.message(objects, "binding").put("packVersion", selection.version());
         if (selection.key() != null) packet.put(ControlPack.ACCOUNT_FIELD, selection.key());
+        var index = database.packs();
+        if (index != null) packet.put("packs", index.catalog());
         send.accept(packet.build());
     }
 
@@ -95,6 +104,31 @@ public final class DatabaseSession implements AutoCloseable {
                 return;
             }
             if (!tag.equals(Tag.from(packet))) return;
+            if ("pack.select".equals(op)) {
+                long request = packet.getLong("request");
+                if (request <= lastPackRequest) return;
+                lastPackRequest = request;
+                boolean ok = false;
+                try {
+                    var index = announcedPacks;
+                    if (index != null && packet.get("catalog", UUID.class).equals(index.catalog().revision())
+                            && packet.getLong("packVersion") == pack.version()) {
+                        database.choose(binding, index, packet.getString("key"), objects.builder().build());
+                        ok = true;
+                    }
+                } catch (SecurityException | IllegalArgumentException | java.util.NoSuchElementException denied) {
+                    // 不把服务器文件路径或账号信息带回客户端。
+                } catch (RuntimeException error) {
+                    com.mojang.logging.LogUtils.getLogger().warn("控制包选择失败", error);
+                }
+                refreshBinding();
+                send.accept(tag.message(objects, "pack.result").put("request", request).put("ok", ok).build());
+                return;
+            }
+            if (op.startsWith("pack.")) {
+                packFiles.receive(op, packet);
+                return;
+            }
             if ("cancel".equals(op)) {
                 long watch = packet.getLong("subscription");
                 Subscription removed = subscriptions.remove(watch);
@@ -157,6 +191,7 @@ public final class DatabaseSession implements AutoCloseable {
     public void tick() {
         if (!connected.get()) return;
         refreshBinding();
+        packFiles.tick();
         if (binding.account() == null) return;
         long now = System.nanoTime();
         var iterator = requests.values().iterator();
@@ -221,6 +256,7 @@ public final class DatabaseSession implements AutoCloseable {
     @Override
     public void close() {
         connected.set(false);
+        packFiles.close();
         reset();
     }
 }

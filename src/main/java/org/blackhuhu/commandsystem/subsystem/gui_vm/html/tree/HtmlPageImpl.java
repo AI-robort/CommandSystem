@@ -131,6 +131,7 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
     @Override public void render(GuiGraphics graphics, int x, int y, float tick) {
         if (closed || !context.isOpen()) return;
         var bounds = new RenderArea(0, 0, graphics.guiWidth(), graphics.guiHeight());
+        boolean first = graph == null;
         boolean published = buffer.publishReady(bounds, files.isDirty());
         if (published) {
             boolean publishedFiles = graph != candidate;
@@ -148,6 +149,13 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
         try (var view = acquire()) {
             var root = (SimpleRenderRoot) view.current().orElse(null);
             if (published) migrate(root);
+            // 根入口只在首棵可用树发布后触发一次。排布、重绘和循环行都不会重复提交页面指令。
+            if (published && first) {
+                for (var node : root.nodes()) {
+                    var load = node.events().get("onload");
+                    if (load != null) load.invoke(Map.of());
+                }
+            }
             var phase = view.progress().phase();
             if ((phase == RenderTreeBuffer.Phase.IDLE || phase == RenderTreeBuffer.Phase.FAILED)
                     && needsUpdate(root, bounds)) {

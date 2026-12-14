@@ -17,9 +17,10 @@ import java.util.List;
 /** 控制包选择页。一次打开持有一个 GuiVM，缩放窗口时只重新挂接绘制入口。 */
 public final class ControlPackScreen extends Screen {
     @ScreenPageSource.Register
-    public static final ScreenPageSource PAGE = () -> CustomGuiSettingFiles.MAIN;
+    public static final ScreenPageSource PAGE = GuiOpenHandler::page;
 
     private GuiVM vm;
+    private Object binding;
     private boolean openingKeyHeld;
 
     public ControlPackScreen() {
@@ -28,6 +29,7 @@ public final class ControlPackScreen extends Screen {
 
     @Override protected void init() {
         if (vm == null) {
+            binding = DatabaseNetwork.client().accountTag();
             openingKeyHeld = GuiOpenHandler.keyHeld(minecraft);
             var empty = AutoRegistryHandler.createDataObjects().builder().build();
             var initial = empty.with("shortcut", GuiOpenHandler.OPEN.getTranslatedKeyMessage().getString());
@@ -38,6 +40,15 @@ public final class ControlPackScreen extends Screen {
     }
 
     @Override public boolean isPauseScreen() { return false; }
+
+    @Override public void tick() {
+        // 首次选包会从匿名目录切到账号目录，旧文件网不能跟随新的存储授权。
+        if (vm != null && binding != DatabaseNetwork.client().accountTag()) {
+            vm.close();
+            vm = null;
+            rebuildWidgets();
+        }
+    }
 
     @Override public void renderBackground(GuiGraphics graphics, int x, int y, float tick) {
         graphics.fillGradient(0, 0, width, height, 0xb00b1321, 0xdb080e19);

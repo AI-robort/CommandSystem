@@ -4,6 +4,7 @@ import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.module.Module;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
 
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
@@ -19,8 +20,24 @@ import java.util.concurrent.CompletionStage;
  * 资源引用保留各自的命名空间。普通资源服从资源包优先级，builtin 只读模组原件。
  * resource 和 builtin 使用已注册的后缀工厂，未注册后缀的资源提供 byte[] 叶节点。
  *
- * <p>控制包跨根只可导入配置中的 shared、common、components 目录及模组资源中的
- * controlpacks/shared 目录，后续间接引用也遵守这一边界。包的实际根只能由账号选包决定。
+ * <p>{@code controlPack:} 的包内路径不含端或包键。客户端通过数据库读取服务端当前包
+ * client/ 下的公开文件，服务端本地业务只读取 server/。相对 import 始终留在原来的子树。
+ * 每一级引用都要在规范化后复核权限，包括缓存命中和间接引用。
+ * 禁止使用 resource: 或 builtin: 直接访问 control_pack/packs/ 或旧的私有包目录。
+ *
+ * <p>只有 {@link ControlPackPreview#files()} 的受限视图支持
+ * {@code controlPackPreview:<完整包键>/<预览相对路径>}。第一个斜杠前的完整包键须与
+ * 本次预览一致，包键内的冒号不切换来源。普通入口、import 和预热均不能隐式打开详情。
+ * 预览中的依赖只能使用同一 preview/ 内的相对路径，逐级拒绝跨根、跨包、越界及脚本引用。
+ * HTML、CSS 和图片使用独立的预览权限，不能执行内嵌 Lua 或事件代码。
+ * 获准的图片没有专用工厂时可读取为 byte[] 叶节点，其他未知文件类型直接拒绝。
+ * 预览失效只解除本次持有的节点和监听，绝不切换正式包或替换其文件图。
+ *
+ * <p>正式控制包跨根只可导入配置中的 shared、common、components 目录及模组资源中的
+ * control_pack/shared 目录，兼容原有的 controlpacks/shared。后续间接引用也遵守这一边界。
+ * 这些独立来源仍按本端权限取得，不经控制包传输接口代读。远端页面和脚本只能使用
+ * 客户端已授权的共享依赖和指令，导入本地组件不能扩大原有权限。
+ * 正式包的实际根只能由账号选包决定。磁盘 builtin 展示副本不能成为文件网来源。
  * 任何一步都不允许越出所属目录或退回其他来源。所有文件内容及文件戳都只能通过
  * {@link DatabaseRegistry#readFile} 调用 {@link DataGetter.File} 获取。文件网不直接读盘、
  * 监听目录或在收到变更后自行重建。

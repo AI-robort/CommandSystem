@@ -8,6 +8,10 @@ public final class HtmlEvents {
     private HtmlEvents() {}
 
     @Version("1.0.0")
+    @RegisterEvent(name = "onload", since = "1.0.0")
+    public static final class Load implements EventKey {}
+
+    @Version("1.0.0")
     @RegisterEvent(name = "onclick", params = {"x", "y", "button"}, since = "1.0.0")
     public static final class Click implements EventKey {}
 

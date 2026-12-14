@@ -136,7 +136,7 @@ public final class FileWebRuntime implements AutoCloseable {
     private WebNodeFactory<?> factory(String path) {
         String suffix = FileKey.suffix(path);
         WebNodeFactory<?> factory = suffix.isEmpty() ? null : factories.apply(suffix);
-        if (factory == null && FileKey.resource(path)) return BYTES;
+        if (factory == null && (FileKey.resource(path) || FileKey.preview(path))) return BYTES;
         if (factory == null) throw new IllegalArgumentException("文件后缀没有登记工厂 " + path);
         return factory;
     }

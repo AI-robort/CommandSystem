@@ -1,22 +1,26 @@
 package org.blackhuhu.commandsystem.api.database;
 
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 
 import java.util.concurrent.CompletionStage;
 
 /**
- * 数据库与文件来源共用的本地读取接口。调用方给 {@link DatabaseRegistry} 传入完整读取键，
+ * 数据库与文件来源共用的异步读取接口。调用方给 {@link DatabaseRegistry} 传入完整读取键，
  * 例如 {@code controlPack:pages/main.html}。数据库按注册键找到本端存储的 {@link DataGetter.File}，
  * 向它传入内部键 {@code pages/main.html} 和原脏标记。烘焙和解除监听使用相同的路由。
- * 未登记或不支持文件读取的来源直接拒绝，禁止回退到其他目录或跨端请求。
+ * 未登记或不支持文件读取的来源直接拒绝，不尝试其他目录或远端来源。
+ * 正式选包和详情预览各自通过独立授权的 {@link ControlPackTransfer} 获取文件，单机亦如此。
+ * 两个范围不得共用文件身份、缓存来源或监听。预览只在打开详情后按需读取，不参加自动预热。
  *
  * <p>来源先校验路径和当前绑定，再通过 {@link DatabaseRegistry#cache()} 读取。
  * 不得通过绝对路径、父目录或符号链接越出获准的资源根。
  * 同一来源、同一有效绑定下的同一文件复用一个 {@link Cache.Source}，与入口写法无关。
  * 文件读取和烘焙均不阻塞调用线程。交付前再次核对绑定和版本。
  *
- * <p>读取和烘焙沿途原样传递 {@link DirtyMarkTransfer}，直到实际监听文件的模块。
+ * <p>读取和烘焙在本端沿途原样传递 {@link DirtyMarkTransfer}，直到负责订阅的文件来源。
+ * 跨端仅关联订阅标识，实际文件由服务端监听。客户端先使相关版本失效，再置脏本地原标记。
  * 调用方强持有标记，监听者仅弱引用，按绑定、实际文件和标记对象身份去重。
  * 命中缓存、合并并发请求或标记已经为脏时，仍须为每个调用方登记监听。
  * 监听覆盖所交付版本之后的变化。失败不新增监听，也不撤销已有监听。
@@ -35,7 +39,9 @@ public interface FileSource {
     /**
      * 可以列出文件的来源。数据库在后台按实例枚举，预热与读取共用 {@link DataGetter#key()} 的匹配规则。
      * 内建目录来源按预热模板选择要进入的目录。仅提供完整列表的来源按同一棵树逐项匹配。
-     * 不提供列表的来源仍可按需读取和烘焙。枚举不加载正文、不注册监听。
+     * 不提供列表的来源仍可按需读取和烘焙。枚举不加载正文、不注册逐文件监听。
+     * 客户端控制包只枚举已同步的公开相对键，不同步等待网络。需要取得完整目录时
+     * 使用 {@link FileRoot#files()}，预热也须等本次授权目录异步就绪。
      */
     interface Indexed extends FileSource {
         /** 当前绑定可读取的规范内部文件键快照。未选包时返回空集合。 */
@@ -50,7 +56,8 @@ public interface FileSource {
     CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty);
 
     /**
-     * 显式请求烘焙产物。由 {@link Cache#bake} 调度，命中成品时无需读入原文。
+     * 显式请求烘焙产物。由本端 {@link Cache#bake} 调度，命中成品时无需读入原文。
+     * 客户端展示烘焙器只在本机执行，使用已核验的公开来源版本，命中成品时不下载正文。
      * 可持久化的文件使用 {@link Cache.PersistentSource}，与所属实例的自动烘焙共用同一来源。
      * @param key 与 {@link #readFile} 相同的读取键
      * @param baker 该类产物共用的烘焙器
@@ -60,7 +67,8 @@ public interface FileSource {
     <T> CompletionStage<T> bakeFile(String key, Cache.Baker<Snapshot, T> baker, DirtyMarkTransfer dirty);
 
     /**
-     * 向实际监听者解除该文件与标记的关联，不置净，不影响其他文件或标记。
+     * 向负责订阅的来源解除该文件与标记的关联，不置净，不影响其他文件或标记。
+     * 跨端共享订阅在最后一个监听解除后取消。
      * 重复解除无副作用，不为解除监听新建存储。迟到的读取或烘焙结果不能恢复监听。
      * @throws IllegalArgumentException 读取键格式非法
      */

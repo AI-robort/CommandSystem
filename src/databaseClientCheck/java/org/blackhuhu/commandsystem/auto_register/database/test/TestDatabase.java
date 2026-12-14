@@ -7,6 +7,7 @@ import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
@@ -152,7 +153,7 @@ public abstract class TestDatabase implements Module {
 
     /** 两个根使用相同的子模块键和路径，分别验证业务参数和文件快照。 */
     @Version("1")
-    @RegisterCommandSystemMethod(key = "probe", side = Side.CLIENT)
+    @RegisterCommandSystemMethod(key = "probe", side = Side.CLIENT, folder = "checks")
     public static final class ConfigChild extends TestDatabase {
         static final AtomicInteger created = new AtomicInteger();
         static final AtomicInteger saved = new AtomicInteger();
@@ -165,9 +166,28 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterCommandSystemMethod(key = "idle", side = Side.CLIENT)
+    @RegisterCommandSystemMethod(key = "nested", parent = "probe", folder = "inner", side = Side.CLIENT)
+    public static final class Nested extends TestDatabase {
+        static final AtomicInteger created = new AtomicInteger();
+
+        public Nested() {
+            if (ConfigChild.created.get() == 0) throw new AssertionError("子项先于上级加载");
+            created.incrementAndGet();
+        }
+
+        @DataGetter(key = "leaf.txt", side = Side.CLIENT)
+        DataObject leaf(FileSource.Snapshot file) { return empty.with("text", new String(file.bytes(), UTF_8)); }
+    }
+
+    @Version("1")
+    @RegisterCommandSystemMethod(key = "idle", parent = "probe", folder = "override", side = Side.CLIENT)
     public static final class IdleChild extends TestDatabase {
         static final AtomicInteger created = new AtomicInteger();
+
+        public static final class Paths extends RegistrationPath {
+            public Paths(RegistrationPath parent, String folder) { super(parent, folder); }
+            @Override public String rootPath() { return CommandSystem.KEY + ":relocated/"; }
+        }
 
         public IdleChild() { created.incrementAndGet(); }
 
@@ -176,7 +196,7 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterControlPackMethod(key = "probe", side = Side.CLIENT)
+    @RegisterControlPackMethod(key = "probe", side = Side.CLIENT, folder = "chain")
     public static final class PackChild extends TestDatabase {
         static final AtomicInteger created = new AtomicInteger();
         final AtomicInteger calls = new AtomicInteger();
@@ -184,7 +204,7 @@ public abstract class TestDatabase implements Module {
         public PackChild() { created.incrementAndGet(); }
 
         @Bake(preload = false, persistent = false)
-        @DataGetter(key = "chain/<id>.txt", side = Side.CLIENT)
+        @DataGetter(key = "<id>.txt", side = Side.CLIENT)
         private DataObject read(FileSource.Snapshot file) {
             calls.incrementAndGet();
             return empty.with("body", new String(file.bytes(), UTF_8));
@@ -258,7 +278,7 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterDatabase(key = "test", side = Side.SERVER)
+    @RegisterDatabase(key = "test", side = Side.SERVER, folder = "server_startup")
     public static final class Server extends TestDatabase {
         private final DirtyListeners listeners = new DirtyListeners();
         private volatile int health = 90;

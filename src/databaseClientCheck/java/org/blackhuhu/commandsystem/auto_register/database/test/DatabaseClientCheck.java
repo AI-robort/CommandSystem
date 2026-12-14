@@ -54,7 +54,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 @EventBusSubscriber(modid = Commandsystem.MODID, value = Dist.CLIENT)
 public final class DatabaseClientCheck {
     private enum Step {
-        TITLE, WORLD, BIND, CHAIN, REBUILD, PACK, PACK_READ, UNPACK,
+        TITLE, WORLD, PACK_SCREEN, BIND, NESTED, CHAIN, REBUILD, PACK, PACK_READ, UNPACK,
         PRELOAD, READ, DIRTY, REFRESH, REMOTE, SIGNAL, VERIFY, LUA_FILES, HTML, DASHBOARD, BAKE_HUD, IMPORTS, STOP
     }
 
@@ -78,6 +78,7 @@ public final class DatabaseClientCheck {
     private static DashboardGameCheck dashboard;
     private static BakeHudGameCheck hud;
     private static ImportGameCheck imports;
+    private static PackGameCheck packCheck;
 
     @SubscribeEvent
     public static void observeBakeHud(net.neoforged.neoforge.client.event.RenderGuiLayerEvent.Post event) {
@@ -133,6 +134,17 @@ public final class DatabaseClientCheck {
         switch (step) {
             case TITLE -> {
                 if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
+                PackGameCheck.beforeWorld(DatabaseClientCheck::log);
+                var project = DatabasePaths.root();
+                check(Files.isDirectory(project.resolve("checks/inner")) && Files.isDirectory(project.resolve("relocated/override"))
+                        && Files.isDirectory(project.resolve("server_startup")) && Files.notExists(project.resolve("checks/override"))
+                        && Files.notExists(project.resolve("chain")) && Files.notExists(project.resolve("command_system")),
+                        "注册目录未继承上级、重写未生效或误建包内目录");
+                check(TestDatabase.ConfigChild.created.get() == 0 && TestDatabase.Nested.created.get() == 0
+                        && TestDatabase.IdleChild.created.get() == 0 && TestDatabase.PackChild.created.get() == 0,
+                        "创建目录提前实例化了业务模块");
+                Files.writeString(project.resolve("checks/inner/leaf.txt"), "nested", UTF_8);
+                log("DIRECTORY_TREE title=true inherited=checks/inner override=relocated/override server=true lazy=true virtualPack=true");
                 check(client.has("test", FileSource.Indexed.class), "FML did not register test");
                 empty = AutoRegistryHandler.createDataObjects().builder().build();
                 root = DatabasePaths.root().resolve("test");
@@ -152,6 +164,11 @@ public final class DatabaseClientCheck {
             case WORLD -> {
                 if (server == null || game.player == null || game.level == null || game.screen != null) return;
                 player = game.player.getUUID();
+                if (Boolean.getBoolean("commandsystem.controlPackCheck") || PackGameCheck.CUSTOM) {
+                    packCheck = new PackGameCheck(game, DatabaseClientCheck::log);
+                    advance(Step.PACK_SCREEN, "IN_WORLD control_pack");
+                    return;
+                }
                 pending = server.submit(() -> {
                     serverThread = Thread.currentThread().getName();
                     var database = DatabaseNetwork.server(server);
@@ -159,6 +176,15 @@ public final class DatabaseClientCheck {
                     database.putAccount(ACCOUNT, empty.with("playerId", player).with("accountId", ACCOUNT));
                 });
                 advance(Step.BIND, "IN_WORLD integrated=true dimension=" + game.level.dimension().location());
+            }
+            case PACK_SCREEN -> {
+                if (!packCheck.tick(game)) return;
+                step = Step.STOP;
+                game.level.disconnect();
+                game.disconnect();
+                check(game.getSingleplayerServer() == null, "server still attached");
+                log("PASS");
+                game.stop();
             }
             case BIND -> {
                 if (client.accountTag() == null || !ACCOUNT.equals(client.accountTag().account())) return;
@@ -170,8 +196,15 @@ public final class DatabaseClientCheck {
                 // 在 test: 文件代理取得监听前，直接从业务路径触发父子链，再释放整个配置模块。
                 check(TestDatabase.ConfigChild.created.get() == 0 && !client.release(CommandSystem.KEY),
                         "configuration loaded before first read");
+                pending = childRead = client.read("command_system:checks/inner/leaf.txt", empty).toCompletableFuture();
+                advance(Step.NESTED, "BOUND account=true fileWeb=true controlPack=true construction=true");
+            }
+            case NESTED -> {
+                check(childRead.join().getString("text").equals("nested") && TestDatabase.Nested.created.get() == 1
+                        && TestDatabase.ConfigChild.created.get() == 1 && TestDatabase.IdleChild.created.get() == 0,
+                        "注册路径未按父子顺序读取");
                 pending = childRead = client.read(CommandSystem.KEY + ":" + CHILD_PATH, empty).toCompletableFuture();
-                advance(Step.CHAIN, "BOUND account=true fileWeb=true controlPack=true construction=true");
+                advance(Step.CHAIN, "DIRECTORY_READ inherited=true parentFirst=true businessKeyUnchanged=true");
             }
             case CHAIN -> {
                 verifyConfigChild(1);

@@ -5,6 +5,8 @@ import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
@@ -16,7 +18,8 @@ import java.util.function.Supplier;
  *
  * <p>数据库读取键统一写作 {@code 注册键:内部键}，区分大小写。以第一个冒号为界，
  * 两段都不得为空白。前缀精确匹配 {@link RegisterDatabase#key()}，剩余部分在该存储的路径树中
- * 按 {@link DataGetter#key()} 完整匹配。{@link FileModule} 直属子模块的读取方法也登记到父存储的树中。
+ * 按 {@link DataGetter#key()} 完整匹配。文件模板先补齐 {@link RegistrationPath#directory()}，
+ * {@link FileModule} 各级子模块的读取方法均登记到所属存储的树中。
  * 子模块键仅在父模块上查找，不作为额外前缀或路径段。没有默认前缀。
  * {@link Module#has}、{@link Module#get} 和 {@link Module#release}
  * 继续只接受注册键。相同注册键的读取、烘焙和直接访问共用当前范围内的同一个句柄。
@@ -24,7 +27,8 @@ import java.util.function.Supplier;
  * <p>{@code read("role:health", args, dirty)} 按 {@link DataGetter} 声明读取业务快照。
  * {@code readFile("controlPack:pages/main.html", dirty)} 调用本地 {@link DataGetter.File}，
  * 只向来源传入内部键和原标记。两种获取方法独立校验类型和权限，不互相回退。
- * 网络请求只允许访问显式导出的 COMMON 数据获取方法，不能借助前缀访问本地文件。
+ * 跨端业务查询只允许访问显式导出的 COMMON 数据获取方法。客户端控制包来源另经数据库的
+ * {@link ControlPackTransfer} 分别取得正式包的公开文件或详情预览文件，不向网络开放任意文件键或本地处理方法。
  *
  * <p>文件处理方法用同一 {@code read} 入口，例如 {@code read("pack:pages/main.html", empty, dirty)}。
  * 文件路径直接来自读取键，参数对象必须为空。未命中处理方法时拒绝请求，不自动返回原文。
@@ -40,9 +44,10 @@ import java.util.function.Supplier;
  * 只传具体键和原始业务参数。服务端按完整路径匹配后检查公开范围，再绑定路径参数。
  * 不要求客户端登记对应的本地存储。
  *
- * <p>数据库初始化时创建 {@code config/command_system/} 及其 {@code cache/} 子目录，
+ * <p>模组通用初始化时按各端胜出注册项的 {@link RegistrationPath} 和内建缓存声明，
+ * 在 {@code config/command_system/} 下从父到子建立固定目录。数据库初始化也会补齐本表的目录，
  * 保留已有内容，再更新初始化快照和已有句柄。无法创建目录或同名文件占用路径时初始化失败。
- * 即使未创建存储实例或尚未绑定账号，也会准备这两个目录。登记、初始化、查询进度和取得缓存均不会
+ * 准备目录不要求打开世界、绑定账号或创建存储。登记、初始化、查询进度和取得缓存均不会
  * 为烘焙创建存储。只有实际访问使某个存储产生新实例且首次初始化成功，才触发该实例的
  * 独立 {@link Bake} 方法及启用预热的文件处理方法。并发首次访问只创建一个可用实例，只触发一轮。
  *
@@ -61,6 +66,7 @@ public interface DatabaseRegistry extends Module, FileSource {
     /**
      * 获取当前绑定的内建文件根视图。参数是来源注册键 {@code command_system} 或 {@code controlPack}，
      * 不能传路径或选包键。不加载文件正文，不提前构造存储。其他键抛出 {@link IllegalArgumentException}。
+     * 打开详情不会切换此根。预览只能从对应的 {@link ControlPackPreview#files()} 进入。
      * 访问已失效绑定抛出 {@link SecurityException}。
      *
      * @param source 来源注册键
@@ -81,7 +87,8 @@ public interface DatabaseRegistry extends Module, FileSource {
      * {@link Bake} 和 {@link DataGetter} 声明，自动登记的读取函数延迟解析目标方法。
      * 登记期间不调用类型提供方，不创建句柄或实例。需要判断接口或创建句柄时只解析目标类型。
      * 对实现 {@link FileSource} 的胜出类，按模块登记唯一的 {@link DataGetter.File}，
-     * 延迟绑定其 {@link FileSource#readFile}，无需逐个登记路径，禁止为文件获取方法建立跨端请求桩。
+     * 延迟绑定其 {@link FileSource#readFile}，无需逐个登记路径。注册桥不自动生成远端文件访问能力。
+     * 控制包传输由数据库宿主绑定到当前选包或独立授权的预览。登记来源不会自动打开预览。
      *
      * @param key 存储类的注册键
      * @param type 依据本地注册声明延迟解析的存储类型，不捕获实例或账号
@@ -93,6 +100,10 @@ public interface DatabaseRegistry extends Module, FileSource {
      * 文件网获取原文和文件戳的唯一入口。按完整键选择已登记的 {@link DataGetter.File}，
      * 在已授权的存储句柄上执行。根、各级依赖、重试和缓存命中都必须携带该根原有的标记。
      * 不能绕过文件获取方法直接访问文件、归档、资源管理器、存储实例或缓存。
+     * 客户端的 {@code controlPack:} 读取由本地模块异步核对服务端公开版本并按需取得字节，
+     * 交付本地身份和版本戳。服务端接收方只处理获准的包内相对键，不转发任意前缀。
+     * {@code controlPackPreview:} 仅在数据库为该次详情建立的访问范围内有效。
+     * 普通视图即使收到完整预览键也必须拒绝，不能据此创建预览或借用其他页面的授权。
      *
      * @param key 完整文件键
      * @param dirty 原标记，只有文件网以外的单次无监听读取可传 null
@@ -157,7 +168,8 @@ public interface DatabaseRegistry extends Module, FileSource {
      * <p>此方法只由调用方显式调用，读取和烘焙完成时不会自动调用。即使已脏也要记录后续变更。
      * 只有整组文件都已覆盖最近的变更，调用方才能通过此方法将原标记原子置净。
      * 文件网的一组是一个调用方持有的一个根和该根本轮的全部可达文件。
-     * 只有这一组的图成功发布、应用且仍为最新才能确认。任何一项未覆盖、失败、取消，
+     * 只有这一组的图成功发布、应用且仍为最新才能确认。远端文件也须覆盖本端收到的最新变更，
+     * 服务端本地标记置净不会代替客户端确认。任何一项未覆盖、失败、取消，
      * 或从本轮开始到确认之间收到过新通知，均不得清除。确认只作用于传入的原标记。
      * 同一标记只用于本数据库中一起刷新的文件，同一组各轮刷新不得重叠。
      *

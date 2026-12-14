@@ -10,6 +10,7 @@ import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.database.FileSource;
+import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
@@ -18,6 +19,8 @@ import org.blackhuhu.commandsystem.api.sub_system.command_system.RegisterCommand
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.RegisterControlPackMethod;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
 import org.blackhuhu.commandsystem.subsystem.database.path.PathTree;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.version.VersionManager;
@@ -57,9 +60,11 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             Type.getType(RegisterCommandSystemMethod.class), CommandSystem.KEY,
             Type.getType(RegisterControlPackMethod.class), ControlPack.KEY);
 
+    private record Declaration(Side side, String parent, String folder) {}
+
     private static final class Declarations {
-        final Map<String, VersionManager.Entry<Side>> entries = new LinkedHashMap<>();
-        final VersionManager<String, Side> versions;
+        final Map<String, VersionManager.Entry<Declaration>> entries = new LinkedHashMap<>();
+        final VersionManager<String, Declaration> versions;
 
         Declarations(String path) {
             versions = new VersionManager<>(path, entries);
@@ -70,6 +75,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     private static final class Tables {
         final Declarations stores;
         final Map<String, Declarations> children = new LinkedHashMap<>();
+        Map<String, List<Plan>> plans;
         final String path;
 
         Tables(String path) {
@@ -77,10 +83,11 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             stores = new Declarations(path);
         }
 
-        void register(String root, String key, VersionManager.Entry<Side> entry) {
+        void register(String root, String key, VersionManager.Entry<Declaration> entry) {
             var table = root == null ? stores
                     : children.computeIfAbsent(root, name -> new Declarations(path + "/" + name));
             table.versions.register(key, entry);
+            plans = null;
         }
     }
 
@@ -92,7 +99,9 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
         String root = FILE_ROOTS.get(data.annotationType());
         String key = (String) data.annotationData().get("key");
         Side side = Side.valueOf(((ModAnnotation.EnumHolder) data.annotationData().get("side")).value());
-        var entry = new VersionManager.Entry<>(version, modId, data.clazz().getClassName(), side);
+        var declaration = new Declaration(side, (String) data.annotationData().getOrDefault("parent", ""),
+                (String) data.annotationData().getOrDefault("folder", ""));
+        var entry = new VersionManager.Entry<>(version, modId, data.clazz().getClassName(), declaration);
         if (side != Side.SERVER && dist == Dist.CLIENT) client.register(root, key, entry);
         if (side != Side.CLIENT) server.register(root, key, entry);
     }
@@ -105,28 +114,73 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
         if (side == Side.CLIENT) install(registry, server, Side.COMMON, occupied);
     }
 
-    /** 每个根先合并检查父子声明，再发布整组。本地表已发布后，单独核验同根的全部请求桩。 */
-    private void install(DatabaseRegistryImpl registry, Tables tables, Side target,
-                         Map<String, Map<List<String>, String>> occupied) {
+    /** 只从选版结果生成目录，注册顺序不决定层级。两端共享的物理路径由 DatabasePaths 去重。 */
+    public List<RegistrationPath> directories() {
+        var result = new ArrayList<RegistrationPath>();
+        for (var tables : List.of(client, server)) {
+            for (var group : plans(tables).values()) for (var plan : group) result.add(plan.directory);
+        }
+        return List.copyOf(result);
+    }
+
+    /** 文件生成端与读取端使用同一个胜出项。空子键表示存储本身。 */
+    public RegistrationPath directory(Side side, String root, String child) {
+        if (Objects.requireNonNull(side) == Side.COMMON) throw new IllegalArgumentException("需要具体的运行端");
+        var group = plans(side == Side.CLIENT ? client : server).get(root);
+        if (group != null) {
+            if (child.isEmpty()) return group.getFirst().directory;
+            for (Plan plan : group) if (child.equals(plan.child)) return plan.directory;
+        }
+        throw new IllegalArgumentException("未登记的目录 " + root + " / " + child);
+    }
+
+    /** 按父到子的顺序生成同一份目录和文件模板，供启动建目录和后续装配共用。 */
+    private synchronized Map<String, List<Plan>> plans(Tables tables) {
+        if (tables.plans != null) return tables.plans;
         for (String root : tables.children.keySet()) {
             if (!tables.stores.entries.containsKey(root)) throw new IllegalArgumentException("未登记的文件根 " + root);
         }
+        var result = new LinkedHashMap<String, List<Plan>>();
         ClassLoader loader = Thread.currentThread().getContextClassLoader();
         tables.stores.entries.forEach((root, entry) -> {
             var children = tables.children.get(root);
             var group = new ArrayList<Plan>();
-            group.add(scan(loader, root, null, entry, children == null ? null : FileModule.class));
+            group.add(scan(loader, root, null, entry, children == null ? null : FileModule.class, null));
             if (children != null) {
-                children.entries.forEach((key, child) -> group.add(scan(loader, root, key, child, Module.class)));
+                var branches = new LinkedHashMap<String, List<String>>();
+                children.entries.forEach((key, child) -> {
+                    String parent = child.declaration().parent;
+                    if (!parent.isEmpty() && !children.entries.containsKey(parent))
+                        throw new IllegalArgumentException("找不到上级注册项 " + root + ":" + parent + " / " + key);
+                    branches.computeIfAbsent(parent, ignored -> new ArrayList<>()).add(key);
+                });
+                for (int i = 0; i < group.size(); i++) {
+                    Plan parent = group.get(i);
+                    for (String key : branches.getOrDefault(parent.child == null ? "" : parent.child, List.of())) {
+                        group.add(scan(loader, root, key, children.entries.get(key), Module.class, parent.directory));
+                    }
+                }
+                if (group.size() != children.entries.size() + 1)
+                    throw new IllegalArgumentException("文件模块注册关系成环 " + root);
             }
+            result.put(root, List.copyOf(group));
+        });
+        return tables.plans = result;
+    }
+
+    /** 每个根先合并检查父子声明，再发布整组。请求桩只使用 COMMON 方法。 */
+    private void install(DatabaseRegistryImpl registry, Tables tables, Side target,
+                         Map<String, Map<List<String>, String>> occupied) {
+        ClassLoader loader = Thread.currentThread().getContextClassLoader();
+        plans(tables).forEach((root, group) -> {
             var paths = occupied.computeIfAbsent(root, ignored -> new HashMap<>());
-            for (Plan plan : group) plan.select(target, paths);
-            for (Plan plan : group) plan.publish(registry, loader, root, target);
+            var selected = group.stream().map(plan -> plan.select(target, paths)).toList();
+            for (Plan plan : selected) plan.publish(registry, loader, root, target);
         });
     }
 
-    private Plan scan(ClassLoader loader, String root, String child, VersionManager.Entry<Side> entry,
-                      Class<?> required) {
+    private Plan scan(ClassLoader loader, String root, String child, VersionManager.Entry<Declaration> entry,
+                      Class<?> required, RegistrationPath parent) {
         String path = entry.member().replace('.', '/') + ".class";
         try (var stream = loader.getResourceAsStream(path)) {
             if (root.indexOf(':') >= 0 || child != null && child.indexOf(':') >= 0) {
@@ -135,7 +189,16 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             if (stream == null) throw new IOException("找不到存储类 " + path);
             var node = new ClassNode();
             new ClassReader(stream).accept(node, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-            var getters = declarations(node, root, entry.declaration());
+            var declaration = entry.declaration();
+            var directory = directory(loader, node, parent, declaration.folder);
+            boolean pack = ControlPack.KEY.equals(root);
+            var relative = DatabasePaths.relative(directory, pack ? ControlPack.KEY : CommandSystem.KEY);
+            if (!pack && !relative.isEmpty()) {
+                String first = relative.substring(0, relative.indexOf('/'));
+                if (RootFiles.reservedFolder(first) || first.equalsIgnoreCase(CommandSystem.KEY))
+                    throw new IllegalArgumentException("模块目录与项目根或保留目录冲突 " + relative);
+            }
+            var getters = declarations(node, root, declaration.side, relative);
             // 子模块只接收快照，文件能力由父根提供。独立存储仍需自行实现 FileSource。
             if (required == null && getters.values().stream().anyMatch(getter -> FILE_TYPE.equals(getter.type))) {
                 required = FileSource.class;
@@ -144,21 +207,44 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
                     node.interfaces, node.superName, new HashSet<>())) {
                 throw new IllegalArgumentException("注册类须实现 " + required.getSimpleName());
             }
-            return new Plan(child, entry, getters);
-        } catch (IOException | RuntimeException failure) {
+            return new Plan(child, entry, directory, getters);
+        } catch (IOException | ReflectiveOperationException | RuntimeException failure) {
             throw new IllegalArgumentException("装配数据库模块失败 " + root + " / " + entry.member(), failure);
         }
     }
 
-    private record Plan(String child, VersionManager.Entry<Side> entry, Map<List<String>, Getter> getters) {
-        void select(Side target, Map<List<String>, String> paths) {
-            getters.values().removeIf(getter -> getter.side != target
-                    && !(target == Side.SERVER && getter.side == Side.COMMON));
+    /** 只加载直接继承 RegistrationPath 的目录描述类，注册业务类连静态初始化都不触发。 */
+    private static RegistrationPath directory(ClassLoader loader, ClassNode owner, RegistrationPath parent, String folder)
+            throws IOException, ReflectiveOperationException {
+        if (!folder.isEmpty() && !RootFiles.validFolder(folder))
+            throw new IllegalArgumentException("folder 只能是单段目录名 " + folder);
+        String provider = null;
+        for (var inner : owner.innerClasses) {
+            if (!owner.name.equals(inner.outerName) || (inner.access & ACC_STATIC) == 0) continue;
+            try (var stream = loader.getResourceAsStream(inner.name + ".class")) {
+                if (stream == null || !Type.getInternalName(RegistrationPath.class)
+                        .equals(new ClassReader(stream).getSuperName())) continue;
+            }
+            if (provider != null) throw new IllegalArgumentException("一个注册类只能有一份目录声明");
+            provider = inner.name.replace('/', '.');
+        }
+        if (provider == null) return new RegistrationPath(parent, folder);
+        return Class.forName(provider, false, loader).asSubclass(RegistrationPath.class)
+                .getConstructor(RegistrationPath.class, String.class).newInstance(parent, folder);
+    }
+
+    private record Plan(String child, VersionManager.Entry<Declaration> entry, RegistrationPath directory,
+                        Map<List<String>, Getter> getters) {
+        Plan select(Side target, Map<List<String>, String> paths) {
+            var selected = new LinkedHashMap<List<String>, Getter>();
             getters.forEach((shape, getter) -> {
+                if (getter.side != target && !(target == Side.SERVER && getter.side == Side.COMMON)) return;
                 String owner = entry.member() + " / " + getter.key;
                 String previous = paths.putIfAbsent(shape, owner);
                 if (previous != null) throw new IllegalArgumentException("读取路径冲突 " + previous + " / " + owner);
+                selected.put(shape, getter);
             });
+            return new Plan(child, entry, directory, selected);
         }
 
         void publish(DatabaseRegistryImpl registry, ClassLoader loader, String root, Side target) {
@@ -168,11 +254,13 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
                 return;
             }
             String member = entry.member();
+            registry.registerDirectory(directory);
             Lazy<Class<? extends Module>> type = Lazy.of(() -> resolve(member, loader));
             if (child == null) {
                 registry.registerDatabaseMethod(root, type::get);
             } else {
-                registry.registerFileModule(root, child, type::get, getters.values().stream().map(Getter::key).toList());
+                registry.registerFileModule(root, child, entry.declaration().parent, type::get,
+                        getters.values().stream().map(Getter::key).toList());
             }
             String provider = entry.provider() + "@" + entry.implementationVersion() + "/" + member;
             for (Getter getter : getters.values()) {
@@ -211,7 +299,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     }
 
     /** 先完成整类校验，再登记存储和入口，避免无效方法留下半套声明。 */
-    private Map<List<String>, Getter> declarations(ClassNode node, String moduleKey, Side storageSide) {
+    private Map<List<String>, Getter> declarations(ClassNode node, String moduleKey, Side storageSide, String folder) {
         if ((node.access & ACC_ABSTRACT) != 0 || node.methods.stream()
                 .noneMatch(method -> method.name.equals("<init>") && method.desc.equals("()V"))) {
             throw new IllegalArgumentException("存储须为具有无参构造器的具体类");
@@ -231,7 +319,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
                 }
                 continue;
             }
-            Getter getter = Getter.parse(moduleKey, method, declaration, bake);
+            Getter getter = Getter.parse(moduleKey, method, declaration, bake, folder);
             if (!getter.allowedOn(storageSide)) {
                 throw new IllegalArgumentException("读取方法与存储类归属端不兼容 " + method.name);
             }
@@ -277,7 +365,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     }
 
     private record Getter(String key, String name, Side side, boolean watch, MethodType type, Baking bake) {
-        static Getter parse(String moduleKey, MethodNode method, AnnotationNode annotation, Baking bake) {
+        static Getter parse(String moduleKey, MethodNode method, AnnotationNode annotation, Baking bake, String folder) {
             String key = null;
             Side side = null;
             for (int i = 0; i < annotation.values.size(); i += 2) {
@@ -295,7 +383,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
                 if (side == Side.COMMON) {
                     throw new IllegalArgumentException("文件处理方法只能在本端读取 " + method.name);
                 }
-                return new Getter(moduleKey + ":" + key, method.name, side, false, FILE_TYPE, bake);
+                return new Getter(moduleKey + ":" + folder + key, method.name, side, false, FILE_TYPE, bake);
             }
             if (bake.enabled) throw new IllegalArgumentException("普通读取方法不能声明烘焙 " + method.name);
             boolean watch = Type.getArgumentCount(method.desc) == 2;

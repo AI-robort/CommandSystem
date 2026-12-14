@@ -57,6 +57,11 @@ public final class HtmlFileNodeFactory implements WebNodeFactory.WithImports<Par
         try {
             String source = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
             ParsedFile file = PARSER.parse(registry.get(), path, source);
+            if (path.startsWith("controlPackPreview:")) {
+                if (!file.luaSource().isBlank() || file.importDeclarations().stream().anyMatch(i -> i.kind() == HtmlImport.Kind.LUA))
+                    throw new IOException("预览禁止脚本");
+                checkStatic(file.template());
+            }
             CssRuleList styles = css(file);
             Source script = lua(file);
             return new Snapshot(file, styles, script);
@@ -74,6 +79,12 @@ public final class HtmlFileNodeFactory implements WebNodeFactory.WithImports<Par
         templateImports(data.template(), data.path(), paths);
         if (data instanceof Snapshot snapshot) paths.addAll(snapshot.script().imports().keySet());
         return List.copyOf(paths);
+    }
+
+    private static void checkStatic(ElementData element) throws IOException {
+        if (element.tag().equals("lua") || element.attrs().keySet().stream().anyMatch(key -> key.startsWith("on")))
+            throw new IOException("预览禁止事件或脚本");
+        for (var child : element.children()) if (child instanceof ElementData e) checkStatic(e);
     }
 
     private static void templateImports(ElementData node, String file, Set<String> paths) {

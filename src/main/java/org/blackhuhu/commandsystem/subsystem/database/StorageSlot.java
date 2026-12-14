@@ -19,6 +19,7 @@ import java.lang.ref.WeakReference;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -73,7 +74,8 @@ final class StorageSlot extends ModuleChain {
         super(parent, new ModuleHandle<>(parent.methods.type(name)));
         key = name;
         files = null;
-        methods = null;
+        methods = parent.methods;
+        generation = selected;
         tree = new PathTree<>();
         root = () -> selected;
         initial = parent.initial;
@@ -88,12 +90,22 @@ final class StorageSlot extends ModuleChain {
         }
     }
 
-    private StorageSlot child(String name, RootFiles selected) {
+    /** 已选版的归属链与文件路径分离。中间节点也要先初始化并保持占用，直至叶子请求结束。 */
+    private <T> CompletionStage<T> withChild(String name, RootFiles selected, CacheImpl cache,
+                                             BooleanSupplier valid, Function<StorageSlot, CompletionStage<T>> call) {
+        return descend(methods.chain(name), 0, selected, cache, valid, call);
+    }
+
+    private <T> CompletionStage<T> descend(List<String> chain, int depth, RootFiles selected, CacheImpl cache,
+                                           BooleanSupplier valid, Function<StorageSlot, CompletionStage<T>> call) {
+        StorageSlot child;
         synchronized (treeLock) {
             if (generation != selected || !selected.live()) throw new SecurityException("文件根已切换");
             if (!selected.available()) throw new IllegalStateException("当前没有选中的控制包");
-            return children.computeIfAbsent(name, key -> new StorageSlot(this, key, selected));
+            child = children.computeIfAbsent(chain.get(depth), key -> new StorageSlot(this, key, selected));
         }
+        if (depth + 1 == chain.size()) return call.apply(child);
+        return child.invoke(cache, valid, ignored -> child.descend(chain, depth + 1, selected, cache, valid, call));
     }
 
     /** 视图只捕获调用方的授权，不持有独立的子表。旧账号视图不能查到新账号的子项。 */
@@ -114,8 +126,8 @@ final class StorageSlot extends ModuleChain {
                 BooleanSupplier valid = () -> current.live() && current == selected.get();
                 CacheImpl scope = cache.get();
                 try {
-                    Module result = invoke(scope, valid, parent -> child(name, current)
-                            .invoke(scope, valid, CompletableFuture::completedFuture)).toCompletableFuture().join();
+                    Module result = invoke(scope, valid, parent -> withChild(name, current, scope, valid,
+                            child -> child.invoke(scope, valid, CompletableFuture::completedFuture))).toCompletableFuture().join();
                     check(valid);
                     return Optional.of(type.cast(result));
                 } catch (CompletionException failure) {
@@ -127,8 +139,13 @@ final class StorageSlot extends ModuleChain {
                 if (name.isBlank()) throw new IllegalArgumentException("子模块键不能为空");
                 var current = selected.get();
                 synchronized (treeLock) {
-                    StorageSlot child = children.get(name);
-                    return current == generation && current.live() && child != null && child.release();
+                    if (current != generation || !current.live() || methods == null) return false;
+                    StorageSlot child = StorageSlot.this;
+                    for (var key : methods.chain(name)) {
+                        child = child.children.get(key);
+                        if (child == null) return false;
+                    }
+                    return child != StorageSlot.this && child.release();
                 }
             }
         };
@@ -146,8 +163,8 @@ final class StorageSlot extends ModuleChain {
                        FileSource.Snapshot file) {
         String owner = methods == null ? null : methods.owner(processor.key());
         if (owner == null) return processor.process(instance, file);
-        return child(owner, selected).invoke(cache, selected::live, module ->
-                CompletableFuture.completedFuture(processor.process(module, file))).toCompletableFuture().join();
+        return withChild(owner, selected, cache, selected::live, child -> child.invoke(cache, selected::live,
+                module -> CompletableFuture.completedFuture(processor.process(module, file)))).toCompletableFuture().join();
     }
 
     Module get(CacheImpl cache, BooleanSupplier valid) {
@@ -207,8 +224,8 @@ final class StorageSlot extends ModuleChain {
         if (owner == null) return readLocal(key, args, target, getter.call(), cache, valid);
         RootFiles selected = root.get();
         BooleanSupplier current = () -> valid.getAsBoolean() && selected.live();
-        return invoke(cache, current, parent -> child(owner, selected)
-                .readLocal(key, args, target, getter.call(), cache, current));
+        return invoke(cache, current, parent -> withChild(owner, selected, cache, current,
+                child -> child.readLocal(key, args, target, getter.call(), cache, current)));
     }
 
     private CompletionStage<DataObject> readLocal(String key, DataObject args, DirtyMarkTransfer target,
@@ -321,6 +338,7 @@ final class StorageSlot extends ModuleChain {
     }
 
     private synchronized void invalidateWatches(Set<DirtyMarkTransfer> retired) {
+        for (var child : children.values()) child.invalidateWatches(retired);
         watches.forEach((mark, group) -> {
             if (mark != null && group.values().stream().anyMatch(watch -> watch.active)) retired.add(mark);
         });

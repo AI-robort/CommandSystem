@@ -11,6 +11,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
@@ -34,6 +35,7 @@ import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaExecutorImpl;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaSession;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.PackIndex;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionClient;
 import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionServer;
@@ -61,6 +63,12 @@ public final class DatabaseNetwork {
     private static volatile ClientRuntime client;
 
     private DatabaseNetwork() {}
+
+    /** 先准备项目目录，客户端安装页面和独立服务端装载世界都在此之后。 */
+    @SubscribeEvent
+    public static void setup(FMLCommonSetupEvent event) {
+        DatabasePaths.initialize(AutoRegistryHandler.databaseDirectories());
+    }
 
     /** 宿主按当前服务器取得主表。玩家身份必须由本次调用的真实来源确定。 */
     public static ServerDatabaseRegistryImpl server(MinecraftServer server) {
@@ -118,7 +126,10 @@ public final class DatabaseNetwork {
         if (event.getPlayer() != null) return; // 登录同步不代表整端资源已切换。
         var server = event.getPlayerList().getServer();
         var runtime = SERVERS.get(server);
-        if (runtime != null) runtime.database.reloadResources(server.getResourceManager());
+        if (runtime != null) {
+            runtime.database.reloadResources(server.getResourceManager());
+            runtime.reloadPacks();
+        }
     }
 
     @SubscribeEvent
@@ -193,6 +204,7 @@ public final class DatabaseNetwork {
         final ConstructionServer construction;
         final MinecraftServer server;
         final Map<ICommonPacketListener, ServerPeer> peers = new IdentityHashMap<>();
+        private java.util.concurrent.CompletableFuture<PackIndex> scanning;
 
         ServerRuntime(MinecraftServer server) {
             this.server = server;
@@ -200,6 +212,7 @@ public final class DatabaseNetwork {
             AutoRegistryHandler.installDatabase(Side.SERVER, database);
             try {
                 database.reloadResources(server.getResourceManager());
+                reloadPacks();
                 database.attachFileWeb(new FileWebRuntime(AutoRegistryHandler.createWebNodeFactories(Side.SERVER)));
                 construction = new ConstructionServer(database, objects);
                 DataObject initial = objects.builder().build();
@@ -214,6 +227,14 @@ public final class DatabaseNetwork {
             }
         }
 
+        void reloadPacks() {
+            var manager = server.getResourceManager();
+            scanning = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try { return PackIndex.scan(DatabasePaths.root(), manager, objects); }
+                catch (java.io.IOException error) { throw new java.io.UncheckedIOException(error); }
+            }, task -> Thread.ofVirtual().name("control-pack-catalog").start(task));
+        }
+
         void connect(ServerPlayer player) {
             if (player.connection == null || !player.connection.hasChannel(DatabasePayload.TO_CLIENT)) return;
             peers.computeIfAbsent(player.connection, listener -> {
@@ -225,6 +246,11 @@ public final class DatabaseNetwork {
         }
 
         void tick() {
+            if (scanning != null && scanning.isDone()) {
+                try { database.installPacks(scanning.join()); }
+                catch (RuntimeException failure) { LOGGER.error("无法载入控制包清单", failure); }
+                scanning = null;
+            }
             lua.executor().beat(new Object());
             database.pollFileChanges();
             var iterator = peers.values().iterator();

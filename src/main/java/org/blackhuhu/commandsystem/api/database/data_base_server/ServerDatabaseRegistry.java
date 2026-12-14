@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 
 import java.util.Optional;
 import java.util.UUID;
@@ -25,12 +26,16 @@ import java.util.UUID;
  *
  * <p>宿主按已验证的调用来源绑定本次访问的账号。模块访问、{@link #cache()}、文件和业务读取
  * 都限定在该账号内。同一账号、同一存储键的并发首次访问共享一个句柄。
- * 客户端发起的读取和监听只允许命中 COMMON 入口，交付结果前按账号过滤字段。
+ * 客户端发起的业务读取和监听只允许命中 COMMON 入口，交付结果前按账号过滤字段。
+ * 控制包请求仅通过 {@link ControlPackTransfer} 读取该次授权的子树。正式读取限于已选包的
+ * client/，详情读取限于获准预览的包的 preview/。不得向本地 {@code readFile} 透传客户端完整键。
  * 服务端网络接收方作为本地调用者，在订阅有效期间持有该订阅的本地脏标记。发送变更信号前复核
  * 账号绑定和权限，取消订阅、绑定失效或断连时停止转发并释放该标记。
  * 账号解析、鉴权和存储实例选择均由服务端注册表完成。读取函数只在选定的实例上执行，
  * 接收原始业务参数和可选脏标记。注册表不向读取函数注入账号，也不向业务参数写入账号资料。
- * 业务参数不能选择账号。无有效绑定时拒绝访问，不回退到其他账号或全局实例。
+ * 业务参数不能选择账号。无有效绑定时拒绝账号存储访问，不回退到其他账号或全局实例。
+ * 宿主可按已验证的玩家连接发布清单。查看清单不授予文件权限。显式详情请求另行复核
+ * 目标包的可见性与预览权限，允许在建号前查看。两者均不访问账号存储或改变当前选择。
  * 跨线程调用保留原绑定，交付结果和提交写入时复核其有效性。不得跨绑定缓存取得的实例。
  *
  * <p>显式指定 UUID 的方法仅供获准的服务端管理逻辑使用，不注册为读取入口或客户端请求桩。
@@ -54,9 +59,12 @@ public interface ServerDatabaseRegistry extends DatabaseRegistry {
      * 服务端后端通过宿主注入的当前玩家绑定切换控制包，只更新本账号的
      * {@link ControlPack#ACCOUNT_FIELD}。
      * 保留其他账号字段，变更随账号存档，并通知客户端切换根。重复选择相同包不换代。
-     * 不要求服务端与客户端安装完全相同的本地文件，缺失文件在读取时报告。
+     * 只有服务端安装和发现包。玩家选包指令提交前须用服务端当前目录复核可见性和选择权限，
+     * 不能直接信任客户端传回的目录或键。首次合法选包由宿主先建立账号绑定。
+     * 切换后废弃旧的公开文件入口、在途请求和订阅，客户端无需预装文件。
      *
-     * @param key 单段磁盘包名，或 resource:模组ID:包名、builtin:模组ID:包名。包名不能含目录，传 null 清除选择
+     * @param key 选包目录的 custom:包名 或 resource:命名空间:包名。旧单段磁盘包名和
+     *            builtin:模组ID:包名仅供服务端兼容已有绑定。包名不能含目录，传 null 清除选择
      * @throws IllegalArgumentException 非法包键或路径
      * @throws SecurityException 当前绑定无效、未选账号或只有读取权限
      */

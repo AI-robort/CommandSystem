@@ -10,10 +10,18 @@ import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileRoot;
 import org.blackhuhu.commandsystem.api.database.FileSource;
+import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
+import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWebReader;
+import org.blackhuhu.commandsystem.auto_register.file_web.FileWebImpl;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.PackIndex;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.TransferredFiles;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
@@ -76,6 +84,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         final Map<String, Lazy<Registration>> types = new ConcurrentHashMap<>();
         final Map<String, PathTree<Getter>> trees = new ConcurrentHashMap<>();
         final Map<String, FileMethods> children = new ConcurrentHashMap<>();
+        final Set<RegistrationPath> directories = ConcurrentHashMap.newKeySet();
         final Set<String> common = ConcurrentHashMap.newKeySet();
         volatile FileWebRuntime fileWeb;
         volatile ConstructionClient construction;
@@ -124,6 +133,13 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         checkOwner();
         if (catalog.fileWeb != null) throw new IllegalStateException("文件网已装配");
         catalog.fileWeb = Objects.requireNonNull(runtime);
+    }
+
+    /** 仅注册桥提供胜出项的声明。独立数据库也能在 init 时按本表补齐目录。 */
+    public final synchronized void registerDirectory(RegistrationPath directory) {
+        checkOwner();
+        if (initialized) throw new IllegalStateException("目录装配已结束");
+        catalog.directories.add(Objects.requireNonNull(directory));
     }
 
     public final synchronized void attachConstruction(ConstructionClient client) {
@@ -195,7 +211,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
             @Override public CompletionStage<List<String>> files() {
                 RootFiles current = selected.get();
                 return CompletableFuture.supplyAsync(() -> {
-                    var result = current.fileKeys();
+                    var result = current.listFiles();
                     if (current != selected.get()) throw new SecurityException("枚举时文件根已切换");
                     return result;
                 }, task -> Thread.ofVirtual().name("database-file-list").start(task));
@@ -250,6 +266,54 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         }
     }
 
+    /** 显式申请的独立预览视图。普通数据库和其他页面不能凭带前缀的路径借用它。 */
+    protected final ControlPackPreview preview(ControlPackCatalog.Entry entry, ControlPackTransfer transfer,
+                                               BooleanSupplier active) {
+        var store = storage(true);
+        var bound = fileBinding(store);
+        var source = new TransferredFiles(entry.key(), transfer, store.cache);
+        class Preview implements ControlPackPreview, FileWebRuntime.Session {
+            final String prefix = KEY + ":" + entry.key() + "/";
+            volatile boolean closed;
+            final FileWebReader reader = new FileWebImpl().bound(catalog.fileWeb, this);
+            public boolean valid() { return !closed && active.getAsBoolean() && bound.getAsBoolean(); }
+            public Object scope() { return this; }
+            public String key() { return entry.key(); }
+            public DataObject manifest() { return entry.manifest(); }
+            public String fileKey(String path) {
+                if (!valid()) throw new IllegalStateException("预览已关闭");
+                try { PackIndex.validate(path, true); }
+                catch (SecurityException denied) { throw new IllegalArgumentException("非法预览路径", denied); }
+                return prefix + path;
+            }
+            public FileWebReader files() { return reader; }
+            private String relative(String key) {
+                if (!key.startsWith(prefix)) throw new SecurityException("预览不能跨包");
+                String path = key.substring(prefix.length());
+                PackIndex.validate(path, true);
+                return path;
+            }
+            public BooleanSupplier bind(String key) { relative(key); return this::valid; }
+            public FileWebRuntime.Graph beginFileGraph(DirtyMarkTransfer dirty, BooleanSupplier live) {
+                return store.files.beginGraph(dirty, live);
+            }
+            public CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty, BooleanSupplier live) {
+                String path = relative(key);
+                return store.files.read(key, "", dirty, live, source, () -> !valid(),
+                        () -> source.readFile(path, dirty), value -> value);
+            }
+            public void unwatchFile(String key, DirtyMarkTransfer dirty, BooleanSupplier live) {
+                store.files.unwatch(key, dirty, live);
+            }
+            public void close() {
+                closed = true;
+                source.close();
+                store.files.removeExpired();
+            }
+        }
+        return new Preview();
+    }
+
     @Override
     public Optional<Bake.Progress> bakeProgress(String moduleKey) {
         checkKey(moduleKey);
@@ -294,6 +358,11 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     /** 注册桥已经合并校验父子路径。此处仅绑定本地方法的接收者，远端请求桩不持有子项。 */
     public final synchronized void registerFileModule(String root, String child,
                                                       Supplier<Class<? extends Module>> type, List<String> paths) {
+        registerFileModule(root, child, "", type, paths);
+    }
+
+    public final synchronized void registerFileModule(String root, String child, String parent,
+                                                      Supplier<Class<? extends Module>> type, List<String> paths) {
         checkOwner();
         if (initialized) throw new IllegalStateException("文件子模块装配已结束");
         if (!catalog.types.containsKey(root) || !(CommandSystem.KEY.equals(root) || ControlPack.KEY.equals(root))) {
@@ -302,7 +371,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         for (String path : paths) {
             if (!prefix(path).equals(root)) throw new IllegalArgumentException("路径不属于文件根 " + path);
         }
-        catalog.children.computeIfAbsent(root, ignored -> new FileMethods()).register(child, type, paths);
+        catalog.children.computeIfAbsent(root, ignored -> new FileMethods()).register(child, parent, type, paths);
     }
 
     @Override
@@ -547,7 +616,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     public final synchronized void init(DataObject data) {
         checkOwner();
         Objects.requireNonNull(data);
-        DatabasePaths.initialize();
+        DatabasePaths.initialize(catalog.directories);
         initStorages(data);
         initialized = true;
     }

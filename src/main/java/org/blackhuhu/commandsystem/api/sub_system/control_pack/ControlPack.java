@@ -5,6 +5,9 @@ import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 
 import java.util.Optional;
 
@@ -12,25 +15,37 @@ import java.util.Optional;
  * 通过 {@link RegisterDatabase} 独立登记的数据库直属控制包来源。
  * 服务端从 {@link ServerDatabaseRegistry#account()} 取得选包，客户端只采用服务端确认的
  * 当前账号快照。模块保存该绑定的包键，账号快照更新时同步更新，切号或断连时清除旧绑定。
- * 后端通过绑定的 {@link ServerDatabaseRegistry#selectControlPack} 修改当前选择。
+ * 后端通过 {@link ControlPackCatalog} 查询目录。HTML 页面自行决定何时调用后端注册的
+ * {@code control_pack select <pack:string>} 指令。服务端校验通过后由后端使用绑定的
+ * {@link ServerDatabaseRegistry#selectControlPack} 修改当前选择。
  *
  * <p>直属子模块使用 {@link RegisterControlPackMethod} 登记。查找子模块时只传子模块键，
  * 读取其数据时使用 {@code controlPack:} 加上方法声明的包内相对路径，路径中不含包键。
  *
- * <p>{@code database.readFile("controlPack:pages/main.html", dirty)} 将包内路径
- * {@code pages/main.html} 和原标记交给本模块。普通包根为 {@code config/command_system/controlpacks/<当前包>/}。
- * 选择 {@code resource:模组ID:包名} 或 {@code builtin:模组ID:包名} 时，根为该命名空间的
- * {@code controlpacks/<包名>/}，客户端读取 assets，服务端读取 data。shared 是公共资源目录，不能作为资源包键。
- * 调用方只能提供包内规范相对路径，不能指定账号、包键或其他来源。
+ * <p>只有服务端持有真实包根。{@code custom:包名} 取自服务端
+ * {@code config/command_system/custom/} 下选定的目录或 ZIP，{@code resource:命名空间:包名}
+ * 取自服务端生效的 {@code data/<命名空间>/control_pack/packs/<包名>/}。每个选包只绑定一个根。
+ * 旧键仅供服务端兼容读取，不能使旧包的私有文件自动公开或成为缺失文件的回退来源。
+ *
+ * <p>{@code database.readFile("controlPack:pages/main.html", dirty)} 只接收包内相对路径。
+ * 服务端本地业务以 {@code server/} 为根。客户端由数据库通过 {@link ControlPackTransfer}
+ * 请求同一服务端包中 {@code client/pages/main.html} 的公开原文。枚举、监听、import 和烘焙
+ * 遵守各自的根边界。路径中不能指定端、账号、包键、归档或其他来源。
+ * 客户端不能通过本模块读取包根清单、preview/、server/、本机同名包或 builtin 展示副本。
  * 未绑定账号或未选包时读取和烘焙以 {@link IllegalStateException} 异常完成。
  *
- * <p>本实例首次就绪时按 {@link Bake} 声明，仅为当前选中的包准备数据。
+ * <p>目录和 {@link ControlPackPreview} 独立于当前包。查看任意包的详情都不调用
+ * {@link ServerDatabaseRegistry#selectControlPack}，不更改当前键、文件根版本、文件图、
+ * 监听或子模块生命周期，也不重建当前 LuaRef 或打断无人机页面。
+ *
+ * <p>展示数据仅由客户端按 {@link Bake} 声明或实际请求在本地烘焙。服务端只提供授权文件的
+ * 版本和按需请求的原文，服务端自己的业务烘焙不随展示请求执行。首次就绪时仅为当前包准备数据。
  * 尚未选包时，依赖选包的方法直接结束。控制包重资产使用 {@link Cache.PersistentSource}
  * 和 {@link Cache.PersistentBaker}，再次加载同一版本时优先复用本地成品。
  * 实例存活期间首次选包或换包，由实际加载请求补齐新包缺少的产物，不重跑整组方法。
  *
- * <p>本模块负责监听当前包内的实际文件。文件修改、替换或删除时，置脏数据库转交的原标记。
- * 调用方下一次按原键读取时再取新数据。
+ * <p>服务端监听实际文件和资源重载。文件修改、替换或删除时，经数据库订阅通知客户端，
+ * 由客户端使对应版本失效并置脏原标记。下一次按原键读取时复核版本，命中有效缓存无需重传正文。
  * 换包时置脏受影响的标记并停止旧包监听，下一次成功读取在新包内登记监听。
  *
  * <p>换包即使没有切号，也要使旧请求失效。旧请求不得向新绑定交付结果或写入其缓存，
@@ -42,6 +57,12 @@ public interface ControlPack extends FileModule {
 
     /** 账号快照中的非空白字符串字段。缺失表示尚未选择控制包。 */
     String ACCOUNT_FIELD = "controlPackKey";
+
+    /** 正式选包后 controlPack: 允许客户端枚举和请求的目录。客户端逻辑键省略这一段。 */
+    String CLIENT_ROOT = "client";
+
+    /** 包根下服务端业务的私有目录。服务端逻辑键省略这一段。 */
+    String SERVER_ROOT = "server";
 
     /** 当前有效绑定的控制包键。无绑定或未选包时为空，读取文件前无需查询。 */
     Optional<String> currentKey();

@@ -9,7 +9,9 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceProvider;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 
 import java.io.FileNotFoundException;
@@ -85,7 +87,7 @@ final class FileSources {
         return validName(key) && PACK_NAME.matcher(key).matches();
     }
 
-    private static boolean validName(String name) {
+    static boolean validName(String name) {
         if (name == null || name.isBlank() || name.length() > 255 || !name.equals(name.strip())
                 || name.endsWith(".") || name.chars().anyMatch(c -> Character.isISOControl(c)
                 || "<>:\"/\\|?*".indexOf(c) >= 0)) return false;
@@ -171,11 +173,16 @@ final class FileSources {
 
     private boolean privatePath(Path path) {
         if (!root.equals(base) || root.equals(path)) return false;
-        String first = path.getName(root.getNameCount()).toString();
-        return first.equalsIgnoreCase("cache") || first.equalsIgnoreCase("controlpacks");
+        return reserved(path.getName(root.getNameCount()).toString());
     }
 
-    private static BasicFileAttributes localAttributes(Path path) throws IOException {
+    static boolean reserved(String first) {
+        return first.equalsIgnoreCase(CacheImpl.Directories.ROOT)
+                || first.equalsIgnoreCase("controlpacks")
+                || first.equalsIgnoreCase(ControlPackCatalog.CUSTOM_ROOT) || first.equalsIgnoreCase(ControlPackCatalog.BUILTIN_ROOT);
+    }
+
+    static BasicFileAttributes localAttributes(Path path) throws IOException {
         var attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         // Windows 目录连接可以同时是目录和重解析点。
         if (attrs.isSymbolicLink() || attrs.isOther()) throw new SecurityException("禁止访问文件链接或特殊文件");

@@ -36,6 +36,15 @@ public @interface RegisterDatabase {
     String key();
 
     /**
+     * 本存储在项目配置根下自有的单段目录名。留空沿用项目根，不按注册键自动生成目录。
+     * 项目根由宿主提供，已经包含 command_system，不能再次拼接同名目录。
+     * 子项按注册归属继承本层目录。声明不授予访问其他文件来源的权限。
+     * 选版后按父子顺序创建固定目录，不实例化模块。禁止分隔符、点段、来源前缀、
+     * 参数、通配符、文件系统别名及目录链接。
+     */
+    String folder() default "";
+
+    /**
      * {@link Side#CLIENT} 只装配客户端，{@link Side#SERVER} 只装配服务端。
      * {@link Side#COMMON} 将同一个存储类分别装配在两端，双方独立持有数据，不自动同步。
      * 具体读取方法的可见范围由 {@link DataGetter#side()} 决定。
