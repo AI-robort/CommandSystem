@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree;
 import org.blackhuhu.commandsystem.api.sub_system.html.file.component.ClientRenderData;
 import org.blackhuhu.commandsystem.api.sub_system.html.file.component.Component;
 import org.blackhuhu.commandsystem.api.sub_system.html.file.scope.*;
+import org.blackhuhu.commandsystem.api.sub_system.html.input.GuiActionHandler;
 import org.blackhuhu.commandsystem.api.sub_system.html.register.HtmlRegister.Domain;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.*;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.box.*;
@@ -29,6 +30,7 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
     }
     private static final class Instance implements AutoCloseable {
         final Component.Instance component;
+        final Map<String, GuiActionHandler> actions;
         private final ClientRenderData.Source source;
         Instance(Component definition, HtmlPageImpl page) {
             if (definition instanceof Component.Stateful stateful) {
@@ -41,6 +43,11 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
                     source.close();
                     throw failure;
                 }
+            }
+            try { actions = ComponentActions.bind(component); }
+            catch (RuntimeException | Error failure) {
+                close();
+                throw failure;
             }
         }
         @Override public void close() {
@@ -337,6 +344,22 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
         if (next.contains(NodeState.DEFAULT)) throw new IllegalArgumentException("DEFAULT");
         if (!states.equals(next)) { root.version.touch(token); states = Set.copyOf(next); }
     }
+    Component.Instance inputInstance() { return instance.component; }
+
+    GuiActionHandler action(String key) {
+        var bound = instance.actions.get(key);
+        if (bound != null) return bound;
+        if (!key.startsWith("command_system:html.")) return null;
+        String event = key.substring("command_system:html.".length());
+        if (switch (event) {
+            case "onmouseenter", "onmouseleave", "onfocus", "onblur", "onload", "onchar", "onscroll" -> true;
+            default -> false;
+        }) return null;
+        var handler = events.get(event);
+        if (handler == null) return null;
+        return frame -> ("onclick".equals(event) && !frame.isActivation()) || handler.invoke(frame.arguments());
+    }
+
     boolean closed() { return root.closed(); }
     @Override public int minWidth(int height) { return BasicRenders.minWidth(slots, height); }
     @Override public int minHeight(int width) { return BasicRenders.minHeight(slots, width); }

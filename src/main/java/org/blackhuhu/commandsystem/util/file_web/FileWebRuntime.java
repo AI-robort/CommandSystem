@@ -29,6 +29,11 @@ import java.util.function.Function;
 
 /** 每端一张图。节点按来源提供的身份共享，每个根独立维护上一次成功交付的路径集合。 */
 public final class FileWebRuntime implements AutoCloseable {
+    /** 入口路径仍然有效，但实际文件已被另一文件替换，原节点不能跨文件继续使用。 */
+    public static final class RootReplacedException extends IllegalStateException {
+        private RootReplacedException(String key) { super("根文件身份已改变，请归还后重新持有 " + key); }
+    }
+
     /** 由宿主提供当前绑定的读取和监听能力。文件网只持有当前会话，不接触账号和物理目录。 */
     public interface Session {
         boolean valid();
@@ -255,7 +260,16 @@ public final class FileWebRuntime implements AutoCloseable {
         }
 
         <T> T await(CompletableFuture<T> pending) {
-            if (!pending.isDone()) CompletableFuture.anyOf(pending, delivery, root.ended).join();
+            if (!pending.isDone()) {
+                try {
+                    CompletableFuture.anyOf(pending, delivery, root.ended).join();
+                } catch (CompletionException failure) {
+                    // 刷新时，期间收到新通知的旧请求即使异常完成，也应按过期处理。
+                    // 首次持有失败可能已经撤销订阅，保留原始的缺文件或解析错误。
+                    if (!retain) checkCurrent();
+                    throw failure;
+                }
+            }
             checkCurrent();
             return pending.join();
         }
@@ -349,7 +363,7 @@ public final class FileWebRuntime implements AutoCloseable {
             var next = new LinkedHashMap<String, FileNode<?>>();
             paths.forEach((key, plan) -> next.put(key, selected.get(plan.identity)));
             if (root.node() != null && root.node() != next.get(root.key)) {
-                throw new IllegalStateException("根文件身份已改变，请归还后重新持有 " + root.key);
+                throw new RootReplacedException(root.key);
             }
 
             var changes = new ArrayList<Runnable>();

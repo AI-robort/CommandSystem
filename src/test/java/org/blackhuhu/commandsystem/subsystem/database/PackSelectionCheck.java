@@ -10,6 +10,8 @@ import net.minecraft.server.packs.resources.ResourceManager;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog.Registration;
+import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackImpl;
 import org.blackhuhu.commandsystem.auto_register.file_web.CssFileNodeFactory;
 import org.blackhuhu.commandsystem.auto_register.file_web.HtmlFileNodeFactory;
@@ -31,6 +33,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** 用真实编解码和独立目录检查未建号预览、清单权限、目录和 ZIP，客户端没有服务端文件根。 */
 public final class PackSelectionCheck {
+    private static final List<Registration> RULES = List.of(
+            new Registration("pages", Side.CLIENT, true, List.of("page.txt", "b.txt", "ui/main.html")),
+            new Registration("logic", Side.SERVER, true, List.of("page.txt", "b.txt", "private.txt")));
     private final UUID player = UUID.randomUUID();
     private final Queue<DataObject> inbound = new ConcurrentLinkedQueue<>();
     private final Queue<DataObject> outbound = new ConcurrentLinkedQueue<>();
@@ -46,6 +51,7 @@ public final class PackSelectionCheck {
             var checks = new PackSelectionCheck();
             checks.verifyResources(base);
             checks.verify(base);
+            PackEligibilityCheck.run(Files.createDirectory(base.resolve("qualification")));
         } finally {
             try (var files = Files.walk(base)) {
                 for (var file : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
@@ -89,9 +95,9 @@ public final class PackSelectionCheck {
         }
         var info = new PackLocationInfo("test", Component.literal("test"), PackSource.DEFAULT, Optional.empty());
         try (var resources = new MultiPackResourceManager(PackType.SERVER_DATA, List.of(new PathPackResources(info, base)))) {
-            var index = PackIndex.scan(base, resources, codec);
+            var index = PackIndex.scan(base, resources, codec, RULES);
             String key = "resource:beta:demo";
-            check(index.contains("resource:alpha:demo") && index.contains(key));
+            check(index.selectable("resource:alpha:demo") && index.selectable(key));
             check(Files.readString(conflict).equals("keep"));
             Path copy = builtin.resolve("beta/demo");
             Path page = copy.resolve("client/ui/main.html");
@@ -106,7 +112,7 @@ public final class PackSelectionCheck {
             Files.delete(page);
             check(new String(index.read(key, "client", "ui/main.html"), UTF_8).equals("beta"));
             Files.writeString(base.resolve("data/beta/control_pack/packs/demo/client/ui/main.html"), "updated");
-            PackIndex.scan(base, resources, codec);
+            PackIndex.scan(base, resources, codec, RULES);
             check(Files.readString(page).equals("updated") && Files.readString(copy.resolve("pack.json")).contains("beta"));
             check(Files.readString(page.resolveSibling("extra.html")).equals("extra"));
         }
@@ -132,6 +138,8 @@ public final class PackSelectionCheck {
                 zip.write("{}".getBytes(UTF_8));
                 zip.putNextEntry(new ZipEntry("outer/client/b.txt"));
                 zip.write("zip".getBytes(UTF_8));
+                zip.putNextEntry(new ZipEntry("outer/server/b.txt"));
+                zip.write("private".getBytes(UTF_8));
             }
             var empty = codec.builder().build();
             for (var database : List.of(server, client)) {
@@ -143,7 +151,7 @@ public final class PackSelectionCheck {
                 case "css" -> new CssFileNodeFactory();
                 default -> null;
             }));
-            var index = PackIndex.scan(base, ResourceManager.Empty.INSTANCE, codec);
+            var index = PackIndex.scan(base, ResourceManager.Empty.INSTANCE, codec, RULES);
             server.installPacks(index);
             pump();
             String a = "custom:测试 甲";
@@ -191,9 +199,18 @@ public final class PackSelectionCheck {
             Files.writeString(content, "new");
             for (int i=0; i<300 && !mark.isDirty(); i++) { pump(); Thread.sleep(5); }
             check(mark.isDirty());
-            check(new String(await(client.readFile("controlPack:page.txt", mark)).bytes(), UTF_8).equals("new"));
+            var edited = await(client.readFile("controlPack:page.txt", mark));
+            check(new String(edited.bytes(), UTF_8).equals("new"));
+            check(edited.identity() == bytes.identity() && !edited.stamp().same(bytes.stamp()));
             check(client.markCleanIfCurrent(mark));
-            server.installPacks(PackIndex.scan(base, ResourceManager.Empty.INSTANCE, codec));
+            var replacement = Files.writeString(content.resolveSibling("replacement.txt"), "new");
+            Files.move(replacement, content, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            for (int i = 0; i < 300 && !mark.isDirty(); i++) { pump(); Thread.sleep(5); }
+            check(mark.isDirty());
+            var replaced = await(client.readFile("controlPack:page.txt", mark));
+            check(replaced.identity() != edited.identity() && !replaced.stamp().same(edited.stamp()));
+            check(client.markCleanIfCurrent(mark));
+            server.installPacks(PackIndex.scan(base, ResourceManager.Empty.INSTANCE, codec, RULES));
             pump();
             check(!root.stamp().same(stamp) && root.available());
             await(client.packs().select("custom:B"));

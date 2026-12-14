@@ -303,7 +303,10 @@ final class FileSources {
 
         @Override public String key() { return key; }
 
-        Path path() { return file; }
+        Path path() {
+            try { return mount == null ? file : mount.watch(canonical); }
+            catch (IOException bad) { throw new UncheckedIOException(bad); }
+        }
 
         void forget() { entries.remove(key, this); }
 

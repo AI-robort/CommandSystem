@@ -36,8 +36,8 @@ final class ImportGameCheck implements AutoCloseable {
     private static final Path SHARED = CONFIG.resolve("shared/import_probe");
     private static final String PAGE = "controlPack:ui/main.html";
     private static final String ASSET = "commandsystem:controlpacks/shared/title.html";
-    private static final String ASSET_PACK = "resource:commandsystem:import_probe";
-    private static final String FIXED_PACK = "builtin:commandsystem:import_probe";
+    private static final String ASSET_PACK = "resource:commandsystem:frontier";
+    private static final String FIXED_PACK = "resource:commandsystem:skyline";
     private static final String MAIN = """
             <import path="shared:import_probe/card.html" as="card"/>
             <import path="shared:import_probe/theme.css"/>
@@ -84,13 +84,13 @@ final class ImportGameCheck implements AutoCloseable {
         this.empty = empty;
         this.web = web;
         this.log = log;
-        put(CONFIG, "controlpacks/probe/ui/main.html", MAIN);
+        put(CONFIG, "custom/probe/client/ui/main.html", MAIN);
         put(SHARED, "card.html", card("first"));
         put(SHARED, "nested/card.css", ".child { color: #345678; }");
         put(SHARED, "theme.css", "#counter { color: #ff0000; }");
         put(SHARED, "calc.lua", calc(1));
         put(SHARED, "nested/value.lua", "function get() return 1 end");
-        task = select("probe");
+        task = select("custom:probe");
     }
 
     private static void put(Path dir, String path, String text) throws IOException {
@@ -143,8 +143,6 @@ final class ImportGameCheck implements AutoCloseable {
         var assets = pack.resolve("assets/commandsystem/controlpacks");
         put(assets, "shared/title.html", "<import path='title.css'/><template><text class='pack-title' text='override'/></template>");
         put(assets, "shared/title.css", ".pack-title { color: #456789; }");
-        put(assets, "import_probe/main.html", "<import path='local.css'/><template><text id='asset' text='pack-override'/></template>");
-        put(assets, "import_probe/local.css", "#asset { color: #987654; }");
         var repo = game.getResourcePackRepository();
         repo.reload();
         check(repo.addPack("file/import_probe"), "测试资源包未启用");
@@ -157,7 +155,7 @@ final class ImportGameCheck implements AutoCloseable {
         if (!task.isDone()) return false;
         task.join();
         if (step == 0) {
-            if (!selected("probe")) return false;
+            if (!selected("custom:probe")) return false;
             open(PAGE);
             active = client().readFile("resource:" + ASSET, live).toCompletableFuture();
             original = client().readFile("builtin:" + ASSET, fixed).toCompletableFuture();
@@ -182,10 +180,10 @@ final class ImportGameCheck implements AutoCloseable {
             }
             open("controlPack:main.html");
             var serverFile = server.submit(() -> DatabaseNetwork.server(server).forPlayer(player)
-                    .readFile("controlPack:test.lua", null).toCompletableFuture()).thenCompose(f -> f);
-            task = CompletableFuture.allOf(serverFile.thenAccept(file -> check(body(file).contains("42"), "服务端 data 文件未读取")),
+                    .read("controlPack:rules.lua", empty).toCompletableFuture()).thenCompose(f -> f);
+            task = CompletableFuture.allOf(serverFile.thenAccept(file -> check(file.getString("body").contains("return"), "服务端 data 文件未读取")),
                     client().fileRoot(ControlPack.KEY).files().thenAccept(files -> check(files.contains("main.html")
-                            && files.contains("local.css") && !files.contains("shared/title.html"), "资源包目录越界 " + files))
+                            && files.contains("drone_selector/pages/main.html") && !files.contains("rules.lua") && !files.contains("shared/title.html"), "资源包目录越界 " + files))
                             .toCompletableFuture());
         } else if (step == 6) {
             if (game.getOverlay() != null) return false;
@@ -252,13 +250,13 @@ final class ImportGameCheck implements AutoCloseable {
                         task = overrideResources(game);
                     }
                     case 8 -> {
-                        check("pack-override".equals(value(current, -1, "text")) && "#987654".equals(value(current, -1, "color")),
+                        check("override".equals(value(current, 0, "text")) && "#456789".equals(value(current, 0, "color")),
                                 "普通资源包未按优先级读取");
                         log.accept("IMPORT_PACK resource=true selectedRoot=true serverData=true");
                         root = web.getNode("controlPack:main.html").orElseThrow();
                     }
                     case 10 -> {
-                        check("original".equals(value(current, -1, "text")) && "#123456".equals(value(current, -1, "color")),
+                        check("original-title".equals(value(current, 0, "text")) && "#70dfbd".equals(value(current, 0, "color")),
                                 "内置控制包未读取原件");
                         log.accept("IMPORT_PACK builtin=true selectedRoot=true oldRootRevoked=true serverData=true");
                     }

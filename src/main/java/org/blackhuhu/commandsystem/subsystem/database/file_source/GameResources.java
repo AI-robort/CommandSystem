@@ -97,22 +97,29 @@ public final class GameResources {
 
     final class Mount {
         private final boolean fixed;
-        private final ResourceLocation selected;
-        private final String prefix;
         private final String serverPack;
+        private final PackIndex selectedIndex;
 
         Mount(String key) {
             serverPack = key;
+            selectedIndex = Objects.requireNonNull(packs);
             fixed = false;
-            selected = null;
-            prefix = "";
         }
 
-        Mount(boolean fixed, ResourceLocation selected) {
+        Mount(boolean fixed) {
             serverPack = null;
+            selectedIndex = null;
             this.fixed = fixed;
-            this.selected = selected;
-            this.prefix = selected == null ? "" : PACKS + selected.getPath() + "/";
+        }
+
+        private PackIndex current() {
+            if (packs != selectedIndex || !selectedIndex.selectable(serverPack))
+                throw new SecurityException("当前账号的控制包授权已失效");
+            return selectedIndex;
+        }
+
+        Path watch(String canonical) throws IOException {
+            return serverPack == null ? null : current().watch(serverPack, "server", canonical);
         }
 
         String resolve(String path) {
@@ -120,7 +127,6 @@ public final class GameResources {
                 PackIndex.validate(path);
                 return path;
             }
-            if (selected != null) return location(selected.getNamespace() + ":" + prefix + path).toString();
             var id = location(path);
             if (!publicPath(id.getPath())) throw new SecurityException("控制包私有资源只能经选包后的 controlPack: 读取");
             return id.toString();
@@ -137,7 +143,7 @@ public final class GameResources {
         }
 
         InputStream open(String canonical) throws IOException {
-            if (serverPack != null) return new java.io.ByteArrayInputStream(packs.read(serverPack, "server", canonical));
+            if (serverPack != null) return new java.io.ByteArrayInputStream(current().read(serverPack, "server", canonical));
             var id = location(canonical);
             if (!fixed) return manager.open(id);
             Path base = original(id.getNamespace());
@@ -148,27 +154,23 @@ public final class GameResources {
         }
 
         List<String> keys() throws IOException {
-            if (serverPack != null) return packs.files(serverPack, "server");
+            if (serverPack != null) return current().files(serverPack, "server");
             var keys = new TreeSet<String>();
             if (fixed) {
-                var namespaces = selected == null ? ModList.get().getMods().stream().map(mod -> mod.getModId()).toList()
-                        : List.of(selected.getNamespace());
-                for (String namespace : namespaces) {
-                    Path base = original(namespace).resolve(prefix);
+                for (var mod : ModList.get().getMods()) {
+                    String namespace = mod.getModId();
+                    Path base = original(namespace);
                     if (!Files.isDirectory(base)) continue;
                     try (var paths = Files.walk(base)) {
                         paths.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)).forEach(p -> {
                             String name = base.relativize(p).toString().replace('\\', '/');
-                            if (ResourceLocation.isValidPath(name) && (selected != null || publicPath(name)))
-                                keys.add(selected == null ? namespace + ":" + name : name);
+                            if (ResourceLocation.isValidPath(name) && publicPath(name)) keys.add(namespace + ":" + name);
                         });
                     }
                 }
             } else {
-                var resources = manager.listResources(selected == null ? "" : PACKS + selected.getPath(),
-                        id -> selected == null ? publicPath(id.getPath()) : id.getNamespace().equals(selected.getNamespace())
-                                && id.getPath().startsWith(prefix));
-                for (var id : resources.keySet()) keys.add(selected == null ? id.toString() : id.getPath().substring(prefix.length()));
+                for (var id : manager.listResources("", id -> publicPath(id.getPath())).keySet())
+                    keys.add(id.toString());
             }
             return List.copyOf(keys);
         }

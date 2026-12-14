@@ -8,7 +8,10 @@ import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.level.DataPackConfig;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog.Source;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog.Eligibility;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog.Registration;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.util.data_object.JsonData;
 import org.slf4j.Logger;
@@ -29,25 +32,55 @@ public final class PackIndex {
     private static final int MAX_MANIFEST = 64 * 1024;
     private final Map<String, Pack> packs;
     private final DataObject catalog;
+    private final List<Registration> registrations;
+    private final Map<String, Eligibility> eligibility;
     private final ResourceManager resources;
 
     record Pack(String key, Source source, DataObject manifest, Path disk, String prefix, String namespace) {}
 
     record Bundled(Pack pack, byte[] bytes) {}
 
-    private PackIndex(Map<String, Pack> packs, ResourceManager resources, DataObjectCodec codec) {
+    private PackIndex(Map<String, Pack> packs, ResourceManager resources, DataObjectCodec codec,
+                      List<Registration> declarations) {
         this.packs = Map.copyOf(packs);
         this.resources = resources;
-        catalog = codec.builder().put("entries", packs.values().stream().map(pack ->
-                codec.builder().put("key", pack.key).put("source", pack.source.name()).put("selectable", true)
+        registrations = declarations.stream().map(r -> new Registration(
+                r.key(), r.side(), r.required(), List.copyOf(r.templates()))).toList();
+        var rules = new PackRules(registrations);
+        var states = new HashMap<String, Eligibility>();
+        for (String key : packs.keySet()) {
+            try {
+                states.put(key, rules.check(files(key, ControlPack.CLIENT_ROOT), files(key, ControlPack.SERVER_ROOT)));
+            } catch (IOException | UncheckedIOException | SecurityException malformed) {
+                LOG.warn("无法核对控制包入口，停用 {}", key, malformed);
+            }
+        }
+        eligibility = Map.copyOf(states);
+        // 只把玩家能看到的条目发往客户端，不传服务端注册模板、缺项信息或 AI 授权。
+        catalog = codec.builder().put("entries", packs.values().stream().filter(pack -> visible(pack.key)).map(pack ->
+                codec.builder().put("key", pack.key).put("source", pack.source.name()).put("selectable", selectable(pack.key))
                         .put("manifest", pack.manifest).build()).toList()).build();
-        codec.encode(catalog); // 发布前检查传输上限，失败时保留上一代。
+        codec.encode(catalog);
     }
 
     public DataObject catalog() { return catalog; }
-    public boolean contains(String key) { return packs.containsKey(key); }
+    public List<Registration> registrations() { return registrations; }
+    public Optional<Eligibility> eligibility(String key) {
+        return key == null ? Optional.empty() : Optional.ofNullable(eligibility.get(key));
+    }
 
-    public static PackIndex scan(Path config, ResourceManager resources, DataObjectCodec codec) throws IOException {
+    public boolean visible(String key) {
+        return eligibility(key).filter(status -> status.hasClient() || !status.hasServer()).isPresent();
+    }
+
+    public boolean selectable(String key) {
+        return eligibility(key).filter(Eligibility::playerSelectable).isPresent();
+    }
+
+    public boolean contains(String key) { return eligibility(key).isPresent(); }
+
+    public static PackIndex scan(Path config, ResourceManager resources, DataObjectCodec codec,
+                                 List<Registration> registrations) throws IOException {
         var found = new TreeMap<String, Pack>();
         Path custom = config.resolve(CUSTOM_ROOT);
         try {
@@ -65,7 +98,7 @@ public final class PackIndex {
 
         var bundled = bundled(resources, codec);
         for (var entry : bundled) found.put(entry.pack.key, entry.pack);
-        var result = new PackIndex(found, resources, codec);
+        var result = new PackIndex(found, resources, codec, registrations);
         refreshMirror(config, resources, bundled);
         LOG.info("服务端控制包清单 {}", found.keySet());
         return result;

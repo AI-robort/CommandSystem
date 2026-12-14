@@ -28,6 +28,7 @@ public final class FileWatcherImpl implements FileWatcher {
     // 文件对应的是实际登记的目录。父目录缺失时，该目录可能是更高一级的祖先。
     private final Map<Path, Path> registrations = new HashMap<>();
     private final Set<Path> pending = new HashSet<>();
+    private final Set<Path> replacements = new HashSet<>();
     private final Set<Path> reconnect = new HashSet<>();
     private WatchService service;
     private boolean closed;
@@ -116,6 +117,7 @@ public final class FileWatcherImpl implements FileWatcher {
         registrations.forEach((file, dir) -> {
             if (displaced.contains(dir)) {
                 pending.add(file);
+                replacements.add(file);
                 reconnect.add(file);
                 return;
             }
@@ -124,6 +126,7 @@ public final class FileWatcherImpl implements FileWatcher {
             // 只比较被监听目录下的第一级名称。子目录变化会影响登记在其下的所有目标。
             if (!batch.all && !batch.names.contains(file.getName(dir.getNameCount()))) return;
             pending.add(file);
+            if (batch.all || batch.replaced.contains(file.getName(dir.getNameCount()))) replacements.add(file);
             if (!dir.equals(file.getParent())) reconnect.add(file);
         });
         if (!displaced.isEmpty()) {
@@ -135,6 +138,11 @@ public final class FileWatcherImpl implements FileWatcher {
 
     @Override
     public Set<Path> poll() {
+        return poll(null);
+    }
+
+    /** 与变化集合一起取出曾被创建、删除或整体替换的路径。普通写入只修改文件版本。 */
+    public Set<Path> poll(Set<Path> replaced) {
         checkOpen();
         collect();
         if (!reconnect.isEmpty()) {
@@ -153,6 +161,8 @@ public final class FileWatcherImpl implements FileWatcher {
         }
         if (pending.isEmpty()) return Set.of();
         Set<Path> snapshot = Set.copyOf(pending);
+        if (replaced != null) replaced.addAll(replacements);
+        replacements.clear();
         pending.clear();
         return snapshot;
     }
@@ -173,6 +183,7 @@ public final class FileWatcherImpl implements FileWatcher {
 
     private void prune() {
         pending.retainAll(registrations.keySet());
+        replacements.retainAll(registrations.keySet());
         reconnect.retainAll(registrations.keySet());
         if (registrations.isEmpty()) {
             directories.clear();

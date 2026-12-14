@@ -79,7 +79,7 @@ public final class BasicLayouts {
     }
 
     @Version("1.0.0")
-    @RegisterLayout(value = {"overflow", "overflow-x", "overflow-y"}, phase = LayoutPhase.FINALIZE, since = "1.0.0")
+    @RegisterLayout(value = {"overflow", "overflow-x", "overflow-y", "justify-content"}, phase = LayoutPhase.FINALIZE, since = "1.0.0")
     public static final class Overflow implements LayoutStep {
         @Override public boolean apply(RenderBox box, LayoutPlan plan) {
             return overflow(box, plan);
@@ -100,9 +100,23 @@ public final class BasicLayouts {
         if (vertical && values.containsKey("scroll-end") && (old == null || old.h() != canvas.h())) {
             y = window.h() - canvas.h();
         }
-        data.put("canvas", new RenderArea(
-                SimpleLayoutEngine.canvasOffset(canvas.w(), window.w(), x),
-                SimpleLayoutEngine.canvasOffset(canvas.h(), window.h(), y), canvas.w(), canvas.h()));
+        x = SimpleLayoutEngine.canvasOffset(canvas.w(), window.w(), x);
+        y = SimpleLayoutEngine.canvasOffset(canvas.h(), window.h(), y);
+        // 只分配主轴上的剩余空间。溢出时沿用滚动位置，未声明的容器保持原来的居中行为。
+        if ("flex".equals(values.get("display")) && values.containsKey("justify-content")) {
+            boolean row = "row".equals(data.get("direction"));
+            int free = row ? window.w() - canvas.w() : window.h() - canvas.h();
+            if (free > 0) {
+                int offset = switch (values.get("justify-content")) {
+                    case "flex-start" -> 0;
+                    case "flex-end" -> free;
+                    default -> free / 2;
+                };
+                if (row) x = offset;
+                else y = offset;
+            }
+        }
+        data.put("canvas", new RenderArea(x, y, canvas.w(), canvas.h()));
         return false;
     }
 

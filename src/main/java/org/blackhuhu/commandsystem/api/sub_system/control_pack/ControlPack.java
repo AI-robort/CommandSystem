@@ -8,6 +8,7 @@ import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 
 import java.util.Optional;
@@ -21,6 +22,9 @@ import java.util.Optional;
  * {@link ServerDatabaseRegistry#selectControlPack} 修改当前选择。
  *
  * <p>下属类使用 {@link RegisterFileMethod} 登记，直属项填 {@code parent = "controlPack"}。
+ * 服务端按各端胜出注册项的 {@link RegisterFileMethod#side()} 和 {@link RegisterFileMethod#required()}
+ * 检查资格。玩家使用需双端完整，指定 AI 仅需服务端完整且获得单独授权。
+ * 检查入口见 {@link ServerControlPackCatalog}。失去玩家资格时停用已有的正式包访问。
  * 安装目录和展示副本由本根的 {@link RegisterDatabase#folders()} 声明，不参与包内文件匹配。
  * 查找子模块时只传子模块键，
  * 读取其数据时使用 {@code controlPack:} 加上方法声明的包内相对路径，路径中不含包键。
@@ -68,6 +72,6 @@ public interface ControlPack extends FileModule {
     /** 包根下服务端业务的私有目录。服务端逻辑键省略这一段。 */
     String SERVER_ROOT = "server";
 
-    /** 当前有效绑定的控制包键。无绑定或未选包时为空，读取文件前无需查询。 */
+    /** 当前获准使用的正式包键。无绑定、未选包或资格失效时为空。历史存档键不授予读取权限。 */
     Optional<String> currentKey();
 }

@@ -20,6 +20,7 @@ import org.blackhuhu.commandsystem.auto_register.html.GuiPageLua;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.*;
 import org.blackhuhu.commandsystem.subsystem.gui_vm.html.HtmlModule;
+import org.blackhuhu.commandsystem.util.file_web.FileWebRuntime;
 import org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree.render.*;
 
 import java.util.*;
@@ -70,7 +71,7 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
         this.store = store;
         carrier = Objects.requireNonNull(module.pageLua(HtmlRegistry.KEY), "未注册 HTML 页面载体");
         carrier.attach(context);
-        buffer = new PageBuffer(module, this::release);
+        buffer = new PageBuffer(module, this::release, this::migrate);
     }
 
     HtmlModule module() { return module; }
@@ -148,7 +149,6 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
         }
         try (var view = acquire()) {
             var root = (SimpleRenderRoot) view.current().orElse(null);
-            if (published) migrate(root);
             // 根入口只在首棵可用树发布后触发一次。排布、重绘和循环行都不会重复提交页面指令。
             if (published && first) {
                 for (var node : root.nodes()) {
@@ -184,8 +184,17 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
         try {
             if (job.cancelled()) throw new CancellationException();
             boolean refresh = graph == null || files.isDirty() || job.previous == null;
-            if (entry == null) entry = web.retainRoot(path, ParsedFile.class, files).toCompletableFuture().join();
-            else if (refresh) web.read(entry, files).toCompletableFuture().join();
+            if (entry != null && refresh) {
+                try { web.read(entry, files).toCompletableFuture().join(); }
+                catch (CompletionException failure) {
+                    if (!(failure.getCause() instanceof FileWebRuntime.RootReplacedException)) throw failure;
+                    // 编辑器以临时文件覆盖主文件时只换文件网节点，前台渲染树和页面实例继续使用。
+                    web.releaseRoot(entry, files);
+                    entry = null;
+                }
+            }
+            if (entry == null && !job.cancelled())
+                entry = web.retainRoot(path, ParsedFile.class, files).toCompletableFuture().join();
             if (job.cancelled()) throw new CancellationException();
             job.report(1, OptionalLong.of(3));
             var documents = refresh ? module.documents.read(module, entry, files) : graph;
@@ -254,6 +263,7 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
     }
     @Override public void close() {
         if (closed) return;
+        clearInput();
         closed = true;
         module.detach(context, this);
         store.detach(context);

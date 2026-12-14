@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.api;
 
+import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
@@ -513,25 +514,27 @@ public final class DatabaseCheck {
 
     /** 账号标签和控制包代次相互独立。模拟合并更新和同一连接内迟到的旧消息。 */
     private static void packBindings() {
-        try (var server = new ServerDatabaseRegistryImpl()) {
+        try (var packs = new PackFixtures("A", "B", "C", "D"); var server = new ServerDatabaseRegistryImpl()) {
+            packs.install(server);
             server.registerDatabaseMethod(ControlPack.KEY, () -> ControlPackImpl.class);
             register(server);
             server.exposeCommon("role:health");
             server.exposeCommon("role:wait");
             UUID player = UUID.randomUUID(), first = UUID.randomUUID(), second = UUID.randomUUID();
-            var a = account(player, first).with("private", "server-only").with(ControlPack.ACCOUNT_FIELD, "A");
-            var b = a.with(ControlPack.ACCOUNT_FIELD, "B");
-            var c = a.with(ControlPack.ACCOUNT_FIELD, "C");
-            reject(SecurityException.class, () -> server.selectControlPack("A"));
-            reject(SecurityException.class, () -> server.forPlayer(player).selectControlPack("A"));
+            var a = account(player, first).with("private", "server-only").with(ControlPack.ACCOUNT_FIELD, "custom:A");
+            var b = a.with(ControlPack.ACCOUNT_FIELD, "custom:B");
+            var c = a.with(ControlPack.ACCOUNT_FIELD, "custom:C");
+            reject(SecurityException.class, () -> server.selectControlPack("custom:A"));
+            reject(SecurityException.class, () -> server.forPlayer(player).selectControlPack("custom:A"));
+            var link = new Link(server, player);
             server.putAccount(first, a);
-            server.putAccount(second, account(player, second).with(ControlPack.ACCOUNT_FIELD, "D"));
+            server.putAccount(second, account(player, second).with(ControlPack.ACCOUNT_FIELD, "custom:D"));
             var readOnly = (ServerDatabaseRegistry) server.storageByPlayer(player).orElseThrow();
             reject(SecurityException.class, () -> readOnly.selectControlPack(null));
-            var link = new Link(server, player);
+            link.pump();
             try (var client = link.client; var session = link.session) {
                 var active = server.forPlayer(player);
-                check(pack(active).orElseThrow().equals("A") && pack(client).orElseThrow().equals("A"),
+                check(pack(active).orElseThrow().equals("custom:A") && pack(client).orElseThrow().equals("custom:A"),
                         "首次建立存储和首次绑定客户端应取当前账号的包");
                 var clientTag = client.accountTag();
                 var serverTag = session.announcedTag();
@@ -550,35 +553,37 @@ public final class DatabaseCheck {
                 for (String invalid : new String[]{"", "  ", "..", "../other", "A/B", "A\\B", "zip:pack"}) {
                     reject(IllegalArgumentException.class, () -> active.selectControlPack(invalid));
                 }
-                active.selectControlPack("A");
+                active.selectControlPack("custom:A");
                 check(active.account() == original && serverBefore.same(serverRoot.stamp()),
                         "非法选择和重复选择不改变账号快照或文件根");
                 session.tick();
                 check(link.toClient.isEmpty() && before.same(root.stamp()), "无关的资料更新不重复同步包");
-                String missing = "not-installed-" + UUID.randomUUID();
-                active.selectControlPack(missing);
+                String missing = "custom:not-installed-" + UUID.randomUUID();
+                reject(SecurityException.class, () -> active.selectControlPack(missing));
+                check(active.account() == original && serverBefore.same(serverRoot.stamp()), "缺包不能影响当前绑定");
+                active.selectControlPack("custom:B");
                 var changed = active.account();
                 check(changed == server.account(first).orElseThrow()
                         && changed == server.accountByPlayer(player).orElseThrow()
                         && changed.getString("private").equals("modified")
-                        && changed.getString(ControlPack.ACCOUNT_FIELD).equals(missing)
-                        && pack(active).orElseThrow().equals(missing), "后端可选择未安装的包，原子更新账号索引并保留其他字段");
-                active.selectControlPack("A");
+                        && changed.getString(ControlPack.ACCOUNT_FIELD).equals("custom:B")
+                        && pack(active).orElseThrow().equals("custom:B"), "合法选择原子更新账号索引并保留其他字段");
+                active.selectControlPack("custom:A");
                 link.pump();
-                check(pack(client).orElseThrow().equals("A") && !before.same(root.stamp()),
+                check(pack(client).orElseThrow().equals("custom:A") && !before.same(root.stamp()),
                         "同一轮内切走再切回也必须撤销旧授权");
 
-                active.selectControlPack("B");
+                active.selectControlPack("custom:B");
                 session.tick();
                 var late = CODEC.decode(link.toClient.remove());
                 check(late.values().keySet().equals(Set.of("op", "accountId", "epoch", "packVersion",
-                        ControlPack.ACCOUNT_FIELD)), "绑定通知不得附带账号其他资料");
+                        ControlPack.ACCOUNT_FIELD, "packs")), "绑定通知不得附带账号其他资料");
                 server.putAccount(first, c);
                 link.pump();
                 var current = root.stamp();
                 client.receive(late);
-                check(current.same(root.stamp()) && pack(active).orElseThrow().equals("C")
-                        && pack(client).orElseThrow().equals("C"), "同账号较旧的包通知不能覆盖当前选择");
+                check(current.same(root.stamp()) && pack(active).orElseThrow().equals("custom:C")
+                        && pack(client).orElseThrow().equals("custom:C"), "同账号较旧的包通知不能覆盖当前选择");
                 check(client.accountTag() == clientTag && session.announcedTag() == serverTag && client.cache() == cache
                         && !waiting.toCompletableFuture().isDone(), "换包保留账号授权、缓存和未完成的业务请求");
                 role(active).pending.complete(EMPTY.with("ok", true));
@@ -586,27 +591,27 @@ public final class DatabaseCheck {
                 link.pump();
                 check(result(waiting).getBoolean("ok") && dirty.markClean(), "换包后原来的请求和订阅仍生效");
 
-                active.selectControlPack(missing);
+                reject(SecurityException.class, () -> active.selectControlPack(missing));
                 link.pump();
-                check(pack(client).orElseThrow().equals(missing), "后端指定未安装的包也要按键同步到客户端");
+                check(pack(client).orElseThrow().equals("custom:C"), "拒绝未安装的包后保留旧包");
                 active.selectControlPack(null);
                 link.pump();
                 check(active.account().get(ControlPack.ACCOUNT_FIELD).isEmpty() && pack(client).isEmpty()
                         && pack(active).isEmpty() && !root.available(), "后端清除选择时删除字段并解除两端的选包");
-                server.putAccount(first, a.with(ControlPack.ACCOUNT_FIELD, "../other"));
+                reject(IllegalArgumentException.class, () -> server.putAccount(first, a.with(ControlPack.ACCOUNT_FIELD, "../other")));
                 session.tick();
                 check(link.toClient.isEmpty() && pack(active).isEmpty(), "非法包键既不生效也不向客户端下发");
                 server.bindAccount(player, second);
-                reject(SecurityException.class, () -> active.selectControlPack("A"));
+                reject(SecurityException.class, () -> active.selectControlPack("custom:A"));
                 link.pump();
                 client.receive(late);
                 server.putAccount(first, b);
                 link.pump();
-                check(pack(client).orElseThrow().equals("D"), "旧账号更新和旧绑定通知都不能改变当前包");
+                check(pack(client).orElseThrow().equals("custom:D"), "旧账号更新和旧绑定通知都不能改变当前包");
                 server.bindAccount(player, first);
-                reject(SecurityException.class, () -> active.selectControlPack("A"));
+                reject(SecurityException.class, () -> active.selectControlPack("custom:A"));
                 link.pump();
-                check(pack(server.forPlayer(player)).orElseThrow().equals("B") && pack(client).orElseThrow().equals("B"),
+                check(pack(server.forPlayer(player)).orElseThrow().equals("custom:B") && pack(client).orElseThrow().equals("custom:B"),
                         "切回已有存储时应用该账号最新的包");
                 client.disconnect();
                 client.receive(late);

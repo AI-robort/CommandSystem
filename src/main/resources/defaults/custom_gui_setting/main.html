@@ -46,7 +46,7 @@
             }
         end
         rows = options
-        countText = "可用控制包  /  " .. #options
+        countText = "控制包  /  " .. #options
         status = active and ("使用中   " .. displayName(active)) or "尚未选择控制包"
         if candidate then
             local info = candidate.manifest
@@ -62,6 +62,7 @@
         end
         blocked = sending or not candidate or not candidate.selectable or focusKey == activeKey
         buttonText = sending and "正在选择…" or (candidate and focusKey == activeKey and "已选择" or "选择")
+        if candidate and not candidate.selectable then buttonText = "不可选择" end
         buttonColor = blocked and "#436071" or "#70dfbd"
     end
 

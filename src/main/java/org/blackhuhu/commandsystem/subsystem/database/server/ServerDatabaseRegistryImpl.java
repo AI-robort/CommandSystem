@@ -4,6 +4,7 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
@@ -18,13 +19,14 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 
 /** 每个服务端一张主表。调用入口捕获绑定版本，异步返回时仍使用同一份授权。 */
-public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl implements ServerDatabaseRegistry {
+public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl implements ServerDatabaseRegistry.Host {
     record Binding(UUID player, UUID account, long epoch) {}
     record Pack(String key, long version) {
         static final Pack EMPTY = new Pack(null, 0);
@@ -34,10 +36,13 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             if (storage != null && version != 0) storage.selectPack(key, version);
         }
     }
-    record Projection(Binding binding, Pack pack) {}
+    record Projection(Binding binding, Pack pack, PackIndex index) {}
     record Index(long revision, Map<UUID, DataObject> accounts, Map<UUID, DataObject> players) {}
 
-    private static final class Accounts {
+    private static final class Accounts implements ServerControlPackCatalog {
+        final Map<UUID, DatabaseSession> connections = new HashMap<>();
+        final Map<String, Set<String>> aiGrants = new HashMap<>();
+
         final Path cacheDirectory;
         final Map<UUID, DataObject> byAccount = new HashMap<>();
         final Map<UUID, DataObject> byPlayer = new HashMap<>();
@@ -51,6 +56,28 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
         Accounts(Path cacheDirectory) {
             this.cacheDirectory = Objects.requireNonNull(cacheDirectory);
+        }
+
+        @Override public synchronized List<Registration> registrations() {
+            return index == null ? List.of() : index.registrations();
+        }
+
+        @Override public synchronized Optional<Eligibility> eligibility(String key) {
+            return index == null ? Optional.empty() : index.eligibility(key);
+        }
+
+        @Override public synchronized boolean canSelectForPlayer(UUID player, String key) {
+            return connections.containsKey(player) && index != null && index.selectable(key);
+        }
+
+        @Override public synchronized boolean canUseForAi(String ai, String key) {
+            return ai != null && key != null && aiGrants.getOrDefault(ai, Set.of()).contains(key)
+                    && eligibility(key).filter(Eligibility::aiSelectable).isPresent();
+        }
+
+        String allowed(UUID player, DataObject account) {
+            String key = packKey(account);
+            return canSelectForPlayer(player, key) ? key : null;
         }
 
         Binding current(UUID player) {
@@ -101,45 +128,90 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         return new ServerDatabaseRegistryImpl(this, current(playerId), false, () -> true);
     }
 
-    /** 一份目录服务于所有账号。首次建号之前允许从已验证的连接浏览。 */
+    @Override public ServerControlPackCatalog controlPacks() {
+        checkOwner();
+        return accounts;
+    }
+
+    /** 只有宿主可配置 AI 与包键的授权关系。替换整组授权，传空集合撤销。 */
+    public void setAiControlPacks(String aiKey, Set<String> keys) {
+        checkOwner();
+        if (aiKey == null || aiKey.isBlank()) throw new IllegalArgumentException("缺少 AI 标识");
+        var grants = Set.copyOf(keys);
+        synchronized (accounts) {
+            if (grants.isEmpty()) accounts.aiGrants.remove(aiKey);
+            else accounts.aiGrants.put(aiKey, grants);
+        }
+    }
+
+    /** 账号记录可早于登录或目录装载。只有两者都就绪时才激活已保存的包。 */
+    void connection(UUID player, DatabaseSession session, boolean open) {
+        DatabaseSession previous = null;
+        Storage storage = null;
+        Pack selection = Pack.EMPTY;
+        synchronized (accounts) {
+            if (open) {
+                checkOwner();
+                previous = accounts.connections.put(player, session);
+            } else if (!accounts.connections.remove(player, session)) return;
+            var record = accounts.byPlayer.get(player);
+            if (record != null) {
+                UUID id = record.get(ACCOUNT_ID, UUID.class);
+                selection = accounts.select(id, accounts.allowed(player, record));
+                storage = accounts.stores.get(id);
+            }
+        }
+        if (previous != null) previous.close();
+        selection.apply(storage);
+    }
+
+    /** 一轮发布同时替换授权和账号投影。历史包键留在存档中，不作为访问凭据。 */
     public void installPacks(PackIndex index) {
         checkOwner();
         Map<Storage, Pack> updates = new HashMap<>();
         synchronized (accounts) {
-            var old = accounts.index;
+            Objects.requireNonNull(index);
+            if (accounts.index == index) return;
             resources.packs(index);
             accounts.index = index;
-            // 存档恢复可能早于首次扫描。换代后同名包也不能继续使用旧的传输入口。
-            accounts.packs.replaceAll((id, active) -> {
-                var key = active.key();
-                if (key == null || !index.contains(key) && (old == null || !old.contains(key))) return active;
-                var next = new Pack(key, active.version() + 1);
+            accounts.byPlayer.forEach((player, record) -> {
+                UUID id = record.get(ACCOUNT_ID, UUID.class);
+                var active = accounts.packs.getOrDefault(id, Pack.EMPTY);
+                String key = accounts.allowed(player, record);
+                if (active.key == null && key == null) return;
+                var next = new Pack(key, active.version + 1);
+                accounts.packs.put(id, next);
                 var storage = accounts.stores.get(id);
                 if (storage != null) updates.put(storage, next);
-                return next;
             });
         }
         updates.forEach((store, next) -> next.apply(store));
     }
 
-    PackIndex packs() { return accounts.index; }
-
     /** 仅在真实连接所在的服务端线程调用。先验证清单和绑定，再创建首个账号。 */
     void choose(Binding expected, PackIndex index, String key, DataObject empty) {
         checkOwner();
-        if (index == null || index != packs() || !index.contains(key) || !has(ControlPack.KEY, ControlPack.class))
-            throw new SecurityException("无效选包");
-        var player = expected.player();
-        var view = forPlayer(player);
-        if (!current(player).equals(expected)) throw new SecurityException("绑定已变化");
-        if (expected.account() == null) {
-            UUID id = UUID.randomUUID();
-            view.putAccount(id, empty.with(PLAYER_ID, player).with(ACCOUNT_ID, id).with(ControlPack.ACCOUNT_FIELD, key));
-            view = forPlayer(player);
-        } else {
-            view.selectControlPack(key);
+        if (!has(ControlPack.KEY, ControlPack.class)) throw new SecurityException("未安装控制包模块");
+        UUID player = expected.player();
+        Pack selected;
+        Storage storage;
+        synchronized (accounts) {
+            if (index == null || index != accounts.index || !expected.equals(accounts.current(player))
+                    || !accounts.canSelectForPlayer(player, key)) throw new SecurityException("无效选包");
+            UUID id = expected.account();
+            if (id == null) {
+                id = UUID.randomUUID();
+                var created = empty.with(PLAYER_ID, player).with(ACCOUNT_ID, id).with(ControlPack.ACCOUNT_FIELD, key);
+                accounts.byAccount.put(id, created);
+                accounts.byPlayer.put(player, created);
+                accounts.epochs.put(player, 1L);
+                accounts.revision++;
+                selected = accounts.select(id, key);
+            } else selected = changePack(player, id, key);
+            storage = accounts.stores.get(id);
         }
-        var module = view.get(ControlPack.KEY, ControlPack.class).orElseThrow();
+        selected.apply(storage);
+        var module = forPlayer(player).get(ControlPack.KEY, ControlPack.class).orElseThrow();
         if (module.currentKey().filter(key::equals).isEmpty()) throw new IllegalStateException("选包加载失败");
     }
 
@@ -155,7 +227,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         checkOwner();
         synchronized (accounts) {
             Binding current = accounts.current(playerId);
-            return new Projection(current, accounts.packs.getOrDefault(current.account, Pack.EMPTY));
+            return new Projection(current, accounts.packs.getOrDefault(current.account, Pack.EMPTY), accounts.index);
         }
     }
 
@@ -276,6 +348,15 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
     @Override
     public void putAccount(UUID accountId, DataObject account) {
+        writeAccount(accountId, account, false);
+    }
+
+    void restoreAccount(UUID accountId, DataObject account) {
+        checkOwner();
+        writeAccount(accountId, account, true);
+    }
+
+    private void writeAccount(UUID accountId, DataObject account, boolean restoring) {
         Objects.requireNonNull(accountId);
         UUID player;
         try {
@@ -295,13 +376,18 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             if (previous != null && !player.equals(previous.get(PLAYER_ID, UUID.class))) {
                 throw new IllegalArgumentException("不能更改账号归属");
             }
+            if (!restoring && account.values().containsKey(ControlPack.ACCOUNT_FIELD)) {
+                if (key == null) throw new IllegalArgumentException("控制包键无效");
+                if ((previous == null || !key.equals(packKey(previous))) && !accounts.canSelectForPlayer(player, key))
+                    throw new SecurityException("此玩家不能选择该控制包");
+            }
             DataObject current = accounts.byPlayer.get(player);
             accounts.byAccount.put(accountId, account);
             // 两个索引共享快照身份。旧账号的延迟更新不能覆盖已切换的玩家索引。
             if (current == previous) {
                 if (current == null) accounts.epochs.put(player, 1L);
                 accounts.byPlayer.put(player, account);
-                pack = accounts.select(accountId, key);
+                pack = accounts.select(accountId, accounts.allowed(player, account));
                 store = accounts.stores.get(accountId);
             }
             accounts.revision++;
@@ -316,23 +402,26 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         synchronized (accounts) {
             UUID accountId = selected();
             manage(binding.player);
-            DataObject current = accounts.byAccount.get(accountId);
-            if (current != accounts.byPlayer.get(binding.player)) throw new SecurityException("账号已切换");
-            if (key != null && RootFiles.packName(key) == null) {
-                throw new IllegalArgumentException("控制包键必须是合法的单个目录名");
-            }
-            if (key == null ? !current.values().containsKey(ControlPack.ACCOUNT_FIELD) : key.equals(packKey(current))) {
-                return;
-            }
-            DataObject updated = key == null ? current.without(ControlPack.ACCOUNT_FIELD)
-                    : current.with(ControlPack.ACCOUNT_FIELD, key);
-            accounts.byAccount.put(accountId, updated);
-            accounts.byPlayer.put(binding.player, updated);
-            accounts.revision++;
-            pack = accounts.select(accountId, key);
+            if (key != null && RootFiles.packName(key) == null) throw new IllegalArgumentException("控制包键无效");
+            pack = changePack(binding.player, accountId, key);
             store = accounts.stores.get(accountId);
         }
         pack.apply(store);
+    }
+
+    /** 调用者持有账号锁。重复选择也必须复核资格。 */
+    private Pack changePack(UUID player, UUID id, String key) {
+        var current = accounts.byAccount.get(id);
+        if (current == null || current != accounts.byPlayer.get(player)) throw new SecurityException("账号已切换");
+        if (key != null && !accounts.canSelectForPlayer(player, key)) throw new SecurityException("此玩家不能选择该控制包");
+        if (key == null ? current.values().containsKey(ControlPack.ACCOUNT_FIELD) : !key.equals(packKey(current))) {
+            var updated = key == null ? current.without(ControlPack.ACCOUNT_FIELD)
+                    : current.with(ControlPack.ACCOUNT_FIELD, key);
+            accounts.byAccount.put(id, updated);
+            accounts.byPlayer.put(player, updated);
+            accounts.revision++;
+        }
+        return accounts.select(id, key);
     }
 
     @Override
@@ -353,7 +442,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             previous = accounts.stores.get(previousId);
             oldPack = accounts.select(previousId, null);
             next = accounts.stores.get(accountId);
-            nextPack = accounts.select(accountId, packKey(account));
+            nextPack = accounts.select(accountId, accounts.allowed(playerId, account));
             accounts.epochs.merge(playerId, 1L, Long::sum);
             accounts.byPlayer.put(playerId, account);
             accounts.revision++;
@@ -405,6 +494,9 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         List<Storage> existing;
         synchronized (accounts) {
             existing = List.copyOf(accounts.stores.values());
+            accounts.index = null;
+            accounts.connections.clear();
+            accounts.aiGrants.clear();
             accounts.stores.clear();
             accounts.packs.clear();
             accounts.byPlayer.clear();

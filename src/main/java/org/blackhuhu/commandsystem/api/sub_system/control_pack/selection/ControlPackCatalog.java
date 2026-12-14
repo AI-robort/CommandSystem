@@ -21,8 +21,10 @@ import java.util.concurrent.CompletionStage;
  * 不递归发现子包。共享目录、展示副本、旧目录和客户端 assets 均不参与扫描。
  * 客户端无需安装控制包，不上传本地清单，不能用本地文件覆盖服务端的目录或选择。
  *
- * <p>{@code control_pack list} 只将包根的 {@code pack.json} 解析为 {@link DataObject}。
- * 列表发现、同步、刷新和滚动均不探测、枚举或预热 preview/、client/、server/。
+ * <p>服务端建索引时按 {@link ServerControlPackCatalog} 检查两端注册入口，只解析包根
+ * {@code pack.json} 的正文。{@code control_pack list}、列表同步和滚动只读取已发布的目录快照，
+ * 不再探测、枚举或预热 preview/、client/、server/。仅服务端有数据的包默认不进入玩家目录。
+ * 可见但不完整的包可以展示清单，{@link Entry#selectable()} 为 false。
  * 清单中的字符串不会触发文件读取或脚本执行。只有 HTML 页面显式发起
  * {@code control_pack detail <pack:string>} 时后端才打开对应预览。正式选择单独使用
  * {@code control_pack select <pack:string>}。三者均由后端注册，页面决定何时调用。
@@ -70,7 +72,8 @@ public interface ControlPackCatalog extends Module {
      *
      * @param key 选包时原样传回的完整键，形如 {@code resource:example:demo} 或 {@code custom:demo}
      * @param source 真实读取来源
-     * @param selectable 服务端允许当前玩家选择该包，提交时仍须复核。不可见的包不进入清单
+     * @param selectable 服务端按 {@link ServerControlPackCatalog#canSelectForPlayer} 给出的玩家可选状态。
+     *                   提交时仍须复核。此值不表示 AI 使用权限
      * @param manifest 当前版本 pack.json 的完整不可变快照，所有字段对获准查看本条目的玩家可见
      */
     record Entry(String key, Source source, boolean selectable, DataObject manifest) {}
@@ -78,8 +81,8 @@ public interface ControlPackCatalog extends Module {
     /**
      * @param ready 已收到当前连接及绑定的服务端清单，空清单也可以就绪
      * @param entries 服务端允许查看的条目，按完整包键排序且不重复。未就绪或已断连时为空
-     * @param currentKey 服务端已确认的 {@link ControlPack#currentKey()}，未选择或断连时为空。
-     *                   已选包缺失时保留原键，不自动切换到同名包
+     * @param currentKey 服务端已确认的 {@link ControlPack#currentKey()}。未选择、断连、包缺失或
+     *                   资格失效时为空。历史选择由服务端保留，不自动切换到其他包
      */
     record Snapshot(boolean ready, List<Entry> entries, Optional<String> currentKey) {}
 
@@ -97,6 +100,7 @@ public interface ControlPackCatalog extends Module {
     /**
      * 仅响应显式详情请求。服务端按真实连接复核目标包的可见性和预览权限，
      * 无需先建号、选包或切换当前包。可预览和可选择分别校验，任何一步都不写账号。
+     * 猜中未公开的 AI 专用包键也不能取得其详情。
      * 取得该包的清单快照和 preview/ 访问范围，无需清单声明任何特定字段或入口。
      * 缺少预览目录时仍可读取清单。预览文件及依赖在页面指定后按需获取。
      * 未授权、目标包已下架或请求过期时异常完成，不影响当前选包、目录快照或其他预览。

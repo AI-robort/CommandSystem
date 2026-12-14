@@ -6,7 +6,9 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry.LayerInfo;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
-import org.blackhuhu.commandsystem.api.gui_vm.RenderLayer;
+import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyInput;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyTarget;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.backend.command.CommandWatch;
@@ -16,6 +18,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.ref.Reference;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -23,7 +26,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class GuiVMCheck {
     private static final List<String> events = new ArrayList<>();
 
-    private static final class Layer implements RenderLayer {
+    private static final class Layer implements GuiKeyTarget {
+        final List<GuiKeyInput> samples = new ArrayList<>();
+        @Override public boolean onKeyInput(GuiKeyInput input) {
+            samples.add(input);
+            return !input.candidates().isEmpty();
+        }
+
         final String key;
         final RenderContext context;
         boolean active = true;
@@ -112,6 +121,7 @@ public final class GuiVMCheck {
             check(!empty.keyPressed(65, 0, 0), "空界面消费了输入");
         }
 
+        bindings(gui, data, made);
         var failure = expect(IllegalStateException.class, () ->
                 gui.create(List.of("retry", "popup", "base"), data.with("fail", true)));
         check(failure.getMessage().contains("retry") && failure.getCause().getMessage().equals("factory")
@@ -166,6 +176,46 @@ public final class GuiVMCheck {
         events("close popup", "close base");
         expect(IllegalStateException.class, () -> gui.create(List.of(), data));
         System.out.println("GuiVMCheck passed");
+    }
+
+    private static void bindings(GuiRegistryImpl gui, DataObject data, List<Layer> made) {
+        var press = Map.of("key", "G", "state", "press");
+        var shift = Map.of("key", "Shift", "state", "down");
+        var table = data.with("test:first", List.of(press)).with("test:second", List.of(shift, press));
+        for (var invalid : List.of(List.of(shift), List.of(press, press),
+                List.of(press, Map.of("key", "H", "state", "drag")),
+                List.of(Map.of("key", "unknown", "state", "press")),
+                List.of(Map.of("key", "G", "state", "bad")))) {
+            expect(IllegalArgumentException.class, () -> gui.create(List.of("base"),
+                    data.with(GuiVM.KEYBINDINGS, table.with("test:bad", invalid))));
+        }
+        check(made.isEmpty(), "错误配置仍构造了渲染层");
+        var setup = data.with(GuiVM.KEYBINDINGS, table);
+        try (var first = gui.create(List.of("base", "popup"), setup);
+             var other = gui.create(List.of("base"), setup)) {
+            var base = made.get(made.size() - 3);
+            var popup = made.get(made.size() - 2);
+            first.keyPressed(340, 42, 1);
+            check(first.keyPressed(71, 34, 1), "G 未命中");
+            var down = popup.samples.getLast();
+            check(down.type() == GuiKeyInput.Type.PRESS && down.isDown("Shift") && down.isDown("G")
+                    && List.copyOf(down.candidates().keySet()).equals(List.of("test:first", "test:second")), "组合键顺序");
+            expect(UnsupportedOperationException.class, () -> down.candidates().clear());
+            expect(UnsupportedOperationException.class, () -> down.downKeys().clear());
+            first.keyPressed(71, 34, 1);
+            check(popup.samples.getLast().type() == GuiKeyInput.Type.REPEAT, "没有识别自动重复");
+            other.keyPressed(71, 34, 0);
+            check(made.getLast().samples.getLast().candidates().size() == 1, "不同 GuiVM 共用了按下集合");
+            popup.setActive(false);
+            first.keyReleased(71, 34, 1);
+            check(popup.samples.getLast().type() == GuiKeyInput.Type.CANCEL && base.samples.isEmpty(), "换层未取消或松开串层");
+            first.keyReleased(340, 42, 0);
+            first.keyPressed(71, 34, 0);
+            first.setFocused(false);
+            check(base.samples.getLast().type() == GuiKeyInput.Type.CANCEL && down.isDown("G"), "失焦或快照失效");
+        }
+        events("close base", "close popup", "close base");
+        made.clear();
     }
 
     private static LayerInfo info(String key, int order) { return new LayerInfo(key, order, "1", "test"); }

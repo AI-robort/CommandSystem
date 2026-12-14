@@ -14,6 +14,7 @@ final class PageBuffer implements RenderTreeBuffer {
     record Input(RenderArea bounds, int x, int y, float tick) {}
     private final HtmlRegister registry;
     private final Runnable onReleased;
+    private final java.util.function.Consumer<SimpleRenderRoot> onPublished;
     private final Map<SimpleRenderRoot,Integer> readers = new IdentityHashMap<>();
     // 节点资源属于逻辑身份。发布时转交所有权，上一版归还后才关闭删除项。
     private final Set<AutoCloseable> owned = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -26,8 +27,12 @@ final class PageBuffer implements RenderTreeBuffer {
     private volatile Progress progress = new Progress(0, Phase.IDLE, 0, OptionalLong.empty());
 
     PageBuffer(HtmlRegister registry, Runnable onReleased) {
+        this(registry, onReleased, null);
+    }
+    PageBuffer(HtmlRegister registry, Runnable onReleased, java.util.function.Consumer<SimpleRenderRoot> onPublished) {
         this.registry = registry;
         this.onReleased = onReleased;
+        this.onPublished = onPublished;
     }
     private void phase(Phase phase) { progress = new Progress(sequence, phase, 0, OptionalLong.empty()); }
     @Override public Progress progress() { return progress; }
@@ -109,7 +114,12 @@ final class PageBuffer implements RenderTreeBuffer {
             failure = null;
             phase(Phase.IDLE);
         }
-        if (old != null) release(old);
+        // 先把捕获交给同一身份的新节点，或在被删除的组件释放前投递取消。
+        try {
+            if (onPublished != null) onPublished.accept(current);
+        } finally {
+            if (old != null) release(old);
+        }
         return true;
     }
     @Override public void close() {

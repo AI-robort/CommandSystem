@@ -458,6 +458,22 @@ public final class FileWebCheck {
         check(mark.isDirty() && !database.markCleanIfCurrent(mark), "读取期间的再次变化不能被旧请求置净");
         check(await(web.read(root, mark)).data().equals("latest\n>slow.list"), "下一轮应交付最新数据");
         confirm(mark);
+
+        // 缓存复核时发现依赖已变化，旧请求会异常完成。保留上次可用的图，由下一轮读取新版本。
+        files.put("slow.list", "partial");
+        var changed = files.delay("slow.list");
+        var outdated = web.read(root, mark);
+        await(changed.started);
+        files.put("slow.list", "finished");
+        changed.resume.completeExceptionally(new IllegalStateException("旧文件戳已过期"));
+        var error = await(outdated.handle((snapshot, failure) -> failure));
+        check(error instanceof java.util.concurrent.CancellationException && root.updateError().isEmpty()
+                && children(root, mark).get("slow.list").read(mark).data().equals("child")
+                && mark.isDirty() && !database.markCleanIfCurrent(mark), "过期读取不应污染控制包页面或吞掉新通知");
+        await(web.read(root, mark));
+        check(children(root, mark).get("slow.list").read(mark).data().equals("finished"), "应可重读最新依赖");
+        confirm(mark);
+
         var held = files.delay("slow.list");
         var late = web.read(root, mark);
         await(held.started);

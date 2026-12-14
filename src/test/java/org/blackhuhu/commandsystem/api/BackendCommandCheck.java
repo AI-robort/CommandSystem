@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
+import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
 import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
@@ -284,13 +285,15 @@ public final class BackendCommandCheck {
         disabled(backend, "discard 1");
         checkModuleKeys(backend, info);
         checkReplacement(backend, info, forward, empty);
-        try (var server = new ServerDatabaseRegistryImpl()) {
+        try (var packs = new PackFixtures("Demo"); var server = new ServerDatabaseRegistryImpl()) {
             UUID player = UUID.randomUUID(), account = UUID.randomUUID();
+            packs.install(server);
+            PackFixtures.connect(server, player);
             server.putAccount(account, empty.with("playerId", player).with("accountId", account));
             var commands = register.create(Side.SERVER, codec, () -> Side.SERVER, () -> server.forPlayer(player));
             commands.init(empty);
-            run(commands, "pack select Demo");
-            check(server.account(account).orElseThrow().getString(ControlPack.ACCOUNT_FIELD).equals("Demo"),
+            run(commands, "pack select custom:Demo");
+            check(server.account(account).orElseThrow().getString(ControlPack.ACCOUNT_FIELD).equals("custom:Demo"),
                     "后端只传包键，宿主绑定决定修改哪个账号");
         }
         checkWatches();

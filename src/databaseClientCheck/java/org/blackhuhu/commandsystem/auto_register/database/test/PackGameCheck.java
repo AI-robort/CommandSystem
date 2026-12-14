@@ -32,7 +32,7 @@ final class PackGameCheck {
     private int step, waited;
     private CompletableFuture<?> check;
     private UUID account;
-    private boolean scrolled;
+    private boolean scrolled, checkedDisabled;
 
     private static Path copy() {
         return DatabasePaths.root().resolve("builtin/commandsystem/skyline");
@@ -64,14 +64,17 @@ final class PackGameCheck {
         // 核实集成服务端也会按当前世界的资源重新导出。
         Files.writeString(copy().resolve("pack.json"), "{}");
         if (!CUSTOM) return;
-        // 只创建包本身。父目录必须由模组初始化完成。
+        // 只创建包本身。ridge 刻意缺少服务端入口，用于验证玩家目录的禁用状态。
         for (String name : java.util.List.of("harbor", "ridge", "雪原 补给")) {
             var folder = Files.createDirectory(root.resolve("custom").resolve(name));
             try (var in = PackGameCheck.class.getResourceAsStream("/custom-fixture/" + name + "/pack.json")) {
                 Files.copy(java.util.Objects.requireNonNull(in, name), folder.resolve("pack.json"));
             }
+            Files.writeString(Files.createDirectories(folder.resolve("client/drone_selector/pages")).resolve("main.html"),
+                    "<template><text text='test'/></template>");
+            if (!name.equals("ridge")) Files.writeString(Files.createDirectory(folder.resolve("server")).resolve("rules.lua"), "return {}");
         }
-        log.accept("CUSTOM_SEED count=3 manifestsOnly=true");
+        log.accept("CUSTOM_SEED count=3 complete=2 clientOnly=1");
     }
 
     PackGameCheck(Minecraft game, Consumer<String> log) {
@@ -99,7 +102,10 @@ final class PackGameCheck {
                     var keys = snapshot.entries().stream().map(ControlPackCatalog.Entry::key).toList();
                     require(keys.equals(java.util.List.of(FIRST, "custom:ridge", SECOND,
                             "resource:commandsystem:frontier", "resource:commandsystem:skyline")), "清单不完整 " + keys);
-                    log.accept("PACK_CUSTOM keys=" + keys);
+                    for (var entry : snapshot.entries()) {
+                        require(entry.selectable() != entry.key().equals("custom:ridge"), "选包资格错误 " + entry.key());
+                    }
+                    log.accept("PACK_CUSTOM keys=" + keys + " clientOnlyDisabled=true");
                 }
                 require(snapshot.entries().stream().anyMatch(e -> e.key().equals(FIRST)) &&
                         snapshot.entries().stream().anyMatch(e -> e.key().equals(SECOND)), "未扫描到待测控制包");
@@ -131,9 +137,21 @@ final class PackGameCheck {
                 log.accept("PACK_OPEN size=" + game.screen.width + "x" + game.screen.height
                         + " lines=" + probe.lines + " clipped=" + probe.clipped);
                 require(onlyScrollClipping(probe), "初始内容被裁剪");
-                click(game, probe, left);
+                click(game, probe, CUSTOM ? probe.lines.indexOf("群山哨站") : left);
             }
             case 2 -> {
+                if (CUSTOM && !checkedDisabled) {
+                    int disabled = probe.lines.indexOf("不可选择");
+                    if (disabled < 0) return false;
+                    float x = probe.centers.get(disabled), y = probe.middleY.get(disabled);
+                    require(!game.screen.mouseClicked(x, y, 0), "客户端单端包未禁用选择按钮");
+                    game.screen.mouseReleased(x, y, 0);
+                    require(DatabaseNetwork.client().accountTag() == null, "单端包触发建号");
+                    log.accept("PACK_CLIENT_ONLY preview=true disabled=true account=false");
+                    checkedDisabled = true;
+                    click(game, probe, probe.lines.indexOf(SECOND_NAME));
+                    return false;
+                }
                 if (!inDetails(probe, SECOND_NAME)) return false;
                 require(snapshot.currentKey().isEmpty(), "预览改变了选包");
                 if (!CUSTOM) {

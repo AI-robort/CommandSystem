@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree;
 
-import net.minecraft.client.gui.components.events.GuiEventListener;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyInput;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyTarget;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.NodeState;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.RenderNode;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.RenderRoot;
@@ -15,7 +16,8 @@ import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 
 /** 每个页面独立持有输入状态。命中只读已发布的几何，伪类由下一次样式更新采纳。 */
-abstract class HtmlInput implements GuiEventListener {
+abstract class HtmlInput implements GuiKeyTarget {
+    private final GuiInputSession actions = new GuiInputSession();
     private volatile WeakReference<SimpleRenderNode> hover = new WeakReference<>(null);
     private volatile WeakReference<SimpleRenderNode> focus = new WeakReference<>(null);
     private volatile Map<Integer, WeakReference<SimpleRenderNode>> pressed = Map.of();
@@ -81,6 +83,8 @@ abstract class HtmlInput implements GuiEventListener {
     }
 
     final void migrate(SimpleRenderRoot next) {
+        try { actions.migrate(next); }
+        catch (RuntimeException failure) { inputError(failure); }
         hover = migrate(next, hover);
         focus = migrate(next, focus);
         var captures = new HashMap<Integer,WeakReference<SimpleRenderNode>>();
@@ -93,7 +97,11 @@ abstract class HtmlInput implements GuiEventListener {
         return new WeakReference<>(node == null ? null : next.version.nodes.get(node.identity()));
     }
 
-    final void clearInput() {
+    final void clearInput() { clearInput(null); }
+
+    private void clearInput(GuiKeyInput cancellation) {
+        try { actions.cancel(cancellation); }
+        catch (RuntimeException failure) { inputError(failure); }
         focused = false;
         var oldHover = hover.get();
         var oldFocus = focus.get();
@@ -117,6 +125,77 @@ abstract class HtmlInput implements GuiEventListener {
 
     @Override public boolean isMouseOver(double x, double y) {
         return dispatch((root, queue) -> hit(root, x, y) != null);
+    }
+
+    static boolean available(SimpleRenderNode node) {
+        if (node == null || "none".equals(node.values().get("pointer-events"))) return false;
+        for (RenderBox box = node; box != null; box = box.parent()) {
+            if (box.frame() == null || box.frame().w() <= 0 || box.frame().h() <= 0) return false;
+            if (box instanceof SimpleRenderNode parent && (parent.closed() || disabled(parent))) return false;
+        }
+        return true;
+    }
+
+    private static void appendPath(List<SimpleRenderNode> path, SimpleRenderNode leaf) {
+        if (!available(leaf)) return;
+        for (RenderBox box = leaf; box != null; box = box.parent()) {
+            if (box instanceof SimpleRenderNode node && !"none".equals(node.values().get("pointer-events"))) {
+                if (path.contains(node)) break;
+                path.add(node);
+            }
+        }
+    }
+
+    @Override public boolean onKeyInput(GuiKeyInput input) {
+        if (input.type() == GuiKeyInput.Type.CANCEL) {
+            clearInput(input);
+            return false;
+        }
+        if (input.type() == GuiKeyInput.Type.TICK && actions.idle()) return false;
+        return dispatch((root, queue) -> {
+            boolean mouse = input.arguments().containsKey("button");
+            int button = mouse ? (int) input.arguments().get("button") : -1;
+            boolean pointerEvent = mouse || input.type() == GuiKeyInput.Type.MOVE || input.type() == GuiKeyInput.Type.PRESS;
+            var leaf = pointerEvent ? pointer(root, queue, input.x(), input.y()) : hover.get();
+            var hoverPath = new ArrayList<SimpleRenderNode>();
+            appendPath(hoverPath, leaf);
+            var route = new ArrayList<>(hoverPath);
+            if (input.type() != GuiKeyInput.Type.TICK) appendPath(route, focus.get());
+            var origin = mouse ? pressed.get(button) : null;
+            if (mouse && input.type() == GuiKeyInput.Type.PRESS) {
+                capture(button, leaf);
+                focus(leaf);
+                focused = leaf != null;
+            }
+            if (mouse && input.type() == GuiKeyInput.Type.RELEASE) capture(button, null);
+            if (actions.input(input, route, hoverPath)) return true;
+            // 已改绑的事件即使没有匹配当前物理键，也不能从原有默认按键再次触发。
+            return switch (input.type()) {
+                case PRESS, REPEAT -> {
+                    if (!mouse) yield fallback(route, "onkeydown", input);
+                    boolean down = fallback(route, "onmousedown", input);
+                    yield fallback(route, "onclick", input) || down;
+                }
+                case RELEASE, DRAG -> {
+                    if (!mouse) yield fallback(route, "onkeyup", input);
+                    if (origin == null) yield false;
+                    var captured = new ArrayList<SimpleRenderNode>();
+                    appendPath(captured, origin.get());
+                    yield fallback(captured, input.type() == GuiKeyInput.Type.DRAG ? "ondrag" : "onmouseup", input);
+                }
+                case MOVE -> fallback(hoverPath, "onmousemove", input);
+                default -> false;
+            };
+        });
+    }
+
+    private static boolean fallback(List<SimpleRenderNode> nodes, String event, GuiKeyInput input) {
+        if (input.isBound("command_system:html." + event)) return false;
+        for (var node : nodes) {
+            var method = node.events().get(event);
+            if (method != null && method.invoke(input.arguments())) return true;
+        }
+        return false;
     }
 
     @Override public void mouseMoved(double x, double y) {
@@ -212,11 +291,7 @@ abstract class HtmlInput implements GuiEventListener {
 
         boolean bubble(SimpleRenderNode node, String key, Object... args) {
             // 热更新可能隐藏了先前聚焦或按下的节点。捕获允许拖出窗口，但不能穿过已禁用的祖先。
-            if (node == null || "none".equals(node.values().get("pointer-events"))) return false;
-            for (RenderBox box = node; box != null; box = box.parent()) {
-                if (box.frame() == null || box.frame().w() <= 0 || box.frame().h() <= 0) return false;
-                if (box instanceof SimpleRenderNode parent && (parent.closed() || disabled(parent))) return false;
-            }
+            if (!available(node)) return false;
             for (RenderBox box = node; box != null; box = box.parent()) {
                 if (box instanceof SimpleRenderNode parent && add(parent, key, args)) return true;
             }

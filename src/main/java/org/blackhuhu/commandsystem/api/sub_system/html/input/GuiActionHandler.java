@@ -7,7 +7,8 @@ package org.blackhuhu.commandsystem.api.sub_system.html.input;
 @FunctionalInterface
 public interface GuiActionHandler {
     /**
-     * 在所属页面的 Lua 线程帧间处理一次投递。首次接手 BEGIN 后，该函数继续收到同一操作的
+     * 在客户端主线程依据已发布节点决定是否消费。HTML 事件经页面入口提交给本端 Lua 调度器，
+     * 不等待脚本返回。首次接手 BEGIN 后，该函数继续收到同一操作的
      * UPDATE 和唯一的 END 或 CANCEL。节点在终态投递完成后释放捕获。
      *
      * @param frame 本次投递的只读快照

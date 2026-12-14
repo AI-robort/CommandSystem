@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.backend.lua;
 
 import net.neoforged.fml.loading.FMLPaths;
+import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWebReader;
@@ -61,16 +62,18 @@ final class LuaFileRuntimeCheck {
                 server.init(empty);
                 var player = UUID.randomUUID();
                 var account = UUID.randomUUID();
+                PackFixtures.install(server, DatabasePaths.root(), "A", "B");
+                PackFixtures.connect(server, player);
                 server.putAccount(account, empty.with("accountId", account).with("playerId", player)
-                        .with(ControlPack.ACCOUNT_FIELD, "A"));
+                        .with(ControlPack.ACCOUNT_FIELD, "custom:A"));
                 var view = server.forPlayer(player);
                 var backend = new BackendRegistryImpl(Side.SERVER, codec, () -> Side.SERVER, () -> view);
                 backend.init(empty);
                 module.init(empty);
                 module.bind(Side.SERVER, backend);
-                var root = DatabasePaths.root().resolve("controlpacks");
+                var root = DatabasePaths.root().resolve("custom");
                 for (String name : List.of("A", "B")) {
-                    Path pack = Files.createDirectories(root.resolve(name));
+                    Path pack = Files.createDirectories(root.resolve(name).resolve("server"));
                     Files.writeString(pack.resolve("main.lua"), MAIN.formatted("one"));
                     Files.writeString(pack.resolve("one.lua"), DEP.formatted(10));
                 }
@@ -86,8 +89,9 @@ final class LuaFileRuntimeCheck {
                     reject(source, "controlPack:one.lua", a.refKey());
                     var otherPlayer = UUID.randomUUID();
                     var otherId = UUID.randomUUID();
+                    PackFixtures.connect(server, otherPlayer);
                     server.putAccount(otherId, empty.with("accountId", otherId).with("playerId", otherPlayer)
-                            .with(ControlPack.ACCOUNT_FIELD, "A"));
+                            .with(ControlPack.ACCOUNT_FIELD, "custom:A"));
                     try (var other = new LuaSession(module, null, null, server.forPlayer(otherPlayer), () -> true)) {
                         reject(other, ENTRY, a.refKey());
                     }
@@ -98,7 +102,7 @@ final class LuaFileRuntimeCheck {
                     done(echo);
                     check(echo.results().size() == 3 && echo.results().get(1).isNil()
                             && echo.results().get(2).toJava().equals(9L), "参数或返回值位置改变");
-                    var pack = root.resolve("A");
+                    var pack = root.resolve("A/server");
                     var version = a.version();
                     Files.writeString(pack.resolve("one.lua"), "import 'main.lua' as root\n");
                     until(server, module, () -> a.updateError() != null && b.updateError() != null, "未拒绝循环导入");
@@ -121,7 +125,7 @@ final class LuaFileRuntimeCheck {
                     Files.writeString(pack.resolve("two.lua"), DEP.formatted(30));
                     until(server, module, () -> b.version() != old, "另一 Ref 的订阅被提前撤销");
                     expect(b, 3, 31);
-                    view.selectControlPack("B");
+                    view.selectControlPack("custom:B");
                     until(server, module, b::isClosed, "换包后旧 Ref 没有失效");
                     reject(source, ENTRY, b.refKey());
                     var fresh = open(source);

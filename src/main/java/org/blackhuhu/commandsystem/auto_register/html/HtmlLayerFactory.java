@@ -21,7 +21,7 @@ public final class HtmlLayerFactory implements HtmlPage.Factory {
         String path = data.getString("html.path");
         if (path.isBlank()) throw new IllegalArgumentException("缺少 html.path");
         if (path.indexOf(':') <= 0) throw new IllegalArgumentException("html.path 需要完整文件键 " + path);
-        var initial = data.get("html.data").isPresent() ? data.getObject("html.data") : data.without("html");
+        var initial = data.get("html.data").isPresent() ? data.getObject("html.data") : data.without("html").without(GuiVM.KEYBINDINGS);
         store.attach(context, initial);
         try {
             var page = new HtmlPageImpl(module, context, database, web, path, store);

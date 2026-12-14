@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLPaths;
+import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
@@ -76,11 +77,12 @@ public final class FileRootCheck {
                 Files.writeString(root.resolve("../outside.txt"), "outside");
                 Files.writeString(Files.createDirectories(root.resolve("panel_files/ui")).resolve("main.txt"), "old");
                 for (String name : new String[]{"A", "B"}) {
-                    Path pack = Files.createDirectories(root.resolve("controlpacks").resolve(name));
+                    Path pack = Files.createDirectories(root.resolve("custom").resolve(name).resolve("server"));
                     Files.writeString(Files.createDirectories(pack.resolve("pages")).resolve("main.html"), name);
                     Files.writeString(pack.resolve("shared.txt"), "identical");
                     Files.writeString(pack.resolve(name + ".txt"), name);
                 }
+                PackFixtures.install(server, root, "A", "B", "bridge");
                 ordinaryFiles(local, root);
                 independentRoots(local, root);
                 pathPreload(server);
@@ -188,14 +190,15 @@ public final class FileRootCheck {
                     return EMPTY.with("body", body);
                 });
         UUID player = UUID.randomUUID(), account = UUID.randomUUID();
+        PackFixtures.connect(server, player);
         server.putAccount(account, EMPTY.with("playerId", player).with("accountId", account)
-                .with(ControlPack.ACCOUNT_FIELD, "A"));
+                .with(ControlPack.ACCOUNT_FIELD, "custom:A"));
         var db = server.forPlayer(player);
         db.get(ControlPack.KEY, ControlPack.class).orElseThrow();
         check(get(warmed).equals("A"), "内建文件来源首次就绪时应从当前授权包预热");
         check(get(db.read(PAGE, EMPTY)).getString("body").equals("A") && calls.get() == 1,
                 "具体路径与目录预热共用同一份结果");
-        db.selectControlPack("B");
+        db.selectControlPack("custom:B");
         check(get(db.read(PAGE, EMPTY)).getString("body").equals("B") && calls.get() == 2,
                 "换包复用路径规则，不能复用原包的同名内容");
     }
@@ -211,8 +214,9 @@ public final class FileRootCheck {
         server.registerDatabaseMethod(FileWeb.KEY, () -> FileWebImpl.class);
         server.attachFileWeb(new FileWebRuntime(suffix -> suffix.equals("html") ? html : null));
         UUID player = UUID.randomUUID(), account = UUID.randomUUID();
+        PackFixtures.connect(server, player);
         server.putAccount(account, EMPTY.with("playerId", player).with("accountId", account)
-                .with(ControlPack.ACCOUNT_FIELD, "A"));
+                .with(ControlPack.ACCOUNT_FIELD, "custom:A"));
         var db = server.forPlayer(player);
         var web = db.get(FileWeb.KEY, FileWebReader.class).orElseThrow();
         var dirty = new DirtyMarkTransfer();
@@ -220,7 +224,7 @@ public final class FileRootCheck {
         check(old.read(dirty).data().equals("A") && get(web.retainRoot(PAGE, dirty)) == old,
                 "重复持有同一个 A 包入口");
 
-        db.selectControlPack("B");
+        db.selectControlPack("custom:B");
         check(dirty.isDirty() && !db.markCleanIfCurrent(dirty) && web.getNode(PAGE).isEmpty(),
                 "换包后所有旧持有失效，旧图不能用于置净");
         reject(() -> web.read(old, dirty));
@@ -242,11 +246,12 @@ public final class FileRootCheck {
     private static void qualifiedImports(ServerDatabaseRegistryImpl server, Path root) throws Exception {
         var player = UUID.randomUUID();
         var account = UUID.randomUUID();
+        PackFixtures.connect(server, player);
         server.putAccount(account, EMPTY.with("playerId", player).with("accountId", account)
-                .with(ControlPack.ACCOUNT_FIELD, "bridge"));
+                .with(ControlPack.ACCOUNT_FIELD, "custom:bridge"));
         var db = server.forPlayer(player);
         var web = db.get(FileWeb.KEY, FileWebReader.class).orElseThrow();
-        Path pack = Files.createDirectories(root.resolve("controlpacks/bridge"));
+        Path pack = Files.createDirectories(root.resolve("custom/bridge/server"));
         Path shared = Files.createDirectories(root.resolve("shared"));
         Files.writeString(root.resolve("panel_files/shell.html"), ">controlPack:main.html");
         Files.writeString(root.resolve("panel_files/private.html"), "private");
@@ -305,7 +310,7 @@ public final class FileRootCheck {
             } catch (IllegalArgumentException expected) { }
         }
 
-        db.selectControlPack("B");
+        db.selectControlPack("custom:B");
         check(mixed.isDirty() && web.getNode("testUI:shell.html").isEmpty(), "普通入口中的旧包依赖没有失效");
         check(!independent.isDirty() && sharedNode.read(independent).data().equals(">./leaf.html"), "切包污染了独立配置图");
         reject(() -> web.read(shell, mixed));
@@ -326,6 +331,7 @@ public final class FileRootCheck {
     private static void controlPacks(ServerDatabaseRegistryImpl server, Path root) throws Exception {
         UUID player = UUID.randomUUID(), first = UUID.randomUUID(), second = UUID.randomUUID();
         var account = EMPTY.with("playerId", player).with("accountId", first);
+        PackFixtures.connect(server, player);
         server.putAccount(first, account);
         var db = server.forPlayer(player);
         var files = db.fileRoot(ControlPack.KEY);
@@ -336,14 +342,14 @@ public final class FileRootCheck {
         reject(() -> db.readFile(PAGE, null));
         reject(() -> db.bakeFile(SHARED, new Recipe(), null));
 
-        var a = account.with(ControlPack.ACCOUNT_FIELD, "A");
-        var b = account.with(ControlPack.ACCOUNT_FIELD, "B");
+        var a = account.with(ControlPack.ACCOUNT_FIELD, "custom:A");
+        var b = account.with(ControlPack.ACCOUNT_FIELD, "custom:B");
         server.putAccount(first, a);
         var stampA = files.stamp();
         check(!stampA.same(unbound), "首次选包应更新根目录代次");
         checkPack(files, "A");
         for (String path : new String[]{"../B/pages/main.html", "../../ui/main.txt",
-                root.resolve("controlpacks/A/pages/main.html").toAbsolutePath().toString()}) {
+                root.resolve("custom/A/server/pages/main.html").toAbsolutePath().toString()}) {
             reject(() -> db.readFile("controlPack:" + path, null));
         }
         var dirty = new DirtyMarkTransfer();
@@ -395,24 +401,24 @@ public final class FileRootCheck {
         product(next, 1);
         var mark = new DirtyMarkTransfer();
         check(text(get(next.readFile(PAGE, mark))).equals("B"), "第二个账号使用自己的控制包");
-        Files.writeString(root.resolve("controlpacks/B/pages/main.html"), "B changed");
+        Files.writeString(root.resolve("custom/B/server/pages/main.html"), "B changed");
         awaitChange(server, mark);
         check(text(get(next.readFile(PAGE, mark))).equals("B changed"), "主表轮询应转发至当前账号");
         confirm(next, mark);
         var pack = next.get(ControlPack.KEY, ControlPack.class).orElseThrow();
-        next.selectControlPack("B");
-        check(!mark.isDirty() && pack.currentKey().orElseThrow().equals("B"), "重复选包不中断已有监听");
+        next.selectControlPack("custom:B");
+        check(!mark.isDirty() && pack.currentKey().orElseThrow().equals("custom:B"), "重复选包不中断已有监听");
         next.selectControlPack(null);
         check(mark.isDirty() && pack.currentKey().isEmpty(), "清除选择后原包监听置脏，现有视图同步更新");
         reject(() -> pack.readFile("pages/main.html", mark));
-        next.selectControlPack("A");
+        next.selectControlPack("custom:A");
         check(text(get(pack.readFile("pages/main.html", mark))).equals("A"), "原视图只向新包读取");
         confirm(next, mark);
     }
 
     private static void checkPack(FileRoot root, String name) throws Exception {
         var files = get(root.files());
-        check(root.available() && files.equals(List.of(name + ".txt", "pages/main.html", "shared.txt")),
+        check(root.available() && files.equals(List.of(name + ".txt", "pages/main.html", "rules.lua", "shared.txt")),
                 "只返回当前包排序后的相对文件键 " + name);
         try {
             files.removeFirst();

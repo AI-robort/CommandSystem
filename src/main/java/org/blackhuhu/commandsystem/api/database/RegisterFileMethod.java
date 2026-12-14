@@ -43,6 +43,24 @@ public @interface RegisterFileMethod {
     /** 需要在本层额外创建的直属目录，规则同 {@link RegisterDatabase#folders()}，仅适用于磁盘根。 */
     String[] folders() default {};
 
-    /** 本项装配端。COMMON 在两端分别装配，不向对端暴露本地文件。 */
+    /**
+     * 本项装配端，同时决定控制包检查的文件范围。CLIENT 对应 client/，SERVER 对应 server/。
+     * COMMON 在两端分别选版、装配和检查，只使用各端自己的文件处理方法，不向对端暴露本地文件。
+     */
     Side side();
+
+    /**
+     * 该项是否为所属端的必需项。只参与 controlPack 根下的资格判断，包括多级子项。
+     * 各层独立声明，父子之间只继承目录。省略时允许缺少本项，其他文件根的读取和建目录规则不变。
+     *
+     * <p>以本端胜出的注册键为单位。将 {@link RegistrationPath#directory()} 与本项声明的
+     * {@link DataGetter#key()} 文件模板合并，用实际读取的匹配顺序判断归属。
+     * 该端至少一个合法文件命中本项即满足。不同必需项必须分别满足。
+     * 空目录、普通业务查询、子项的文件和未命中模板的文件均不计入。
+     * 必需项在其胜出端没有可用文件模板时，注册桥应报告注册键和端并拒绝该声明。
+     *
+     * <p>服务端仅根据注册元数据和文件条目检查资格，不执行读取方法或触发预热。
+     * 具体规则见 {@link org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog}。
+     */
+    boolean required() default false;
 }

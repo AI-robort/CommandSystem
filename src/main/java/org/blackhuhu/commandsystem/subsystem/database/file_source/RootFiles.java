@@ -39,6 +39,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     private static final class Tracked {
         final Map<DirtyMarkTransfer, Listener> marks = new WeakHashMap<>();
         FileSources.Entry entry;
+        Path watchPath;
         int pending;
         boolean loaded;
     }
@@ -51,7 +52,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     private final Cache cache;
     private final FileWatcherImpl watcher = new FileWatcherImpl();
     private final Map<String, Tracked> tracked = new HashMap<>();
-    private final Map<Path, Tracked> watched = new HashMap<>();
+    private final Map<Path, Set<Tracked>> watched = new HashMap<>();
     private volatile boolean closed;
 
     public static String packName(String name) {
@@ -87,21 +88,19 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
 
     public RootFiles(CacheImpl cache, String key, String selected, GameResources resources) {
         this.key = key;
-        pack = ControlPack.KEY.equals(key) ? packName(selected) : null;
-        var resourcePack = GameResources.pack(pack);
-        var remote = resources.remote(pack);
-        transferred = remote == null ? null : new TransferredFiles(pack, remote, cache);
+        var requested = ControlPack.KEY.equals(key) ? packName(selected) : null;
+        var remote = resources.remote(requested);
         var index = resources.packs();
-        boolean indexed = pack != null && index != null && index.contains(pack);
-        boolean mounted = GameResources.source(key) || resourcePack != null;
-        boolean fixed = GameResources.BUILTIN.equals(key) || resourcePack != null && pack.startsWith(GameResources.BUILTIN + ":");
+        boolean indexed = index != null && index.selectable(requested);
+        // 历史键和本机同名文件都不能代替当前服务端的正式授权。
+        pack = indexed || remote != null ? requested : null;
+        transferred = remote == null ? null : new TransferredFiles(pack, remote, cache);
         if (indexed) files = new FileSources(resources.new Mount(pack));
-        else if (remote != null || pack != null && pack.startsWith("custom:")) files = null;
-        else if (mounted) files = new FileSources(resources.new Mount(fixed, resourcePack));
-        else files = pack != null ? FileSources.openPack(DatabasePaths.root(), pack) : null;
+        else if (GameResources.source(key)) files = new FileSources(resources.new Mount(GameResources.BUILTIN.equals(key)));
+        else files = null;
         stamp = revision();
         this.cache = cache.observed(() -> {}, this::live);
-        if (indexed || mounted && !fixed && remote == null) resources.subscribe(this);
+        if (indexed || GameResources.RESOURCE.equals(key)) resources.subscribe(this);
     }
 
     private static Stamp revision() {
@@ -201,7 +200,11 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
         if (--file.pending == 0 && !file.loaded) {
             tracked.remove(path, file);
             if (file.entry != null) {
-                if (file.entry.path() != null && watched.remove(file.entry.path(), file)) watcher.unwatch(file.entry.path());
+                var group = watched.get(file.watchPath);
+                if (group != null && group.remove(file) && group.isEmpty()) {
+                    watched.remove(file.watchPath);
+                    watcher.unwatch(file.watchPath);
+                }
                 file.entry.forget();
             }
         }
@@ -210,17 +213,20 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     private FileSources.Entry prepare(String path, Tracked file) {
         check();
         var entry = files.source(fullKey(path));
+        var watchPath = entry.path();
         synchronized (this) {
             check();
             if (file.entry == null) {
-                if (entry.path() != null) {
+                if (watchPath != null) {
                     try {
-                        watcher.watch(entry.path());
+                        watcher.watch(watchPath);
                     } catch (IOException failure) {
                         entry.forget();
                         throw new UncheckedIOException(failure);
                     }
-                    watched.put(entry.path(), file);
+                    // 同一 ZIP 的多个已读条目共用外层文件监听。
+                    file.watchPath = watchPath;
+                    watched.computeIfAbsent(watchPath, ignored -> new HashSet<>()).add(file);
                 }
                 file.entry = entry;
             }
@@ -240,10 +246,10 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
         synchronized (this) {
             if (closed) return;
             for (Path path : watcher.poll()) {
-                var file = watched.get(path);
-                if (file == null) continue;
-                file.entry.invalidate();
-                changed.addAll(file.marks.keySet());
+                for (var file : watched.getOrDefault(path, Set.of())) {
+                    file.entry.invalidate();
+                    changed.addAll(file.marks.keySet());
+                }
             }
         }
         changed.forEach(DirtyMarkTransfer::markDirty);

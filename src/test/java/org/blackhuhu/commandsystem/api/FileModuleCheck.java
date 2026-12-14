@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLPaths;
+import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
@@ -138,9 +139,10 @@ final class FileModuleCheck {
                 bridge.install(Side.SERVER, server);
                 server.init(EMPTY);
                 Path root = game.resolve("config/command_system");
-                for (String folder : new String[]{"local_files/pages", "controlpacks/A/pages", "controlpacks/B/pages"}) {
+                for (String folder : new String[]{"local_files/pages", "custom/A/server/pages", "custom/B/server/pages"}) {
                     Files.writeString(Files.createDirectories(root.resolve(folder)).resolve("main.html"), folder);
                 }
+                PackFixtures.install(server, root, "A", "B");
                 var db = account(server);
                 lifecycle(db);
                 packs(db);
@@ -159,8 +161,9 @@ final class FileModuleCheck {
 
     private static ServerDatabaseRegistry account(ServerDatabaseRegistryImpl server) {
         UUID player = UUID.randomUUID(), account = UUID.randomUUID();
+        PackFixtures.connect(server, player);
         server.putAccount(account, EMPTY.with("playerId", player).with("accountId", account)
-                .with(ControlPack.ACCOUNT_FIELD, "A"));
+                .with(ControlPack.ACCOUNT_FIELD, "custom:A"));
         return server.forPlayer(player);
     }
 
@@ -199,7 +202,7 @@ final class FileModuleCheck {
         var root = db.get(ControlPack.KEY, ControlPack.class).orElseThrow();
         var a = get(WARMED);
         String path = "controlPack:pages/main.html";
-        check(get(db.read(path, EMPTY)).getString("body").equals("controlpacks/A/pages")
+        check(get(db.read(path, EMPTY)).getString("body").equals("custom/A/server/pages")
                 && a.calls.get() == 1 && root.get("ui", Module.class).orElseThrow() == a && CREATED.get() == before + 1,
                 "父项预热仅创建匹配文件的子项，按需读取与直接查询复用它");
         var refreshed = new AtomicReference<CompletionStage<DataObject>>();
@@ -208,11 +211,11 @@ final class FileModuleCheck {
         var pending = db.read("controlPack:pending", EMPTY);
         try {
             check(!pending.toCompletableFuture().isDone(), "旧包请求应仍在运行");
-            db.selectControlPack("B");
+            db.selectControlPack("custom:B");
             check(dirty.isDirty() && refreshed.get() != null, "切换控制包应通知旧包的监听者");
             var b = (PackUi) root.get("ui", Module.class).orElseThrow();
             check(get(refreshed.get()).getInt("instance") == b.id && b != a, "回调立即发起的读取应复用新包子项");
-            check(get(db.read(path, EMPTY)).getString("body").equals("controlpacks/B/pages")
+            check(get(db.read(path, EMPTY)).getString("body").equals("custom/B/server/pages")
                     && db.get(ControlPack.KEY, ControlPack.class).orElseThrow().get("ui", Module.class).orElseThrow() != a,
                     "换包后同名文件和子项应来自新包");
         } finally {
@@ -243,7 +246,7 @@ final class FileModuleCheck {
             while (!requests.isEmpty()) session.receive(CODEC.decode(requests.remove()));
             check(old.statusCalls == 1 && !status.toCompletableFuture().isDone() && !config.toCompletableFuture().isDone(),
                     "旧包的同步读取已执行，两个请求都尚未交付");
-            db.selectControlPack("A");
+            db.selectControlPack("custom:A");
             session.tick();
             reject(status);
             check(get(config).getString("name").equals("main"), "换包不能中断配置根的在途请求");

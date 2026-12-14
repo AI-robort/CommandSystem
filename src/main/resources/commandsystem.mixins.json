@@ -6,9 +6,15 @@
   "mixins": [
     "lua.LuaStateMixin",
     "lua.LuaThreadMixin",
-    "lua.AccessMixin"
+    "lua.AccessMixin",
+    "drone.ChunkMapMixin",
+    "drone.PlayerChunkSenderMixin",
+    "drone.TrackedEntityMixin"
   ],
   "client": [
+    "drone.CameraMixin",
+    "drone.GameRendererMixin",
+    "drone.LevelRendererMixin"
   ],
   "injectors": {
     "defaultRequire": 1

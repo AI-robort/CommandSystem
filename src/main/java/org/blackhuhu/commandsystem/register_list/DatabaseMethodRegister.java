@@ -17,6 +17,7 @@ import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog.Registration;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
@@ -60,7 +61,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     private static final MethodType FILE_TYPE = MethodType.methodType(DataObject.class, FileSource.Snapshot.class);
     private static final Type CHILD = Type.getType(RegisterFileMethod.class);
 
-    private record Declaration(Side side, String parent, String folder, List<String> folders) {}
+    private record Declaration(Side side, String parent, String folder, List<String> folders, boolean required) {}
 
     private static final class Declarations {
         final Map<String, VersionManager.Entry<Declaration>> entries = new LinkedHashMap<>();
@@ -93,6 +94,8 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
 
     private final Tables client = new Tables("client/database");
     private final Tables server = new Tables("server/database");
+    // 独立服保留客户端控制包的声明，绝不把这张表装配进数据库或用于建目录。
+    private final Tables clientMetadata = new Tables("client/database");
 
     @Override
     public void register(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
@@ -114,10 +117,37 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
         }
         List<String> folders = ((List<?>) values.getOrDefault("folders", List.of())).stream()
                 .map(String.class::cast).toList();
-        var declaration = new Declaration(side, parent, (String) values.getOrDefault("folder", ""), folders);
+        var declaration = new Declaration(side, parent, (String) values.getOrDefault("folder", ""), folders,
+                Boolean.TRUE.equals(values.get("required")));
         var entry = new VersionManager.Entry<>(version, modId, data.clazz().getClassName(), declaration);
-        if (side != Side.SERVER && dist == Dist.CLIENT) client.register(root, key, entry);
+        if (side != Side.SERVER) {
+            if (dist == Dist.CLIENT) client.register(root, key, entry);
+            else if (ControlPack.KEY.equals(root == null ? key : root)) clientMetadata.register(root, key, entry);
+        }
         if (side != Side.CLIENT) server.register(root, key, entry);
+    }
+
+    /** 使用与本地读取相同的选版、父路径、签名和冲突检查。仅导出元数据，不解析模块类型。 */
+    public List<Registration> controlPackRegistrations() {
+        var result = new ArrayList<Registration>();
+        collectControlPack(clientMetadata.stores.entries.isEmpty() && clientMetadata.children.isEmpty()
+                ? client : clientMetadata, Side.CLIENT, result);
+        collectControlPack(server, Side.SERVER, result);
+        return List.copyOf(result);
+    }
+
+    private void collectControlPack(Tables tables, Side side, List<Registration> result) {
+        var paths = new HashMap<List<String>, String>();
+        for (Plan item : plans(tables).getOrDefault(ControlPack.KEY, List.of())) {
+            var plan = item.select(side, paths);
+            if (plan.child == null) continue;
+            var templates = plan.getters.values().stream().filter(g -> FILE_TYPE.equals(g.type))
+                    .map(g -> g.key.substring(ControlPack.KEY.length() + 1)).toList();
+            boolean required = plan.entry.declaration().required;
+            if (!templates.isEmpty()) result.add(new Registration(plan.child, side, required, templates));
+            else if (required) throw new IllegalArgumentException(
+                    "控制包必需项缺少文件处理模板 " + side + " / " + plan.child);
+        }
     }
 
     public void install(Side side, DatabaseRegistryImpl registry) {
@@ -159,7 +189,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
         tables.stores.entries.forEach((root, entry) -> {
             var children = tables.children.get(root);
             var group = new ArrayList<Plan>();
-            Plan first = scan(loader, root, null, entry, children == null ? null : FileDatabase.class, null, "");
+            Plan first = scan(loader, tables == server, root, null, entry, children == null ? null : FileDatabase.class, null, "");
             group.add(first);
             String base = DatabasePaths.relative(first.directory);
             if (children != null) {
@@ -173,7 +203,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
                 for (int i = 0; i < group.size(); i++) {
                     Plan parent = group.get(i);
                     for (String key : branches.getOrDefault(parent.child == null ? "" : parent.child, List.of())) {
-                        group.add(scan(loader, root, key, children.entries.get(key), Module.class, parent.directory, base));
+                        group.add(scan(loader, tables == server, root, key, children.entries.get(key), Module.class, parent.directory, base));
                     }
                 }
                 if (group.size() != children.entries.size() + 1)
@@ -219,7 +249,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
         });
     }
 
-    private Plan scan(ClassLoader loader, String root, String child, VersionManager.Entry<Declaration> entry,
+    private Plan scan(ClassLoader loader, boolean serverTable, String root, String child, VersionManager.Entry<Declaration> entry,
                       Class<?> required, RegistrationPath parent, String base) {
         String path = entry.member().replace('.', '/') + ".class";
         try (var stream = loader.getResourceAsStream(path)) {
@@ -246,7 +276,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             // 磁盘根自身的目录只参与定位。子项的文件模板只需要根内相对路径。
             String relative = child == null ? "" : location.substring(base.length());
             var physical = physicalDirectories(root, child, declaration, directory, location, virtual);
-            var getters = declarations(node, root, declaration.side, relative);
+            var getters = declarations(node, root, declaration.side, relative, serverTable);
             // 子模块只接收快照，文件能力由父根提供。独立存储仍需自行实现 FileSource。
             if (required == null && getters.values().stream().anyMatch(getter -> FILE_TYPE.equals(getter.type))) {
                 required = FileSource.class;
@@ -370,7 +400,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     }
 
     /** 先完成整类校验，再登记存储和入口，避免无效方法留下半套声明。 */
-    private Map<List<String>, Getter> declarations(ClassNode node, String moduleKey, Side storageSide, String folder) {
+    private Map<List<String>, Getter> declarations(ClassNode node, String moduleKey, Side storageSide, String folder, boolean serverTable) {
         if ((node.access & ACC_ABSTRACT) != 0 || node.methods.stream()
                 .noneMatch(method -> method.name.equals("<init>") && method.desc.equals("()V"))) {
             throw new IllegalArgumentException("存储须为具有无参构造器的具体类");
@@ -394,6 +424,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             if (!getter.allowedOn(storageSide)) {
                 throw new IllegalArgumentException("读取方法与存储类归属端不兼容 " + method.name);
             }
+            if (serverTable != (getter.side != Side.CLIENT)) continue;
             var shape = PathTree.shape(getter.key.substring(moduleKey.length() + 1));
             Getter previous = getters.putIfAbsent(shape, getter);
             if (previous != null) {

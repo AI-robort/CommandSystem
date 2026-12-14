@@ -65,6 +65,12 @@ public final class Skin implements Module {
 
 读取 `controlPack:pages/themes/blue.css` 时，按 `controlPack → html → skin` 初始化。目录名进入相对文件键，注册键用于选版、查找和释放。普通业务键保持原样。异步工作结束前整条调用链保持占用，空闲释放从叶到根执行。换包只使旧包的子项、文件请求和监听失效。
 
+### 控制包的必需项
+
+在已有的 `@RegisterFileMethod` 上加 `required = true` 即可将注册项列为所属端的必需项。默认值为 `false`。所属端直接沿用 `side`，文件入口沿用目录继承和文件类型的 `@DataGetter` 模板。父子项的必需性互不继承。这个标记不影响普通文件数据库的目录创建和读取。
+
+服务端按各端胜出的注册声明计算[控制包使用资格](../sub_system/control_pack/selection/README.md#注册项与使用资格)。独立服也需要客户端的路径声明，但不构造客户端业务实例。
+
 ## 启动和改写目录
 
 注册桥先按逻辑端、根键和下属键选版，再按父子关系解析 [RegistrationPath](RegistrationPath.java)。上级可以晚于下级登记。父项缺失、父项成环、目录越界、同一根内的读取模板冲突都会拒绝装配。创建目录前验证整组声明，不实例化业务类。重复初始化只补齐缺失目录，不覆盖已有内容。

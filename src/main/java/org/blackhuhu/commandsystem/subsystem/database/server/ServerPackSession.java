@@ -21,13 +21,18 @@ import static org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.*;
 final class ServerPackSession implements AutoCloseable {
     private record Access(String key, String root, UUID preview, long version) {}
     private record Target(Access access, String path) {}
-    private record Request(Access access, long start, CompletableFuture<DataObject> result) {}
-    private record Version(UUID identity, UUID id, String hash) {}
+    private record Request(Target target, long start, CompletableFuture<Reply> result) {}
+    private record Reply(DataObject data, String hash, long size) {}
+    private record Version(UUID identity, UUID id, String hash) {
+        Version invalidate() { return new Version(identity, null, null); }
+    }
 
     private final DataObjectCodec codec;
     private final Consumer<DataObject> send;
     private final Map<Long, Request> requests = new HashMap<>();
     private final Map<UUID, Access> previews = new HashMap<>();
+    private final Set<Path> replaced = new HashSet<>();
+    private final Set<Target> notifyNextTick = new HashSet<>();
     private final Map<Target, Path> watches = new HashMap<>();
     private final Map<Target, Version> versions = new LinkedHashMap<>();
     private FileWatcherImpl watcher = new FileWatcherImpl();
@@ -60,7 +65,7 @@ final class ServerPackSession implements AutoCloseable {
                     || requests.size() >= MAX_PENDING) throw new SecurityException();
             if (op.equals("pack.preview")) {
                 String key = message.getString("key");
-                if (previews.size() >= 32 || !index.contains(key)) throw new SecurityException();
+                if (previews.size() >= 32 || !index.visible(key)) throw new SecurityException();
                 var ticket = UUID.randomUUID();
                 previews.put(ticket, new Access(key, ControlPackPreview.ROOT, ticket, 0));
                 reply(id, codec.builder().put("preview", ticket).build());
@@ -77,7 +82,7 @@ final class ServerPackSession implements AutoCloseable {
                     return;
                 }
             } else {
-                if (tag.account() == null || pack.key() == null || !index.contains(pack.key())
+                if (tag.account() == null || pack.key() == null || !index.selectable(pack.key())
                         || pack.version() != message.getLong("packVersion")) throw new SecurityException();
                 access = new Access(pack.key(), ControlPack.CLIENT_ROOT, null, pack.version());
             }
@@ -97,25 +102,22 @@ final class ServerPackSession implements AutoCloseable {
             }
             var catalog = index;
             Version before = versions.get(target);
-            if (op.equals("pack.read") && (before == null || !before.id.equals(message.get("revision", UUID.class))))
+            if (op.equals("pack.read") && (before == null || !message.get("revision", UUID.class).equals(before.id)))
                 throw new SecurityException();
             var future = CompletableFuture.supplyAsync(() -> {
                 try {
-                    if (op.equals("pack.files")) return codec.builder().put("files",
-                            catalog.files(access.key, access.root)).build();
+                    if (op.equals("pack.files")) return new Reply(codec.builder().put("files",
+                            catalog.files(access.key, access.root)).build(), null, 0);
                     byte[] bytes = catalog.read(access.key, access.root, path);
                     String hash = Hashing.sha256().hashBytes(bytes).toString();
                     if (op.equals("pack.read")) {
                         if (!hash.equals(before.hash)) throw new IllegalStateException("文件已变化");
-                        return codec.builder().put("bytes", bytes).build();
+                        return new Reply(codec.builder().put("bytes", bytes).build(), null, 0);
                     }
-                    var version = before != null && hash.equals(before.hash) ? before
-                            : new Version(before == null ? UUID.randomUUID() : before.identity, UUID.randomUUID(), hash);
-                    return codec.builder().put("path", path).put("fileId", version.identity).put("revision", version.id)
-                            .put("size", (long) bytes.length).put("sha256", hash).build();
+                    return new Reply(null, hash, bytes.length);
                 } catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
             }, task -> Thread.ofVirtual().name("control-pack-file").start(task));
-            requests.put(id, new Request(access, System.nanoTime(), future));
+            requests.put(id, new Request(target, System.nanoTime(), future));
         } catch (RuntimeException | IOException failure) { reply(id, null); }
     }
 
@@ -127,36 +129,62 @@ final class ServerPackSession implements AutoCloseable {
 
     void tick() {
         if (index == null) return;
-        var changed = watcher.poll();
+        replaced.clear();
+        var changed = watcher.poll(replaced);
+        if (changed.isEmpty() && notifyNextTick.isEmpty() && requests.isEmpty()) return;
+        Set<Target> invalidated = changed.isEmpty() ? Set.of() : new HashSet<>();
         if (!changed.isEmpty()) watches.forEach((target, file) -> {
             if (file == null || !changed.contains(file)) return;
-            versions.remove(target);
+            // Windows 替换文件时可能继承旧创建时间，以监听到的移入、移出事件判断身份。
+            if (replaced.contains(file)) versions.remove(target);
+            else versions.computeIfPresent(target, (key, version) -> version.invalidate());
+            invalidated.add(target);
+        });
+        // Windows 的一次覆盖保存可能在相邻两轮分别报告移出和移入。立即使旧版本失效，
+        // 首次通知放到下一轮合并后发送，持续写入时也不会无限推迟。
+        for (var target : notifyNextTick) {
             var packet = tag.message(codec, "pack.dirty").put("path", target.path)
                     .put("packVersion", target.access.version);
             if (target.access.preview != null) packet.put("preview", target.access.preview);
             send.accept(packet.build());
-        });
+        }
         var iterator = requests.entrySet().iterator();
         while (iterator.hasNext()) {
             var item = iterator.next();
             var request = item.getValue();
+            // 在途旧版本不得在置脏后重新获得读取凭据。
+            if (invalidated.contains(request.target)) {
+                iterator.remove();
+                reply(item.getKey(), null);
+                continue;
+            }
             if (!request.result.isDone() && System.nanoTime() - request.start < TIMEOUT) continue;
             iterator.remove();
-            DataObject data = null;
-            if (request.result.isDone() && !request.result.isCompletedExceptionally()) {
-                data = request.result.join();
-                if (data.get("revision").isPresent()) {
-                    var key = new Target(request.access, data.getString("path"));
-                    if (versions.size() >= MAX_SUBSCRIPTIONS * 2) versions.remove(versions.keySet().iterator().next());
-                    versions.put(key, new Version(data.get("fileId", UUID.class), data.get("revision", UUID.class),
-                            data.getString("sha256")));
+            Reply result = null;
+            if (request.result.isDone() && !request.result.isCompletedExceptionally()) result = request.result.join();
+            DataObject data = result == null ? null : result.data;
+            if (result != null && result.hash != null) {
+                if (versions.size() >= MAX_SUBSCRIPTIONS * 2 && !versions.containsKey(request.target)) {
+                    // 持续监听的文件保留身份。监听数上限只有版本容量的一半。
+                    versions.keySet().stream().filter(key -> !watches.containsKey(key)).findFirst().ifPresent(versions::remove);
                 }
+                // 在服务端主线程确定文件身份，让同一版本的并发请求共享一份读取凭据。
+                String resultHash = result.hash;
+                var version = versions.compute(request.target, (key, old) ->
+                        old != null && resultHash.equals(old.hash) ? old : new Version(
+                                old == null ? UUID.randomUUID() : old.identity, UUID.randomUUID(), resultHash));
+                data = codec.builder().put("path", request.target.path).put("fileId", version.identity)
+                        .put("revision", version.id).put("size", result.size).put("sha256", version.hash).build();
             }
             reply(item.getKey(), data);
         }
+        if (!invalidated.isEmpty()) invalidated.removeAll(notifyNextTick);
+        notifyNextTick.clear();
+        notifyNextTick.addAll(invalidated);
     }
 
     private void unwatch(Target target) {
+        notifyNextTick.remove(target);
         var old = watches.remove(target);
         if (old != null && !watches.containsValue(old)) watcher.unwatch(old);
     }
@@ -165,7 +193,7 @@ final class ServerPackSession implements AutoCloseable {
         versions.keySet().removeIf(t -> Objects.equals(ticket, t.access.preview));
         for (var target : List.copyOf(watches.keySet()))
             if (Objects.equals(ticket, target.access.preview)) unwatch(target);
-        requests.values().removeIf(r -> Objects.equals(ticket, r.access.preview));
+        requests.values().removeIf(r -> Objects.equals(ticket, r.target.access.preview));
     }
 
     @Override public void close() {
@@ -173,6 +201,8 @@ final class ServerPackSession implements AutoCloseable {
         previews.clear();
         versions.clear();
         watches.clear();
+        notifyNextTick.clear();
+        replaced.clear();
         watcher.close();
     }
 }

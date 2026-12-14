@@ -54,7 +54,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 @EventBusSubscriber(modid = Commandsystem.MODID, value = Dist.CLIENT)
 public final class DatabaseClientCheck {
     private enum Step {
-        TITLE, WORLD, PACK_SCREEN, BIND, NESTED, CHAIN, REBUILD, PACK, PACK_READ, UNPACK,
+        TITLE, WORLD, KEYS, DRONE, PACK_SCREEN, BIND, NESTED, CHAIN, REBUILD, PACK, PACK_READ, UNPACK,
         PRELOAD, READ, DIRTY, REFRESH, REMOTE, SIGNAL, VERIFY, LUA_FILES, HTML, DASHBOARD, BAKE_HUD, IMPORTS, STOP
     }
 
@@ -79,6 +79,18 @@ public final class DatabaseClientCheck {
     private static BakeHudGameCheck hud;
     private static ImportGameCheck imports;
     private static PackGameCheck packCheck;
+    private static DroneGameCheck drone;
+    private static KeyBindingsGameCheck keys;
+
+    @SubscribeEvent
+    public static void levelFrame(net.neoforged.neoforge.client.event.RenderLevelStageEvent event) {
+        if (step == Step.DRONE) drone.frame(event);
+    }
+
+    @SubscribeEvent
+    public static void living(net.neoforged.neoforge.client.event.RenderLivingEvent.Post<?, ?> event) {
+        if (step == Step.DRONE) drone.living(event);
+    }
 
     @SubscribeEvent
     public static void observeBakeHud(net.neoforged.neoforge.client.event.RenderGuiLayerEvent.Post event) {
@@ -135,6 +147,8 @@ public final class DatabaseClientCheck {
             case TITLE -> {
                 if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
                 PackGameCheck.beforeWorld(DatabaseClientCheck::log);
+                if (Boolean.getBoolean("commandsystem.droneCheck")) DroneGameCheck.beforeWorld();
+                if (Boolean.getBoolean("commandsystem.keyBindingsCheck")) KeyBindingsGameCheck.beforeWorld();
                 var project = DatabasePaths.root();
                 check(Files.isDirectory(project.resolve("local_probe/checks/inner")) && Files.isDirectory(project.resolve("local_probe/relocated/override"))
                         && Files.isDirectory(project.resolve("server_startup")) && Files.notExists(project.resolve("local_probe/checks/override"))
@@ -158,7 +172,14 @@ public final class DatabaseClientCheck {
                 write("pages/manual.probe", "manual");
                 write("pages/main.probe.bak", "ignore");
                 write("pages/extra/wrong.probe", "ignore");
-                write(DatabasePaths.root().resolve("controlpacks/probe").resolve(CHILD_PATH), "pack child");
+                if (!Boolean.getBoolean("commandsystem.controlPackCheck") && !PackGameCheck.CUSTOM
+                        && !Boolean.getBoolean("commandsystem.droneCheck") && !Boolean.getBoolean("commandsystem.keyBindingsCheck")) {
+                    var pack = project.resolve("custom/probe");
+                    write(pack.resolve("pack.json"), "{}");
+                    write(pack.resolve("client/drone_selector/pages/main.html"), "<template><text text='probe'/></template>");
+                    write(pack.resolve("client").resolve(CHILD_PATH), "pack child");
+                    write(pack.resolve("server/rules.lua"), "return {}");
+                }
                 advance(Step.WORLD, "STARTING registered=test files=" + root);
                 game.createWorldOpenFlows().createFreshLevel("database_check",
                         new LevelSettings("Database check", GameType.CREATIVE, false, Difficulty.PEACEFUL,
@@ -170,6 +191,16 @@ public final class DatabaseClientCheck {
             case WORLD -> {
                 if (server == null || game.player == null || game.level == null || game.screen != null) return;
                 player = game.player.getUUID();
+                if (Boolean.getBoolean("commandsystem.keyBindingsCheck")) {
+                    keys = new KeyBindingsGameCheck(DatabaseClientCheck::log);
+                    advance(Step.KEYS, "IN_WORLD keybindings");
+                    return;
+                }
+                if (Boolean.getBoolean("commandsystem.droneCheck")) {
+                    drone = new DroneGameCheck(game, DatabaseClientCheck::log);
+                    advance(Step.DRONE, "IN_WORLD drone");
+                    return;
+                }
                 if (Boolean.getBoolean("commandsystem.controlPackCheck") || PackGameCheck.CUSTOM) {
                     packCheck = new PackGameCheck(game, DatabaseClientCheck::log);
                     advance(Step.PACK_SCREEN, "IN_WORLD control_pack");
@@ -183,8 +214,13 @@ public final class DatabaseClientCheck {
                 });
                 advance(Step.BIND, "IN_WORLD integrated=true dimension=" + game.level.dimension().location());
             }
-            case PACK_SCREEN -> {
-                if (!packCheck.tick(game)) return;
+            case DRONE, PACK_SCREEN, KEYS -> {
+                boolean finished = switch (step) {
+                    case DRONE -> drone.tick(game);
+                    case KEYS -> keys.tick(game);
+                    default -> packCheck.tick(game);
+                };
+                if (!finished) return;
                 step = Step.STOP;
                 game.level.disconnect();
                 game.disconnect();
@@ -221,14 +257,14 @@ public final class DatabaseClientCheck {
             }
             case REBUILD -> {
                 verifyConfigChild(2);
-                pending = server.submit(() -> DatabaseNetwork.server(server).forPlayer(player).selectControlPack("probe"));
+                pending = server.submit(() -> DatabaseNetwork.server(server).forPlayer(player).selectControlPack("custom:probe"));
                 advance(Step.PACK, "CHAIN_REBUILT instance=2");
             }
             case PACK -> {
                 if (!client.fileRoot(ControlPack.KEY).available()) return;
                 check(TestDatabase.PackChild.created.get() == 0, "pack child loaded before demand");
                 pending = childRead = client.read(ControlPack.KEY + ":" + CHILD_PATH, empty).toCompletableFuture();
-                advance(Step.PACK_READ, "CHAIN_PACK selected=probe");
+                advance(Step.PACK_READ, "CHAIN_PACK selected=custom:probe");
             }
             case PACK_READ -> {
                 var pack = client.get(ControlPack.KEY, ControlPack.class).orElseThrow();

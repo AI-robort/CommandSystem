@@ -11,6 +11,7 @@ import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.RegisterWebNodeFactory;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_register.LuaApiHost;
@@ -64,6 +65,11 @@ public final class AutoRegistryHandler {
     public static List<RegistrationPath> databaseDirectories() {
         if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
         return DATABASES.directories();
+    }
+
+    public static List<ServerControlPackCatalog.Registration> controlPackRegistrations() {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return DATABASES.controlPackRegistrations();
     }
 
     public static RegistrationPath databaseDirectory(Side side, String root, String child) {

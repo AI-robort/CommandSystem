@@ -62,33 +62,33 @@ public final class DatabaseSession implements AutoCloseable {
         this.objects = Objects.requireNonNull(objects);
         this.send = Objects.requireNonNull(send);
         packFiles = new ServerPackSession(objects, send);
+        database.connection(player, this, true);
     }
 
     private boolean refreshBinding() {
         var state = database.projection(player);
         var current = state.binding();
         boolean changed = !current.equals(binding);
-        if (!changed && state.pack().equals(pack) && announcedPacks == database.packs()) return false;
+        if (!changed && state.pack().equals(pack) && announcedPacks == state.index()) return false;
         if (changed) {
             reset();
             // 账号变化时先撤销旧授权。仅换包时保留业务订阅、在途请求和原账号标签。
             tag = null;
         }
         var next = changed ? new Tag(current.account(), current.epoch()) : tag;
-        announce(next, state.pack());
+        announce(next, state.pack(), state.index());
         // 发送成功才记为已同步，失败后由下次 tick 重试。
         binding = current;
         pack = state.pack();
-        announcedPacks = database.packs();
+        announcedPacks = state.index();
         packFiles.bind(next, announcedPacks, pack);
         tag = next;
         return true;
     }
 
-    private void announce(Tag current, ServerDatabaseRegistryImpl.Pack selection) {
+    private void announce(Tag current, ServerDatabaseRegistryImpl.Pack selection, PackIndex index) {
         var packet = current.message(objects, "binding").put("packVersion", selection.version());
         if (selection.key() != null) packet.put(ControlPack.ACCOUNT_FIELD, selection.key());
-        var index = database.packs();
         if (index != null) packet.put("packs", index.catalog());
         send.accept(packet.build());
     }
@@ -100,7 +100,7 @@ public final class DatabaseSession implements AutoCloseable {
         try {
             String op = packet.getString("op");
             if ("hello".equals(op)) {
-                if (!announced) announce(tag, pack);
+                if (!announced) announce(tag, pack, announcedPacks);
                 return;
             }
             if (!tag.equals(Tag.from(packet))) return;
@@ -255,7 +255,8 @@ public final class DatabaseSession implements AutoCloseable {
 
     @Override
     public void close() {
-        connected.set(false);
+        if (!connected.getAndSet(false)) return;
+        database.connection(player, this, false);
         packFiles.close();
         reset();
     }

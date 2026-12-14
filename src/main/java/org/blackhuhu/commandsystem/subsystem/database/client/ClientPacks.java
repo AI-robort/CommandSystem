@@ -203,7 +203,8 @@ public final class ClientPacks {
     }
 
     synchronized ControlPackTransfer selected(String key) {
-        if (snapshot.entries().stream().noneMatch(e -> e.key().equals(key))) return null;
+        if (snapshot.currentKey().filter(key::equals).isEmpty()
+                || snapshot.entries().stream().noneMatch(e -> e.key().equals(key) && e.selectable())) return null;
         return new Transfer(null);
     }
 

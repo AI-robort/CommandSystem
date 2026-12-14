@@ -9,6 +9,7 @@ import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderLayer;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.gui_vm.input.KeyBindings;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -141,6 +142,7 @@ public final class GuiRegistryImpl implements GuiRegistry, AutoCloseable {
             if (!selected.add(key)) throw new IllegalArgumentException("重复选择渲染层 " + key);
         }
 
+        var bindings = KeyBindings.from(data);
         var context = new RenderContextImpl(backend);
         var layers = new ArrayList<RenderLayer>(selected.size());
         building++;
@@ -158,7 +160,7 @@ public final class GuiRegistryImpl implements GuiRegistry, AutoCloseable {
                     throw new IllegalStateException("创建渲染层失败 " + key, failure);
                 }
             }
-            var vm = new GuiVMImpl(this, context, layers);
+            var vm = new GuiVMImpl(this, context, layers, bindings);
             open.add(vm);
             context.open(selected);
             return vm;

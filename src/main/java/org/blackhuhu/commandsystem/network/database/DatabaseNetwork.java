@@ -230,8 +230,9 @@ public final class DatabaseNetwork {
 
         void reloadPacks() {
             var manager = server.getResourceManager();
+            var declarations = AutoRegistryHandler.controlPackRegistrations();
             scanning = CompletableFuture.supplyAsync(() -> {
-                try { return PackIndex.scan(DatabasePaths.root(), manager, objects); }
+                try { return PackIndex.scan(DatabasePaths.root(), manager, objects, declarations); }
                 catch (java.io.IOException error) { throw new java.io.UncheckedIOException(error); }
             }, task -> Thread.ofVirtual().name("control-pack-catalog").start(task));
         }

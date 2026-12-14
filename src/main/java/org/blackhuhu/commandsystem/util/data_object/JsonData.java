@@ -39,7 +39,8 @@ public final class JsonData {
             reader.beginObject();
             while (reader.hasNext()) {
                 String name = reader.nextName();
-                if (fields.containsKey(name) || fields.size() >= limits.fields()) throw new IOException("JSON 字段重复或超限");
+                if (fields.containsKey(name)) throw new IOException("JSON 字段重复 " + reader.getPath());
+                if (fields.size() >= limits.fields()) throw new IOException("JSON 字段超限 " + reader.getPath());
                 fields.put(name, value(reader, depth + 1));
             }
             reader.endObject();

@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 
 import java.util.Optional;
@@ -43,6 +44,15 @@ import java.util.UUID;
  * 取得入口不会创建账号存储或加载模块。绑定失效后，旧入口不能继续访问或跟随玩家切换账号。
  */
 public interface ServerDatabaseRegistry extends DatabaseRegistry {
+    /** 仅服务端数据库宿主持有此入口。玩家绑定、账号存储视图和跨端查询均不授予目录管理权限。 */
+    interface Host extends ServerDatabaseRegistry {
+        /**
+         * 返回本服务端的资格查询入口。可在玩家首次建号前使用，目录未就绪时拒绝选择。
+         * @throws SecurityException 从玩家绑定或受限存储视图请求宿主入口
+         */
+        ServerControlPackCatalog controlPacks();
+    }
+
     /** 账号快照中存放账号 UUID 的字段名。 */
     String ACCOUNT_ID = "accountId";
 
@@ -59,14 +69,15 @@ public interface ServerDatabaseRegistry extends DatabaseRegistry {
      * 服务端后端通过宿主注入的当前玩家绑定切换控制包，只更新本账号的
      * {@link ControlPack#ACCOUNT_FIELD}。
      * 保留其他账号字段，变更随账号存档，并通知客户端切换根。重复选择相同包不换代。
-     * 只有服务端安装和发现包。玩家选包指令提交前须用服务端当前目录复核可见性和选择权限，
-     * 不能直接信任客户端传回的目录或键。首次合法选包由宿主先建立账号绑定。
+     * 只有服务端安装和发现包。玩家选包指令在建号前以及提交选择时，使用真实连接和当前目录
+     * 按 {@link ServerControlPackCatalog#canSelectForPlayer} 复核资格，直接调用也遵守同一限制。
+     * 不接受客户端传回的资格或 AI 身份。拒绝时不新建账号，不修改旧选择、文件根和订阅。
      * 切换后废弃旧的公开文件入口、在途请求和订阅，客户端无需预装文件。
      *
      * @param key 选包目录的 custom:包名 或 resource:命名空间:包名。旧单段磁盘包名和
      *            builtin:模组ID:包名仅供服务端兼容已有绑定。包名不能含目录，传 null 清除选择
      * @throws IllegalArgumentException 非法包键或路径
-     * @throws SecurityException 当前绑定无效、未选账号或只有读取权限
+     * @throws SecurityException 当前绑定无效、未选账号、只有读取权限，或目标包不允许当前玩家选择
      */
     void selectControlPack(String key);
 
@@ -111,6 +122,8 @@ public interface ServerDatabaseRegistry extends DatabaseRegistry {
      * 玩家首次建号时同时建立两条索引。已有当前账号时，新建其他账号只增加账号索引，
      * 由 Backend 通过 {@link #bindAccount(UUID, UUID)} 显式切换。
      * 更新当前账号时原子替换两个索引中的快照，更新非当前账号时只替换账号索引。
+     * 新建或修改玩家选包字段须执行与 {@link #selectControlPack} 相同的资格检查。
+     * 从存档恢复的历史包键只作记录，未经当前目录复核不得开通正式包访问。
      * 失败时两条索引均保持原状。更新资料不改变绑定版本，也不替换账号存储。
      *
      * @param accountId 服务端确认的目标账号 UUID
