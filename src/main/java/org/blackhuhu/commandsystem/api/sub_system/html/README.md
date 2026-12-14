@@ -8,11 +8,11 @@
 
 ```java
 var initial = empty.with("visible", true).with("label", "当前计数");
-var options = empty.with("path", "command_system:ui/main.html").with("data", initial);
+var options = empty.with("path", "CustomGuiSetting:examples/counter.html").with("data", initial);
 var vm = gui.create(List.of("html"), empty.with("html", options));
 ```
 
-主文件 ui/main.html 的一个最小例子如下。模板使用自闭合的 text 标签，样式写在 style 属性或 CSS 中。if 和 for 只控制宿主内部的内容。
+主文件位于 `config/command_system/custom_gui_setting/examples/counter.html`。模板使用自闭合的 text 标签，样式写在 style 属性或 CSS 中。if 和 for 只控制宿主内部的内容。
 
 ```html
 <import path="theme.css"/>
@@ -34,7 +34,7 @@ var vm = gui.create(List.of("html"), empty.with("html", options));
 #add:hover { background-color: #35657c; }
 ```
 
-- [HtmlLayerFactory](../../../auto_register/html/HtmlLayerFactory.java) 的顺序值为 300。支持 [文件网的四种路径](../file_web/README.md)，省略入口前缀时使用 command_system。
+- [HtmlLayerFactory](../../../auto_register/html/HtmlLayerFactory.java) 的顺序值为 300。入口须使用[完整文件键](../file_web/README.md)，不自动补前缀。页面内相对 import 从当前文件所在目录解析。
 - [HtmlCommands](../../../auto_register/html/HtmlCommands.java) 通过当前 RenderContext 执行只读查询 `html data`，或用 `html data {"visible":true,"label":"已更新"}` 替换本页的完整业务快照。Lua 通过 `command.exec` 调用相同的入口。
 - 文件内的事件只允许通过原声明对象触发。命名函数由 `root.lua().call("refresh")` 调用，导入别名按列表传入。页面使用客户端已有的 Lua 工作池。
 - [HtmlPageImpl](../../../subsystem/gui_vm/html/tree/HtmlPageImpl.java) 在首个渲染帧开始加载。读取页面需持有 `page.acquire()` 返回的视图。上一版视图长期不归还时，两份缓冲都被占用，后续工作会保留到视图归还。

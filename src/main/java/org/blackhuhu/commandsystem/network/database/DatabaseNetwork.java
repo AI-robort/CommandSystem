@@ -4,7 +4,7 @@ import com.google.common.hash.Hashing;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
+import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.api.distmarker.Dist;
@@ -53,6 +53,7 @@ import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** 客户端和服务端各自装配注册表。网络通道按连接创建，单人游戏也通过载荷传输快照。 */
@@ -204,7 +205,7 @@ public final class DatabaseNetwork {
         final ConstructionServer construction;
         final MinecraftServer server;
         final Map<ICommonPacketListener, ServerPeer> peers = new IdentityHashMap<>();
-        private java.util.concurrent.CompletableFuture<PackIndex> scanning;
+        private CompletableFuture<PackIndex> scanning;
 
         ServerRuntime(MinecraftServer server) {
             this.server = server;
@@ -229,7 +230,7 @@ public final class DatabaseNetwork {
 
         void reloadPacks() {
             var manager = server.getResourceManager();
-            scanning = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            scanning = CompletableFuture.supplyAsync(() -> {
                 try { return PackIndex.scan(DatabasePaths.root(), manager, objects); }
                 catch (java.io.IOException error) { throw new java.io.UncheckedIOException(error); }
             }, task -> Thread.ofVirtual().name("control-pack-catalog").start(task));
@@ -302,6 +303,7 @@ public final class DatabaseNetwork {
         final LuaModule lua;
         final GuiRegistryImpl gui;
         volatile DatabaseChannel channel;
+        boolean startedBuiltinExport;
 
         ClientRuntime() {
             database = new ClientDatabaseRegistryImpl(objects, this::send);
@@ -405,10 +407,22 @@ public final class DatabaseNetwork {
 
         @SubscribeEvent
         public static void resources(RegisterClientReloadListenersEvent event) {
-            event.registerReloadListener((ResourceManagerReloadListener) manager -> {
-                var runtime = client;
-                if (runtime != null) runtime.database.reloadResources(manager);
-            });
+            event.registerReloadListener((barrier, manager, prepare, apply, background, foreground) ->
+                    barrier.wait(null).thenComposeAsync(ignored -> {
+                        var runtime = client;
+                        if (runtime == null) return CompletableFuture.completedFuture(null);
+                        runtime.database.reloadResources(manager);
+                        // 首次加载需等导出结束再打开标题页。F3+T 不能用本机默认包覆盖当前世界的副本。
+                        if (runtime.startedBuiltinExport) return CompletableFuture.completedFuture(null);
+                        runtime.startedBuiltinExport = true;
+                        return CompletableFuture.supplyAsync(ServerPacksSource::createVanillaTrustedRepository, foreground)
+                                .thenAcceptAsync(packs -> PackIndex.exportBuiltins(DatabasePaths.root(), packs, runtime.objects),
+                                        background)
+                                .exceptionally(failure -> {
+                                    LOGGER.warn("启动时导出内置控制包失败，选包仍使用服务端数据", failure);
+                                    return null;
+                                });
+                    }, foreground));
         }
 
         @SubscribeEvent

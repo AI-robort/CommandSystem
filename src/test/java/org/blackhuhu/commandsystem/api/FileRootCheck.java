@@ -10,20 +10,23 @@ import org.blackhuhu.commandsystem.api.database.FileRoot;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWebReader;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.ImportWebNode;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
-import org.blackhuhu.commandsystem.auto_register.command_system.CommandSystemImpl;
+import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.auto_register.common.CommonFiles;
+import org.blackhuhu.commandsystem.auto_register.components.ComponentsFiles;
 import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackImpl;
 import org.blackhuhu.commandsystem.auto_register.file_web.FileWebImpl;
 import org.blackhuhu.commandsystem.auto_register.resource.BuiltinImpl;
 import org.blackhuhu.commandsystem.auto_register.resource.ResourceImpl;
+import org.blackhuhu.commandsystem.auto_register.shared.SharedFiles;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.file_web.FileWebRuntime;
@@ -49,12 +52,18 @@ public final class FileRootCheck {
     private static final String PAGE = "controlPack:pages/main.html";
     private static final String SHARED = "controlPack:shared.txt";
 
+    @Version("1") @RegisterDatabase(key = LocalFiles.KEY, folder = "panel_files", side = Side.COMMON)
+    public static final class LocalFiles extends FileDatabase {
+        static final String KEY = "testUI";
+    }
+
     public static void main(String[] args) throws Exception {
         Path game = Files.createTempDirectory("file-root-check-");
         try {
             FMLPaths.loadAbsolutePaths(game);
             var bridge = new DatabaseMethodRegister();
-            AutoRegistry.scan(VersionRegistrationCheck.read(CommandSystemImpl.class, ControlPackImpl.class,
+            AutoRegistry.scan(VersionRegistrationCheck.read(LocalFiles.class, ControlPackImpl.class,
+                            SharedFiles.class, CommonFiles.class, ComponentsFiles.class,
                             ResourceImpl.class, BuiltinImpl.class),
                     Dist.CLIENT, "test", Map.of(RegisterDatabase.class.getName(), bridge));
             try (var local = new DatabaseRegistryImpl(); var server = new ServerDatabaseRegistryImpl()) {
@@ -65,7 +74,7 @@ public final class FileRootCheck {
                 Path root = game.resolve("config/command_system");
                 Files.writeString(root.resolve("cache/private.txt"), "private");
                 Files.writeString(root.resolve("../outside.txt"), "outside");
-                Files.writeString(Files.createDirectories(root.resolve("ui")).resolve("main.txt"), "old");
+                Files.writeString(Files.createDirectories(root.resolve("panel_files/ui")).resolve("main.txt"), "old");
                 for (String name : new String[]{"A", "B"}) {
                     Path pack = Files.createDirectories(root.resolve("controlpacks").resolve(name));
                     Files.writeString(Files.createDirectories(pack.resolve("pages")).resolve("main.html"), name);
@@ -73,6 +82,7 @@ public final class FileRootCheck {
                     Files.writeString(pack.resolve(name + ".txt"), name);
                 }
                 ordinaryFiles(local, root);
+                independentRoots(local, root);
                 pathPreload(server);
                 fileWebSwitch(server);
                 qualifiedImports(server, root);
@@ -87,37 +97,84 @@ public final class FileRootCheck {
     }
 
     private static void ordinaryFiles(DatabaseRegistryImpl db, Path root) throws Exception {
-        FileRoot files = db.fileRoot(CommandSystem.KEY);
+        FileRoot files = db.fileRoot(LocalFiles.KEY);
         check(files.available() && get(files.files()).equals(List.of("ui/main.txt")),
                 "普通来源不能枚举缓存目录和控制包");
         try {
             db.fileRoot(PAGE);
             throw new AssertionError("根视图只接受来源注册键");
         } catch (IllegalArgumentException expected) {
-            check(!db.release(CommandSystem.KEY), "查询和枚举文件根不应创建存储");
+            check(!db.release(LocalFiles.KEY), "查询和枚举文件根不应创建存储");
         }
-        Path file = root.resolve("ui/main.txt");
+        Path file = root.resolve("panel_files/ui/main.txt");
         for (String path : new String[]{"cache/private.txt", "controlpacks/A/pages/main.html",
                 "../outside.txt", file.toAbsolutePath().toString()}) {
-            reject(() -> db.readFile("command_system:" + path, null));
+            reject(() -> db.readFile("testUI:" + path, null));
         }
+        for (String invalid : List.of("command_system:panel_files/ui/main.txt", "panel_files:ui/main.txt",
+                "ui/main.txt", "testUI:../cache/private.txt", "testUI:panel_files/ui/main.txt", "testUI:../shared/x.txt"))
+            reject(() -> db.readFile(invalid, null));
+        check(!db.has("command_system", FileSource.class), "旧项目根不能提供文件来源");
+        try {
+            db.fileRoot("command_system");
+            throw new AssertionError("不能枚举整个项目");
+        } catch (IllegalArgumentException expected) {}
         var stamp = files.stamp();
         var mark = new DirtyMarkTransfer();
         var failed = new DirtyMarkTransfer();
-        reject(() -> db.readFile("command_system:ui/missing.txt", failed));
-        var before = get(db.readFile("command_system:ui/main.txt", mark));
+        reject(() -> db.readFile("testUI:ui/missing.txt", failed));
+        var before = get(db.readFile("testUI:ui/main.txt", mark));
         Files.writeString(file.resolveSibling("missing.txt"), "now present");
         Files.writeString(file, "updated");
         awaitChange(db, mark);
         check(!failed.isDirty(), "首次读取失败不能留下监听");
-        check(text(get(db.readFile("command_system:ui/missing.txt", null))).equals("now present"),
+        check(text(get(db.readFile("testUI:ui/missing.txt", null))).equals("now present"),
                 "缺失文件创建后允许重新读取");
         check(!db.markCleanIfCurrent(mark), "文件已变但尚未交付，不能确认");
-        var after = get(db.readFile("command_system:ui/main.txt", mark));
+        var after = get(db.readFile("testUI:ui/main.txt", mark));
         check(text(before).equals("old") && text(after).equals("updated") && !after.stamp().same(before.stamp())
                 && stamp.same(files.stamp()), "内容更新只改变文件戳，保留已交付快照");
         confirm(db, mark);
-        db.unwatchFile("command_system:ui/main.txt", mark);
+        db.unwatchFile("testUI:ui/main.txt", mark);
+    }
+
+    /** 同名文件只能复用各自来源的缓存。一个根的写入、退订和释放都不影响其他根。 */
+    private static void independentRoots(DatabaseRegistryImpl db, Path project) throws Exception {
+        String path = "nested/pages/card.txt";
+        for (String name : List.of("shared", "common", "components")) {
+            Path file = project.resolve(name).resolve(path);
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, name);
+            check(get(db.fileRoot(name).files()).equals(List.of(path)), "目录未相对于所属根枚举 " + name);
+        }
+        var left = new DirtyMarkTransfer();
+        var right = new DirtyMarkTransfer();
+        var a = get(db.readFile("shared:" + path, left));
+        var b = get(db.readFile("common:" + path, right));
+        var components = db.get(ComponentsFiles.KEY, FileSource.class).orElseThrow();
+        var c = get(components.readFile(path, null));
+        check(text(a).equals("shared") && text(b).equals("common") && text(c).equals("components")
+                && a.identity() != b.identity() && b.identity() != c.identity()
+                && c.identity() == get(db.readFile("components:" + path, null)).identity(),
+                "相同内部键必须按来源隔离，模块视图和完整键应共用文件身份");
+        reject(() -> db.read("components:" + path, EMPTY));
+        var recipe = new Recipe();
+        check(get(db.bakeFile("shared:" + path, recipe, null)).equals("baked shared")
+                && get(db.bakeFile("common:" + path, recipe, null)).equals("baked common")
+                && get(components.bakeFile(path, recipe, null)).equals("baked components")
+                && recipe.calls.get() == 3, "烘焙产物跨来源复用");
+        Files.writeString(project.resolve("shared").resolve(path), "new shared");
+        awaitChange(db, left);
+        check(!right.isDirty() && text(get(db.readFile("shared:" + path, left))).equals("new shared"),
+                "一个目录变更污染同名文件监听");
+        confirm(db, left);
+        db.unwatchFile("shared:" + path, left);
+        check(db.release("shared"), "退订后应该能释放对应来源");
+        Files.writeString(project.resolve("common").resolve(path), "new common");
+        awaitChange(db, right);
+        check(!left.isDirty() && text(get(db.readFile("common:" + path, right))).equals("new common"),
+                "释放相邻来源破坏另一个根的监听");
+        db.unwatchFile("common:" + path, right);
     }
 
     private static void pathPreload(ServerDatabaseRegistryImpl server) throws Exception {
@@ -191,21 +248,26 @@ public final class FileRootCheck {
         var web = db.get(FileWeb.KEY, FileWebReader.class).orElseThrow();
         Path pack = Files.createDirectories(root.resolve("controlpacks/bridge"));
         Path shared = Files.createDirectories(root.resolve("shared"));
-        Files.writeString(root.resolve("shell.html"), ">controlPack:main.html");
-        Files.writeString(root.resolve("private.html"), "private");
+        Files.writeString(root.resolve("panel_files/shell.html"), ">controlPack:main.html");
+        Files.writeString(root.resolve("panel_files/private.html"), "private");
         Files.writeString(shared.resolve("child.html"), ">./leaf.html");
         Files.writeString(shared.resolve("leaf.html"), "shared");
+        Files.writeString(root.resolve("common/utils.html"), "common");
+        Files.writeString(root.resolve("components/card.html"), ">common:utils.html");
         Files.writeString(shared.resolve("escape.html"), ">../private.html");
-        Files.writeString(pack.resolve("main.html"), ">command_system:shared/child.html\n>controlPack:local.html");
+        Files.writeString(shared.resolve("indirect.html"), ">testUI:private.html");
+        check(text(get(db.readFile("testUI:private.html", null))).equals("private"), "注册的私有来源应该可以直读");
+        Files.writeString(pack.resolve("main.html"), ">shared:child.html\n>controlPack:local.html\n>components:card.html");
         Files.writeString(pack.resolve("local.html"), "local");
         var mixed = new DirtyMarkTransfer();
         var independent = new DirtyMarkTransfer();
-        var shell = get(web.retainRoot("command_system:shell.html", mixed));
-        var sharedNode = get(web.retainRoot("command_system:shared/child.html", independent));
+        var shell = get(web.retainRoot("testUI:shell.html", mixed));
+        var sharedNode = get(web.retainRoot("shared:child.html", independent));
         var main = (ImportWebNode<?>) web.getNode("controlPack:main.html").orElseThrow();
-        check(main.read(mixed).children().get("command_system:shared/child.html") == sharedNode
-                && web.getNode("command_system:shared/leaf.html").orElseThrow().read(mixed).data().equals("shared")
-                && web.getNode("controlPack:local.html").orElseThrow().read(mixed).data().equals("local"),
+        check(main.read(mixed).children().get("shared:child.html") == sharedNode
+                && web.getNode("shared:leaf.html").orElseThrow().read(mixed).data().equals("shared")
+                && web.getNode("controlPack:local.html").orElseThrow().read(mixed).data().equals("local")
+                && web.getNode("common:utils.html").orElseThrow().read(mixed).data().equals("common"),
                 "跨来源引用未保留原始键或相对路径未继承目标来源");
         check(db.markCleanIfCurrent(mixed) && db.markCleanIfCurrent(independent), "混合图确认失败");
         Files.writeString(shared.resolve("leaf.html"), "changed");
@@ -217,14 +279,18 @@ public final class FileRootCheck {
         get(web.read(sharedNode, independent));
         confirm(db, independent);
 
-        for (var denied : List.of("command_system:private.html", "command_system:shared/../private.html",
-                "command_system:shared/escape.html", "command_system:controlpacks/B/pages/main.html",
-                "command_system:cache/private.html", "controlPack:../B/pages/main.html", "raw:secret.html",
+        var privateMark = new DirtyMarkTransfer();
+        var privateNode = get(web.retainRoot("testUI:private.html", privateMark));
+        for (var denied : List.of("testUI:private.html", "shared:../private.html", "shared:indirect.html",
+                "shared:escape.html", "testUI:controlpacks/B/pages/main.html",
+                "testUI:cache/private.html", "controlPack:../B/pages/main.html", "raw:secret.html",
                 "resource:commandsystem:private.html", "builtin:commandsystem:controlpacks/other/main.html")) {
             String name = "deny" + Math.abs(denied.hashCode()) + ".html";
             Files.writeString(pack.resolve(name), ">" + denied);
             forbidden(() -> web.retainRoot("controlPack:" + name, new DirtyMarkTransfer()));
         }
+        check(privateNode.read(privateMark).data().equals("private"), "拒绝跨根引用不应影响已有的直接读取");
+        web.releaseRoot(privateNode, privateMark);
         for (String denied : List.of("resource:demo:controlpacks/other/main.html",
                 "builtin:demo:controlpacks/other/main.html", "builtin:demo:controlpacks/shared/../../x.html",
                 "resource:demo:/root.html", "resource:demo:../private.html", "resource:demo:dir//file.html",
@@ -240,11 +306,11 @@ public final class FileRootCheck {
         }
 
         db.selectControlPack("B");
-        check(mixed.isDirty() && web.getNode("command_system:shell.html").isEmpty(), "普通入口中的旧包依赖没有失效");
+        check(mixed.isDirty() && web.getNode("testUI:shell.html").isEmpty(), "普通入口中的旧包依赖没有失效");
         check(!independent.isDirty() && sharedNode.read(independent).data().equals(">./leaf.html"), "切包污染了独立配置图");
         reject(() -> web.read(shell, mixed));
         web.releaseRoot(sharedNode, independent);
-        check(web.getNode("command_system:shared/leaf.html").isEmpty(), "混合图未完整解除");
+        check(web.getNode("shared:leaf.html").isEmpty(), "混合图未完整解除");
     }
 
     private static void forbidden(Supplier<CompletionStage<?>> action) throws Exception {
@@ -263,7 +329,7 @@ public final class FileRootCheck {
         server.putAccount(first, account);
         var db = server.forPlayer(player);
         var files = db.fileRoot(ControlPack.KEY);
-        var ordinary = db.fileRoot(CommandSystem.KEY);
+        var ordinary = db.fileRoot(LocalFiles.KEY);
         var ordinaryStamp = ordinary.stamp();
         var unbound = files.stamp();
         check(!files.available() && get(files.files()).isEmpty(), "未选包时没有可枚举内容");

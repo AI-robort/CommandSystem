@@ -1,7 +1,5 @@
 package org.blackhuhu.commandsystem.subsystem.database;
 
-import org.blackhuhu.commandsystem.subsystem.database.file_source.GameResources;
-
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.neoforged.neoforge.common.util.Lazy;
 import org.blackhuhu.commandsystem.api.DataObject;
@@ -13,24 +11,24 @@ import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
+import org.blackhuhu.commandsystem.api.module.Module;
+import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWebReader;
-import org.blackhuhu.commandsystem.auto_register.file_web.FileWebImpl;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.PackIndex;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.TransferredFiles;
-import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.auto_register.construction.ConstructionViewImpl;
+import org.blackhuhu.commandsystem.auto_register.file_web.FileWebImpl;
 import org.blackhuhu.commandsystem.auto_register.lua.LuaRefIndex;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionClient;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.GameResources;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.PackIndex;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.RootModule;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.TransferredFiles;
 import org.blackhuhu.commandsystem.subsystem.database.path.PathTree;
 import org.blackhuhu.commandsystem.util.file_web.FileWebRuntime;
 import org.blackhuhu.commandsystem.util.file_web.FileWebView;
@@ -58,6 +56,9 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     private record Registration(Class<? extends Module> type, FileGetter<?> file) {
         @SuppressWarnings("unchecked") // 先确认存储同时实现 Module 和 FileSource，再绑定交叉类型。
         static <T extends Module & FileSource> Registration resolve(Class<? extends Module> type) {
+            // 文件操作绑定本次授权视图，处理器仍在句柄中已初始化的注册实例上执行。
+            if (FileDatabase.class.isAssignableFrom(type))
+                return new Registration(type, new FileGetter<>(FileDatabase.class, FileDatabase::readFile));
             FileGetter<?> getter = FileSource.class.isAssignableFrom(type)
                     ? new FileGetter<>((Class<T>) type, FileSource::readFile) : null;
             return new Registration(type, getter);
@@ -84,6 +85,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         final Map<String, Lazy<Registration>> types = new ConcurrentHashMap<>();
         final Map<String, PathTree<Getter>> trees = new ConcurrentHashMap<>();
         final Map<String, FileMethods> children = new ConcurrentHashMap<>();
+        final Map<String, String> diskRoots = new ConcurrentHashMap<>();
         final Set<RegistrationPath> directories = ConcurrentHashMap.newKeySet();
         final Set<String> common = ConcurrentHashMap.newKeySet();
         volatile FileWebRuntime fileWeb;
@@ -107,7 +109,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         catalog = new Catalog();
         owner = true;
         resources = new GameResources(server);
-        local = server ? null : new Storage(DatabasePaths.localCache(), resources);
+        local = server ? null : newStorage(DatabasePaths.localCache());
     }
 
     /** 账号访问入口只共享声明，不能修改主表。 */
@@ -140,6 +142,21 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         checkOwner();
         if (initialized) throw new IllegalStateException("目录装配已结束");
         catalog.directories.add(Objects.requireNonNull(directory));
+    }
+
+    /** 只记录相对于 Database 根的目录，同一端各个账号共用声明、独立持有文件和监听。 */
+    public final synchronized void registerFileRoot(String key, RegistrationPath directory) {
+        checkOwner();
+        if (initialized) throw new IllegalStateException("文件根装配已结束");
+        String relative = DatabasePaths.relative(directory);
+        if (!catalog.types.containsKey(key) || relative.isEmpty() || ControlPack.KEY.equals(key)
+                || GameResources.source(key) || catalog.diskRoots.putIfAbsent(key, relative) != null) {
+            throw new IllegalArgumentException("文件根声明无效或重复 " + key);
+        }
+    }
+
+    protected final Storage newStorage(Path directory) {
+        return new Storage(directory, resources, catalog.diskRoots);
     }
 
     public final synchronized void attachConstruction(ConstructionClient client) {
@@ -192,17 +209,19 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     private Supplier<RootFiles> selectedRoot(Storage store, String key) {
         BooleanSupplier valid = fileBinding(store);
         return () -> {
+            if (!valid.getAsBoolean()) throw new SecurityException("文件根绑定已失效");
             RootFiles current = store.root(key);
             if (!valid.getAsBoolean()) throw new SecurityException("文件根绑定已失效");
-            if (current == null) throw new IllegalArgumentException("未知的内建文件根 " + key);
+            if (current == null) throw new IllegalArgumentException("未知的文件根 " + key);
             return current;
         };
     }
 
     @Override
     public FileRoot fileRoot(String source) {
-        if (!CommandSystem.KEY.equals(source) && !ControlPack.KEY.equals(source)) {
-            throw new IllegalArgumentException("未知的内建文件根 " + source);
+        if (!catalog.diskRoots.containsKey(source)
+                && !(ControlPack.KEY.equals(source) && has(source, ControlPack.class))) {
+            throw new IllegalArgumentException("未知的文件根 " + source);
         }
         Supplier<RootFiles> selected = selectedRoot(storage(true), source);
         return new FileRoot() {
@@ -243,6 +262,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
         @Override public boolean valid() { return valid.getAsBoolean(); }
         @Override public Object scope() { return scope; }
+        @Override public boolean diskSource(String key) { return catalog.diskRoots.containsKey(key); }
 
         @Override
         public BooleanSupplier bind(String key) {
@@ -278,6 +298,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
             final FileWebReader reader = new FileWebImpl().bound(catalog.fileWeb, this);
             public boolean valid() { return !closed && active.getAsBoolean() && bound.getAsBoolean(); }
             public Object scope() { return this; }
+            public boolean diskSource(String key) { return false; }
             public String key() { return entry.key(); }
             public DataObject manifest() { return entry.manifest(); }
             public String fileKey(String path) {
@@ -365,7 +386,8 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
                                                       Supplier<Class<? extends Module>> type, List<String> paths) {
         checkOwner();
         if (initialized) throw new IllegalStateException("文件子模块装配已结束");
-        if (!catalog.types.containsKey(root) || !(CommandSystem.KEY.equals(root) || ControlPack.KEY.equals(root))) {
+        if (!catalog.types.containsKey(root) || !(catalog.diskRoots.containsKey(root)
+                || ControlPack.KEY.equals(root) || GameResources.source(root))) {
             throw new IllegalArgumentException("未登记的文件根 " + root);
         }
         for (String path : paths) {
@@ -473,7 +495,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
             Storage store = storage(true);
             StorageSlot slot = slot(store, key);
             instance = slot.get(store.cache, this::valid);
-            if (instance instanceof RootModule rooted) {
+            if (instance instanceof FileDatabase rooted) {
                 var selected = selectedRoot(store, key);
                 instance = rooted.bound(selected, this, slot.view(selected, () -> store.cache));
             }
@@ -570,9 +592,10 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         try {
             checkAccess();
             String module = prefix(key);
-            var registered = catalog.types.get(module);
-            FileGetter<?> getter = registered == null ? null : registered.get().file;
-            if (getter == null) throw new IllegalArgumentException("未知文件来源 " + module);
+            var declaration = catalog.types.get(module);
+            Registration registered = declaration == null ? null : declaration.get();
+            if (registered == null || registered.file == null) throw new IllegalArgumentException("未知文件来源 " + module);
+            FileGetter<?> getter = registered.file;
             String internal = key.substring(module.length() + 1);
             Storage store = storage(true);
             CacheImpl cache = store.cache;
@@ -581,12 +604,12 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
                     && (root == null || root.live());
             // 取消外层等待不能中断共享加载或提前释放句柄，也不能记成一次成功交付。
             var delivery = new CompletableFuture<T>();
-            StorageSlot slot = store.slot(module, getter.type, catalog);
+            StorageSlot slot = store.slot(module, registered.type, catalog);
             slot.invoke(cache, current, instance -> {
-                Module target = instance instanceof RootModule rooted ? rooted.bound(root) : instance;
+                Module target = instance instanceof FileDatabase rooted ? rooted.bound(root) : instance;
                 return store.files.read(key, processor, dirty, current, (FileSource) target, delivery::isCancelled,
                         () -> operation.apply(slot, getter, target, internal, root),
-                        input -> convert.apply(slot, target, cache, root, input));
+                        input -> convert.apply(slot, instance, cache, root, input));
             })
                     .whenComplete((value, failure) -> {
                         if (failure == null) delivery.complete(value);
@@ -665,34 +688,36 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         private final Map<String, StorageSlot> slots = new HashMap<>();
         private final FileSubscriptions files = new FileSubscriptions();
         private volatile CacheImpl cache;
-        private volatile RootFiles command;
+        private final Map<String, String> diskRoots;
+        private final Map<String, RootFiles> mounted = new ConcurrentHashMap<>();
         private volatile RootFiles control;
         private final GameResources resources;
-        private volatile RootFiles resource, builtin;
         private long packVersion = -1;
         private volatile FileWebRuntime fileWeb;
         private Object scope;
         private BooleanSupplier scopeValid;
         private volatile DataObject initial;
 
-        public Storage(Path directory, GameResources resources) {
+        private Storage(Path directory, GameResources resources, Map<String, String> diskRoots) {
             this.resources = resources;
             this.directory = directory;
+            this.diskRoots = diskRoots;
             cache = new CacheImpl(directory);
-            command = new RootFiles(cache, CommandSystem.KEY, null);
-            control = new RootFiles(cache, ControlPack.KEY, null);
-            resource = new RootFiles(cache, GameResources.RESOURCE, null, resources);
-            builtin = new RootFiles(cache, GameResources.BUILTIN, null, resources);
+            control = new RootFiles(cache, ControlPack.KEY, null, resources);
         }
 
+        /** 只为实际访问的文件根分配监听器。模块空闲释放不会撤销根上仍然有效的监听。 */
         private RootFiles root(String key) {
-            return switch (key) {
-                case CommandSystem.KEY -> command;
-                case ControlPack.KEY -> control;
-                case GameResources.RESOURCE -> resource;
-                case GameResources.BUILTIN -> builtin;
-                default -> null;
-            };
+            if (ControlPack.KEY.equals(key)) return control;
+            String folder = diskRoots.get(key);
+            if (folder == null && !GameResources.source(key)) return null;
+            RootFiles current = mounted.get(key);
+            if (current != null) return current;
+            synchronized (mounted) {
+                if (cache.isClosed()) throw new SecurityException("文件存储已关闭");
+                return mounted.computeIfAbsent(key, name -> folder == null
+                        ? new RootFiles(cache, name, null, resources) : RootFiles.directory(cache, name, folder));
+            }
         }
 
         /** 两端按同一个选包版本换根。同一轮内切走再切回同名包也会使旧请求失效。 */
@@ -713,28 +738,22 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
         private void resetCache(Path directory) {
             CacheImpl previous;
-            Runnable notifyCommand, notifyControl, notifyResource, notifyBuiltin;
+            var notifications = new HashMap<String, Runnable>();
             synchronized (this) {
-                previous = cache;
-                this.directory = directory;
-                var next = new CacheImpl(directory);
-                notifyCommand = command.retire();
-                notifyControl = control.retire();
-                notifyResource = resource.retire();
-                notifyBuiltin = builtin.retire();
-                packVersion = -1;
-                command = new RootFiles(next, CommandSystem.KEY, null);
-                control = new RootFiles(next, ControlPack.KEY, null);
-                resource = new RootFiles(next, GameResources.RESOURCE, null, resources);
-                builtin = new RootFiles(next, GameResources.BUILTIN, null, resources);
-                cache = next;
+                synchronized (mounted) {
+                    previous = cache;
+                    this.directory = directory;
+                    var next = new CacheImpl(directory);
+                    mounted.forEach((key, files) -> notifications.put(key, files.retire()));
+                    mounted.clear();
+                    notifications.put(ControlPack.KEY, control.retire());
+                    packVersion = -1;
+                    control = new RootFiles(next, ControlPack.KEY, null, resources);
+                    cache = next;
+                }
             }
-            notifyCommand.run();
-            notifyControl.run();
-            notifyResource.run();
-            notifyBuiltin.run();
-            retireChildren(CommandSystem.KEY);
-            retireChildren(ControlPack.KEY);
+            notifications.values().forEach(Runnable::run);
+            notifications.keySet().forEach(this::retireChildren);
             previous.close();
         }
 
@@ -744,7 +763,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
         }
 
         public void pollFileChanges() {
-            command.poll();
+            mounted.values().forEach(RootFiles::poll);
             control.poll();
         }
 
@@ -799,10 +818,13 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
 
         public void close() {
             control.close();
-            command.close();
-            resource.close();
-            builtin.close();
             cache.close();
+            List<RootFiles> roots;
+            synchronized (mounted) {
+                roots = List.copyOf(mounted.values());
+                mounted.clear();
+            }
+            roots.forEach(RootFiles::close);
             try {
                 files.removeExpired();
             } finally {

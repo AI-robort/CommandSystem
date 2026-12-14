@@ -10,8 +10,8 @@ import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.RootModule;
 import org.blackhuhu.commandsystem.subsystem.database.path.PathTree;
 import org.blackhuhu.commandsystem.subsystem.module.ModuleChain;
 
@@ -109,8 +109,8 @@ final class StorageSlot extends ModuleChain {
     }
 
     /** 视图只捕获调用方的授权，不持有独立的子表。旧账号视图不能查到新账号的子项。 */
-    RootModule.Children view(Supplier<RootFiles> selected, Supplier<CacheImpl> cache) {
-        return new RootModule.Children() {
+    FileDatabase.Children view(Supplier<RootFiles> selected, Supplier<CacheImpl> cache) {
+        return new FileDatabase.Children() {
             @Override public boolean has(String name, Class<?> type, Class<?>... required) {
                 selected.get();
                 if (name.isBlank()) throw new IllegalArgumentException("子模块键不能为空");
@@ -185,15 +185,15 @@ final class StorageSlot extends ModuleChain {
 
     /** 持有首次调用的句柄直至整组烘焙取得自己的占用，避免释放插入两者之间。 */
     private void ready(Module instance, CacheImpl cache, BooleanSupplier valid) {
-        if (loaded == instance && (methods == null || generation == root.get())) return;
+        if (loaded == instance && (generation == null || generation == root.get())) return;
         BakeBatch first;
         RootFiles selected;
         Set<DirtyMarkTransfer> retired;
         synchronized (treeLock) {
             boolean firstLoad = loaded != instance;
-            if (!firstLoad && (methods == null || generation == root.get())) return;
+            if (!firstLoad && (generation == null || generation == root.get())) return;
             // 主表的声明实例没有文件权限。给本轮预热固定一个根，避免换包后继续扫描新目录。
-            selected = methods != null || instance instanceof RootModule ? root.get() : null;
+            selected = methods != null || instance instanceof FileDatabase ? root.get() : null;
             retired = generation != selected ? discardChildren() : Set.of();
             generation = selected;
             first = new BakeBatch(key, cache, instance, initial.get(), tree, () -> !cache.isClosed() && valid.getAsBoolean()

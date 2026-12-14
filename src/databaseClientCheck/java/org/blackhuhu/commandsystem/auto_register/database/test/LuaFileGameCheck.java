@@ -21,7 +21,7 @@ import java.util.function.Consumer;
 
 /** 检查期间只改磁盘源码。观察真实游戏心跳是否切换原 Ref，不手动刷新文件网。 */
 final class LuaFileGameCheck implements AutoCloseable {
-    private static final String PATH = "command_system:lua_probe/main.lua";
+    private static final String PATH = "luaProbe:main.lua";
     private static final Path DIR = DatabasePaths.root().resolve("lua_probe");
     private static final String MAIN = """
             -- import "comment.lua" as unused
@@ -168,7 +168,7 @@ final class LuaFileGameCheck implements AutoCloseable {
             case RELEASED -> {
                 if (refs.stream().anyMatch(ref -> !ref.isClosed())) return false;
                 var web = DatabaseNetwork.client().get(FileWeb.KEY, FileWebReader.class).orElseThrow();
-                check(web.getNode(PATH).isEmpty() && web.getNode("command_system:lua_probe/leaf.lua").isEmpty(),
+                check(web.getNode(PATH).isEmpty() && web.getNode("luaProbe:leaf.lua").isEmpty(),
                         "归还后仍持有文件网");
                 log.accept("LUA_HOT_RELOAD main=true imported=true transitive=true recovery=true released=true");
                 return true;

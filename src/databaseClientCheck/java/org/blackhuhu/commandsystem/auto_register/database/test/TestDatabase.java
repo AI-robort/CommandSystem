@@ -7,14 +7,12 @@ import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.RegisterCommandSystemMethod;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.RegisterControlPackMethod;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.RegisterWebNodeFactory;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.api.sub_system.lua.LuaModule;
@@ -28,6 +26,7 @@ import org.blackhuhu.commandsystem.api.sub_system.lua.lua_value.LuaValues;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
 import org.blackhuhu.commandsystem.subsystem.database.DirtyListeners;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.util.Side;
 import org.squiddev.cobalt.LuaState;
 import org.squiddev.cobalt.LuaThread;
@@ -151,9 +150,25 @@ public abstract class TestDatabase implements Module {
         }
     }
 
+    @Version("1")
+    @RegisterDatabase(key = "localProbe", folder = "local_probe", folders = {"templates", "icons"}, side = Side.CLIENT)
+    public static final class LocalFiles extends FileDatabase {}
+
+    @Version("1")
+    @RegisterDatabase(key = "testFiles", folder = "test", side = Side.CLIENT)
+    public static final class ProbeFiles extends FileDatabase {}
+
+    @Version("1")
+    @RegisterDatabase(key = "htmlProbe", folder = "html_probe", side = Side.CLIENT)
+    public static final class HtmlFiles extends FileDatabase {}
+
+    @Version("1")
+    @RegisterDatabase(key = "luaProbe", folder = "lua_probe", side = Side.COMMON)
+    public static final class LuaFiles extends FileDatabase {}
+
     /** 两个根使用相同的子模块键和路径，分别验证业务参数和文件快照。 */
     @Version("1")
-    @RegisterCommandSystemMethod(key = "probe", side = Side.CLIENT, folder = "checks")
+    @RegisterFileMethod(parent = "localProbe", key = "probe", side = Side.CLIENT, folder = "checks")
     public static final class ConfigChild extends TestDatabase {
         static final AtomicInteger created = new AtomicInteger();
         static final AtomicInteger saved = new AtomicInteger();
@@ -166,7 +181,7 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterCommandSystemMethod(key = "nested", parent = "probe", folder = "inner", side = Side.CLIENT)
+    @RegisterFileMethod(key = "nested", parent = "localProbe:probe", folder = "inner", side = Side.CLIENT)
     public static final class Nested extends TestDatabase {
         static final AtomicInteger created = new AtomicInteger();
 
@@ -180,13 +195,13 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterCommandSystemMethod(key = "idle", parent = "probe", folder = "override", side = Side.CLIENT)
+    @RegisterFileMethod(key = "idle", parent = "localProbe:probe", folder = "override", side = Side.CLIENT)
     public static final class IdleChild extends TestDatabase {
         static final AtomicInteger created = new AtomicInteger();
 
         public static final class Paths extends RegistrationPath {
             public Paths(RegistrationPath parent, String folder) { super(parent, folder); }
-            @Override public String rootPath() { return CommandSystem.KEY + ":relocated/"; }
+            @Override public String rootPath() { return "local_probe/relocated/"; }
         }
 
         public IdleChild() { created.incrementAndGet(); }
@@ -196,7 +211,7 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterControlPackMethod(key = "probe", side = Side.CLIENT, folder = "chain")
+    @RegisterFileMethod(parent = "controlPack", key = "probe", side = Side.CLIENT, folder = "chain")
     public static final class PackChild extends TestDatabase {
         static final AtomicInteger created = new AtomicInteger();
         final AtomicInteger calls = new AtomicInteger();
@@ -225,7 +240,7 @@ public abstract class TestDatabase implements Module {
     @Version("1")
     @RegisterDatabase(key = "test", side = Side.CLIENT)
     public static final class Client extends TestDatabase implements FileSource.Indexed {
-        private static final String PREFIX = CommandSystem.KEY + ":test/";
+        private static final String PREFIX = "testFiles:";
         final Set<String> baked = ConcurrentHashMap.newKeySet();
         final AtomicInteger calls = new AtomicInteger();
 
@@ -255,10 +270,9 @@ public abstract class TestDatabase implements Module {
             return empty.with("route", route).with("body", new String(file.bytes(), UTF_8));
         }
 
-        // 复用真实配置根的文件身份、缓存和目录监听。只把 test/ 下的文件交给测试模块。
+        // 通过另一个真实注册的文件根转发，验证转发时预热进度和监听不会重复计数。
         @Override public Iterable<String> fileKeys() {
-            return DatabaseNetwork.client().fileRoot(CommandSystem.KEY).files().toCompletableFuture().join().stream()
-                    .filter(path -> path.startsWith("test/")).map(path -> path.substring(5)).toList();
+            return DatabaseNetwork.client().fileRoot("testFiles").files().toCompletableFuture().join();
         }
 
         @Override public CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty) {

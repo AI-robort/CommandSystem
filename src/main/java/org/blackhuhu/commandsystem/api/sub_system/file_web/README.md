@@ -5,11 +5,16 @@
 | 写法 | 起点 | 更新方式 |
 |---|---|---|
 | `./theme.css`、`../lib/math.lua` | 当前声明文件所在的目录，保留该文件的来源、命名空间及控制包绑定 | 跟随目标来源 |
-| `command_system:shared/card.html` | `config/command_system/shared/card.html` | 保存文件后自动通知 |
+| `CustomGuiSetting:main.html` | `config/command_system/custom_gui_setting/main.html` | 保存文件后自动通知，仅限客户端本地 |
+| `shared:card.html` | `config/command_system/shared/card.html` | 保存文件后自动通知 |
+| `common:theme.css` | `config/command_system/common/theme.css` | 保存文件后自动通知 |
+| `components:button.html` | `config/command_system/components/button.html` | 保存文件后自动通知 |
 | `controlPackPreview:resource:example:demo/description.html` | 本次详情授权的 `resource:example:demo` 包的 `preview/description.html` | 仅在预览打开期间监听已使用的文件 |
 | `controlPack:ui/main.html` | 服务端当前选包中的 `client/ui/main.html`（客户端展示）或 `server/ui/main.html`（服务端业务） | 服务端监听文件和数据包重载，客户端按订阅失效并重新读取 |
 | `resource:example:ui/main.html` | 客户端 `assets/example/ui/main.html` 或服务端 `data/example/ui/main.html` | 使用当前有效资源，服从覆盖优先级 |
 | `builtin:example:ui/main.html` | 模组 ID 为 example 的原始文件，同样按端区分 assets 和 data | 不受资源包覆盖。修改原件后重新加载模组 |
+
+普通入口使用[所属文件系统的注册键](../../database/README.md)作为前缀，区分大小写。相对 import 继承声明文件的来源和所在目录。例如 `CustomGuiSetting:pages/detail.html` 引用 `theme.css` 时，文件网向数据库请求 `CustomGuiSetting:pages/theme.css`。独立入口不能省略前缀，也不会自动补上项目目录名。
 
 ## 详情预览
 
@@ -30,23 +35,30 @@
 
 选包键和文件键用途不同。`resource:example:demo` 作为选包参数时指定服务端资源控制包。选中后文件网始终使用 `controlPack:` 路径。目录查询和选包不下载整包。客户端数据库通过 [ControlPackTransfer](../control_pack/transfer/ControlPackTransfer.java) 核对权限和版本，仅在需要时下载公开文件原文，使用客户端缓存和烘焙器。服务端本地业务的同名路径只在该包的 `server/` 内解析。
 
+## 文件网的引用规则
+
+**只有 import 需要判断两个文件之间能否引用。** 宿主可以直接打开 `CustomGuiSetting:main.html`。控制包页面写下 `<import path="CustomGuiSetting:main.html"/>` 时，文件网会拒绝这条引用。入口本身能直接读取，也不会让它的依赖免于检查。
+
+文件网把每条 import 解析为完整文件键，按本次入口、声明引用的文件和目标文件判断能否引用。只有允许的引用才能继续读取或复用目标节点。直接读取过目标文件、注册新来源或命中缓存都不会扩大引用范围。首次加载和热更新遵循相同规则。
+
 - 客户端相对引用始终留在选中包的 `client/` 内。请求 `controlPack:server/rules.lua`、越过根的 `../` 和通过公共文件绕行的间接引用都要拒绝。换包或撤权后，引用过旧包的文件图失效，持有者需要重新取得入口。
-- `resource:` 和 `builtin:` 不能直接访问 `control_pack/packs/` 或旧的私有包目录。`command_system:` 不可读写或枚举磁盘上的 `custom/`、`builtin/`、`controlpacks/` 和 `cache/`。展示副本从不参与解析。
-- 显式跨来源引用仍由本端数据库解析。正式控制包只能按本端授权引用 `command_system:shared/`、`command_system:common/`、`command_system:components/` 和资源的 `control_pack/shared/`（兼容 `controlpacks/shared/`）。服务端不代读这些独立来源，远端脚本不会因导入本地组件而获得更多权限。
-- 普通资源文件不能借 import 访问私有配置。文件网拒绝绝对磁盘路径、越界回退、未知来源切换和归档跳转。路径校验之后，数据库仍按当前绑定校验文件权限。
+- `resource:` 和 `builtin:` 不能用于导入 `control_pack/packs/` 或旧的私有包目录。控制包不能通过 import 直接访问本机的 `custom/`、`builtin/`、`controlpacks/` 和 `cache/`。目录本身不会产生读取前缀。
+- 文件网只允许正式控制包引用 `shared:`、`common:` 和 `components:` 三个本地磁盘来源。引用模组资源时只允许 `control_pack/shared/`（兼容 `controlpacks/shared/`）。服务端不代读这些独立来源。
+- 每一跳都检查权限。即使 `shared:card.html` 已被本地页面使用，控制包也不能借它导入 `CustomGuiSetting:main.html`。相对路径不能退到项目根。
+- 普通资源文件不能借 import 访问私有配置。文件网拒绝绝对磁盘路径、越界回退、未知来源切换和归档跳转。相对 import 从声明文件所在目录解析，失败时不会改从项目根查找。
 - 固定文件可避免普通资源包覆盖，但安装到玩家机器上的模组仍然可以被解包查看。脚本会执行代码，只引用可信来源。需要防止资源包替换时，使用 `builtin:` 并让依赖也保持固定来源。
 
 ## 使用示例
 
 若控制包要独立发布，把页面和依赖都放入服务端包的 `client/`，用相对路径导入。例如 `client/ui/main.html` 的 `<import path="theme.css"/>` 会读取该包的 `client/ui/theme.css`。
 
-下面的页面显式依赖客户端已授权的共享文件。标题模板随模组发布，页面初始数据中设置 `title` 字段即可显示标题。另两个文件由使用者放入客户端本地共享目录。
+下面的页面显式依赖文件网允许引用的共享文件。标题模板随模组发布，页面初始数据中设置 `title` 字段即可显示标题。另两个文件由使用者放入客户端本地共享目录。
 
 ```html
 <import path="builtin:commandsystem:controlpacks/shared/title.html" as="heading"/>
-<import path="command_system:shared/theme.css"/>
+<import path="shared:theme.css"/>
 <lua>
-  import "command_system:shared/lib/math.lua" as helper
+  import "shared:lib/math.lua" as helper
   function calculate(x) return helper.calc(x) end
 </lua>
 <template>

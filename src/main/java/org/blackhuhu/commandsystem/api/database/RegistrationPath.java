@@ -1,7 +1,5 @@
 package org.blackhuhu.commandsystem.api.database;
 
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
-
 import java.util.List;
 import java.util.Objects;
 
@@ -11,8 +9,9 @@ import java.util.Objects;
  * public static 内部类，提供公开的 (RegistrationPath parent, String folder) 构造器。
  * 注册桥只加载胜出项的目录声明。目录声明在本轮注册期间必须保持稳定。
  *
- * <p>根使用逻辑键表示。{@code command_system:} 映射到项目配置根，
- * {@code controlPack:} 由数据库在访问时解析本次授权的包根，不保存账号、包名或物理路径。
+ * <p>目录声明用于定位本层和下属目录。对外读取前缀由所属系统的 {@link RegisterDatabase#key()}
+ * 决定。顶层从空相对路径开始，目录不含来源前缀。动态包根在访问时解析，
+ * 目录声明不保存账号、包名或物理路径。
  */
 public class RegistrationPath {
     private final RegistrationPath parent;
@@ -27,13 +26,13 @@ public class RegistrationPath {
 
     /** 本层的起点。子项继承上级完整目录，顶层默认使用公共配置根。特殊来源可重写。 */
     public String rootPath() {
-        return parent == null ? CommandSystem.KEY + ":" : parent.directory();
+        return parent == null ? "" : parent.directory();
     }
 
-    /** 本层完整逻辑目录。返回值可直接追加相对文件键，空目录名不增加路径层级。 */
+    /** 本层完整目录。空目录名不增加路径层级。读取文件时使用所属系统的注册键和根内相对路径。 */
     public final String directory() {
         String root = Objects.requireNonNull(rootPath(), "缺少注册目录起点");
-        if (!root.endsWith(":") && !root.endsWith("/")) throw new IllegalArgumentException("根须以 : 或 / 结束 " + root);
+        if (!root.isEmpty() && !root.endsWith("/")) throw new IllegalArgumentException("目录起点须以 / 结束 " + root);
         return folder.isEmpty() ? root : root + folder + "/";
     }
 

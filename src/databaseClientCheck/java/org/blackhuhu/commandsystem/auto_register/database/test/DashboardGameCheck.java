@@ -8,8 +8,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.util.FormattedCharSequence;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
+import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.sub_system.html.css.CssProperty;
 import org.blackhuhu.commandsystem.api.sub_system.html.register.RegisterRender;
@@ -19,7 +18,7 @@ import org.blackhuhu.commandsystem.api.sub_system.html.tree.data.ValueSource;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.render.RenderMethod;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.render.RenderPass;
 import org.blackhuhu.commandsystem.api.util.version.Version;
-import org.blackhuhu.commandsystem.auto_register.command_system.CustomGuiSettingFiles;
+import org.blackhuhu.commandsystem.auto_register.custom_gui_setting.CustomGuiSettingFiles;
 import org.blackhuhu.commandsystem.dashboard.ControlPackScreen;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
@@ -40,7 +39,7 @@ import java.util.function.Consumer;
 /** 在独立测试世界使用已注册的按键打开真实 Screen。测试绘制方法只记录最终交付的文字和位置。 */
 public final class DashboardGameCheck {
     private static final Path DIR = DatabasePaths.root().resolve("custom_gui_setting");
-    private static final String PREFIX = "command_system:custom_gui_setting/";
+    private static final String PREFIX = CustomGuiSettingFiles.KEY + ":";
     private static final String MAIN = PREFIX + "main.html";
     private static final Map<String,RenderArea> drawn = new HashMap<>();
     private static final String LONG_HINT = "这是有内边距的多行正文，文字换行后应当撑开容器。".repeat(2);
@@ -140,8 +139,8 @@ public final class DashboardGameCheck {
         this.web = web;
         this.log = log;
         var database = DatabaseNetwork.client();
-        check(database.get(CommandSystem.KEY, CommandSystem.class).orElseThrow()
-                .has(CustomGuiSettingFiles.DIRECTORY, Module.class), "配置文件子模块未装配");
+        check(database.has(CustomGuiSettingFiles.KEY, FileModule.class)
+                && ControlPackScreen.PAGE.entryPath().equals("CustomGuiSetting:main.html"), "选包页面文件根或入口错误");
         // 保留单列首帧对齐、换行和滚动回归检查，双栏选包由 PackGameCheck 验证。
         for (var name : List.of("main.html", "theme.css")) {
             try (var in = DashboardGameCheck.class.getResourceAsStream("/dashboard-fixture/" + name)) {

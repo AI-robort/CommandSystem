@@ -125,9 +125,13 @@ public final class FileSourcesCheck {
             check(!FileSources.validPack(pack));
         }
         check(FileSources.validPack("控制包_1.2-beta"));
-        expect(IllegalArgumentException.class, () -> FileSources.openRoot(base, ".."));
-        var ordinary = FileSources.openRoot(base, null);
-        var pack = FileSources.openRoot(base, "控制包");
+        expect(IllegalArgumentException.class, () -> FileSources.openPack(base, ".."));
+        expect(IllegalArgumentException.class, () -> FileSources.openPack(base, null));
+        for (String invalid : List.of("", "cache", "Cache/server", "builtin", "custom", "controlpacks", "../outside"))
+            expect(IllegalArgumentException.class, () -> FileSources.openDirectory(base, invalid));
+        Path local = base.resolve("module");
+        var ordinary = FileSources.openDirectory(base, "module");
+        var pack = FileSources.openPack(base, "控制包");
         check(ordinary.fileKeys().isEmpty() && pack.fileKeys().isEmpty() && Files.notExists(base));
         Path packs = base.resolve("controlpacks");
         Path page = packs.resolve("控制包/ui/page.txt");
@@ -137,31 +141,35 @@ public final class FileSourcesCheck {
         Files.createDirectories(page.getParent());
         Files.writeString(page, "same");
         Files.writeString(Files.createDirectories(packs.resolve("other/ui")).resolve("page.txt"), "same");
-        Files.writeString(Files.createDirectories(base.resolve("ui")).resolve("x.txt"), "data");
-        Files.writeString(base.resolve("a.zip"), "opaque");
+        Files.writeString(Files.createDirectories(local.resolve("ui")).resolve("x.txt"), "data");
+        Files.writeString(local.resolve("a.zip"), "opaque");
         for (String path : new String[]{"", ".", "..", "ui//x.txt", "./ui/x.txt", "ui/../ui/x.txt", "/x",
                 "C:/x", "C:x", "ui\\x.txt", "ui/x.txt/", "ui/x.txt:stream", "ui/AUX", "cache./x",
                 "zip:a.zip!/x", "a.zip/file", "demo:resource", secret.toAbsolutePath().toString()}) {
             expect(IllegalArgumentException.class, () -> ordinary.watchPath(path));
             expect(IllegalArgumentException.class, () -> ordinary.source("local:" + path));
         }
-        for (String path : new String[]{"Cache/private.txt", "cache", "controlpacks/other/ui/page.txt", "CONTROLpacks"}) {
-            expect(SecurityException.class, () -> ordinary.watchPath(path));
-            expect(SecurityException.class, () -> ordinary.source("local:" + path));
+        for (String path : List.of("../cache/private.txt", "../controlpacks/other/ui/page.txt")) {
+            expect(IllegalArgumentException.class, () -> ordinary.watchPath(path));
+            expect(IllegalArgumentException.class, () -> ordinary.source("local:" + path));
         }
         expect(SecurityException.class, () -> ordinary.read(secret.toString()));
-        expect(SecurityException.class, () -> ordinary.read("zip:" + base.resolve("a.zip") + "!/x"));
+        expect(SecurityException.class, () -> ordinary.read("zip:" + local.resolve("a.zip") + "!/x"));
         expect(SecurityException.class, () -> ordinary.read("demo:resource"));
         check(ordinary.fileKeys().equals(List.of("a.zip", "ui/x.txt")));
         if (base.getFileSystem().getSeparator().equals("\\")) {
-            if (Files.exists(base.resolve("ui/X.txt"))) {
+            if (Files.exists(local.resolve("ui/X.txt"))) {
                 expect(IllegalArgumentException.class, () -> ordinary.watchPath("ui/X.txt"));
             }
             char[] buffer = new char[1024];
             int length = Kernel32.INSTANCE.GetShortPathName(packs.toString(), buffer, buffer.length);
             if (length > 0 && length < buffer.length) {
                 String alias = Path.of(new String(buffer, 0, length)).getFileName().toString();
-                expect(SecurityException.class, () -> ordinary.watchPath(alias + "/other/ui/page.txt"));
+                expect(IllegalArgumentException.class, () -> FileSources.openDirectory(base, "controlpacks"));
+                if (!alias.equalsIgnoreCase("controlpacks")) {
+                    var shortRoot = FileSources.openDirectory(base, alias);
+                    expect(SecurityException.class, () -> shortRoot.watchPath("other/ui/page.txt"));
+                }
                 check(ordinary.fileKeys(folder -> Optional.of(Set.of(alias))).isEmpty());
             }
         }
@@ -169,18 +177,21 @@ public final class FileSourcesCheck {
         check(pack.fileKeys(folder -> Optional.of(Set.of(folder.isEmpty() ? "ui" : "page.txt")))
                 .equals(List.of("ui/page.txt")));
         var a = pack.source("pack:ui/page.txt");
-        var b = FileSources.openRoot(base, "other").source("pack:ui/page.txt");
+        var b = FileSources.openPack(base, "other").source("pack:ui/page.txt");
         check(!a.key().equals(b.key()));
         if (Files.exists(packs.resolve("OTHER"))) {
-            expect(IllegalArgumentException.class, () -> FileSources.openRoot(base, "OTHER").watchPath("ui/page.txt"));
+            expect(IllegalArgumentException.class, () -> FileSources.openPack(base, "OTHER").watchPath("ui/page.txt"));
         }
         try (var cache = new CacheImpl(base.resolve("cache/products"))) {
             var recipe = new Recipe();
             baked(cache, a, recipe, "same", 1);
             baked(cache, b, recipe, "same", 2);
         }
-        prunedScan(base, ordinary);
-        localLinks(base, ordinary, secret);
+        prunedScan(local, ordinary);
+        Files.writeString(Files.createDirectories(local.resolve("cache")).resolve("local.txt"), "inside");
+        check(ordinary.fileKeys().contains("cache/local.txt"));
+        check(ordinary.watchPath("cache/local.txt").equals(local.resolve("cache/local.txt")));
+        localLinks(local, ordinary, secret);
     }
 
     private static void prunedScan(Path base, FileSources files) throws IOException {
@@ -261,9 +272,9 @@ public final class FileSourcesCheck {
         expect(SecurityException.class, () -> files.watchPath("shortcut/private.txt"));
         check(!files.fileKeys().contains("shortcut/private.txt"));
         check(files.fileKeys(folder -> Optional.of(Set.of(folder.isEmpty() ? "shortcut" : "private.txt"))).isEmpty());
-        Path pack = Files.createDirectory(base.resolve("controlpacks/temp"));
+        Path pack = Files.createDirectory(base.getParent().resolve("controlpacks/temp"));
         Path file = Files.writeString(pack.resolve("private.txt"), "ok");
-        var selected = FileSources.openRoot(base, "temp");
+        var selected = FileSources.openPack(base.getParent(), "temp");
         var entry = selected.source("pack:private.txt");
         Stamp before = entry.stamp();
         Files.delete(file);

@@ -224,7 +224,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             store = accounts.stores.get(id);
             if (store == null) {
                 if (!create) return null;
-                store = new Storage(accounts.cacheDirectory.resolve(id.toString()), resources);
+                store = newStorage(accounts.cacheDirectory.resolve(id.toString()));
                 if (accounts.initial != null) store.init(accounts.initial);
                 accounts.stores.put(id, store);
             }

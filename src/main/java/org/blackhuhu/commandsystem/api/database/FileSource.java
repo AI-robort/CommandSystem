@@ -7,15 +7,17 @@ import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import java.util.concurrent.CompletionStage;
 
 /**
- * 数据库与文件来源共用的异步读取接口。调用方给 {@link DatabaseRegistry} 传入完整读取键，
- * 例如 {@code controlPack:pages/main.html}。数据库按注册键找到本端存储的 {@link DataGetter.File}，
- * 向它传入内部键 {@code pages/main.html} 和原脏标记。烘焙和解除监听使用相同的路由。
- * 未登记或不支持文件读取的来源直接拒绝，不尝试其他目录或远端来源。
+ * 数据库与文件来源共用的异步读取接口。调用方给 {@link DatabaseRegistry} 传入完整读取键。
+ * 数据库按前缀找到所属系统的 {@link DataGetter.File}。例如 {@code controlPack:pages/main.html}
+ * 向来源传入内部键 {@code pages/main.html} 和原脏标记。未知或不支持文件读取的来源直接拒绝。
+ * 普通磁盘来源覆盖本系统目录下各层的全部普通文件，无需逐个注册文件或后缀。
+ * 读取、烘焙和解除监听使用相同的来源，均不回退到项目根。
  * 正式选包和详情预览各自通过独立授权的 {@link ControlPackTransfer} 获取文件，单机亦如此。
  * 两个范围不得共用文件身份、缓存来源或监听。预览只在打开详情后按需读取，不参加自动预热。
  *
- * <p>来源先校验路径和当前绑定，再通过 {@link DatabaseRegistry#cache()} 读取。
- * 不得通过绝对路径、父目录或符号链接越出获准的资源根。
+ * <p>来源先校验路径和适用的绑定，再通过 {@link DatabaseRegistry#cache()} 读取。
+ * 不得通过绝对路径、父目录或符号链接越出对应的实际根。
+ * 选包、预览与模组资源使用各自的来源，不因本地存在同名文件而改变。
  * 同一来源、同一有效绑定下的同一文件复用一个 {@link Cache.Source}，与入口写法无关。
  * 文件读取和烘焙均不阻塞调用线程。交付前再次核对绑定和版本。
  *

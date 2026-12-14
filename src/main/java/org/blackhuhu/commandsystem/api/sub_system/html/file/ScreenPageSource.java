@@ -10,8 +10,8 @@ import java.lang.annotation.Target;
 @FunctionalInterface
 public interface ScreenPageSource {
     /**
-     * 相对于 config/command_system 的 HTML 文件路径，例如 pages/main.html。
-     * 提交到文件网时由宿主补全来源，形成 {@code command_system:pages/main.html}。
+     * 带文件数据库前缀的完整 HTML 入口键，例如 {@code CustomGuiSetting:main.html}。
+     * 宿主直接交给文件网，不追加目录或默认前缀。只有页面内的 import 可以使用相对路径。
      * 此方法在客户端启动时取值，返回的路径必须稳定，并可在创建世界和屏幕之前取得。
      */
     String entryPath();
@@ -23,7 +23,7 @@ public interface ScreenPageSource {
      *
      * <pre>{@code
      * @ScreenPageSource.Register
-     * public static final ScreenPageSource PAGE = () -> "pages/main.html";
+     * public static final ScreenPageSource PAGE = () -> "CustomGuiSetting:main.html";
      * }</pre>
      */
     @Documented

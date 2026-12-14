@@ -1,6 +1,5 @@
 package org.blackhuhu.commandsystem.api.sub_system.file_web;
 
-import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.module.Module;
@@ -15,14 +14,14 @@ import java.util.concurrent.CompletionStage;
  * 相同的节点才可复用。调用方的访问权限和订阅按绑定隔离。
  *
  * <p>入口使用完整文件键，例如 {@code controlPack:pages/main.html}。相对引用继承声明文件的
- * 来源、包根和所在目录。显式引用从对应根解析，支持 {@code command_system:路径}、
- * {@code controlPack:包内路径}、{@code resource:模组ID:路径} 和 {@code builtin:模组ID:路径}。
+ * 来源、包根和所在目录。普通入口的前缀来自文件来源的注册键，例如 {@code CustomGuiSetting:main.html}、
+ * {@code shared:card.html}、{@code controlPack:包内路径}、{@code resource:模组ID:路径}
+ * 和 {@code builtin:模组ID:路径}。缺失或未知的前缀不会从项目目录补全。
  * 资源引用保留各自的命名空间。普通资源服从资源包优先级，builtin 只读模组原件。
  * resource 和 builtin 使用已注册的后缀工厂，未注册后缀的资源提供 byte[] 叶节点。
  *
  * <p>{@code controlPack:} 的包内路径不含端或包键。客户端通过数据库读取服务端当前包
  * client/ 下的公开文件，服务端本地业务只读取 server/。相对 import 始终留在原来的子树。
- * 每一级引用都要在规范化后复核权限，包括缓存命中和间接引用。
  * 禁止使用 resource: 或 builtin: 直接访问 control_pack/packs/ 或旧的私有包目录。
  *
  * <p>只有 {@link ControlPackPreview#files()} 的受限视图支持
@@ -33,13 +32,19 @@ import java.util.concurrent.CompletionStage;
  * 获准的图片没有专用工厂时可读取为 byte[] 叶节点，其他未知文件类型直接拒绝。
  * 预览失效只解除本次持有的节点和监听，绝不切换正式包或替换其文件图。
  *
- * <p>正式控制包跨根只可导入配置中的 shared、common、components 目录及模组资源中的
- * control_pack/shared 目录，兼容原有的 controlpacks/shared。后续间接引用也遵守这一边界。
+ * <p>引用权限只在文件网处理 import 时判断。调用方直接打开入口时没有引用方，
+ * 无需检查其他文件能否导入该入口。读取入口后，从它声明的第一条 import 起逐条检查。
+ * 每条引用先解析为规范目标键，再按入口、引用方和目标检查，获准后才能读取目标或复用节点。
+ * 间接引用、缓存命中和热更新遵循同一规则。直接读取过某个文件不会授予其他文件引用它的权限。
+ *
+ * <p>正式控制包可导入的本地磁盘来源仅限 {@code shared:}、{@code common:} 和 {@code components:}。
+ * 模组资源只允许 {@code control_pack/shared/} 目录，兼容原有的 {@code controlpacks/shared/}。
  * 这些独立来源仍按本端权限取得，不经控制包传输接口代读。远端页面和脚本只能使用
  * 客户端已授权的共享依赖和指令，导入本地组件不能扩大原有权限。
- * 正式包的实际根只能由账号选包决定。磁盘 builtin 展示副本不能成为文件网来源。
+ * 正式包的实际根只能由账号选包决定。控制包及其公共依赖不得直接或间接引用
+ * {@code CustomGuiSetting:}、本地缓存、展示副本或其他未开放的本地文件。
  * 任何一步都不允许越出所属目录或退回其他来源。所有文件内容及文件戳都只能通过
- * {@link DatabaseRegistry#readFile} 调用 {@link DataGetter.File} 获取。文件网不直接读盘、
+ * {@link DatabaseRegistry#readFile} 获取。文件网不直接读盘、
  * 监听目录或在收到变更后自行重建。
  *
  * <p>每个独立刷新的根由调用方分配并强持有一个 {@link DirtyMarkTransfer}。
@@ -57,6 +62,7 @@ public interface FileWeb extends Module {
 
     /**
      * 首次持有根，按 {@link FileWebReader#read} 的规则读取并订阅完整依赖图。
+     * 例如宿主可以直接打开 {@code CustomGuiSetting:main.html}，控制包仍不能 import 该文件。
      * 即使节点已经被别的根持有，也必须将本次标记传给每个可达文件。
      * 成功后增加一次该根与标记的持有计数。失败或取消时不增加持有，不遗留本轮新增的监听。
      *

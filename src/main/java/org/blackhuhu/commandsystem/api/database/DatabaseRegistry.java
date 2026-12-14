@@ -16,13 +16,19 @@ import java.util.function.Supplier;
  * 客户端和服务端账号共用的存储注册表。注册桥按逻辑端向主表登记一次存储类和读取入口。
  * 客户端使用一份本地表。服务端各账号共享主表的声明，独立持有已访问的模块句柄。
  *
- * <p>数据库读取键统一写作 {@code 注册键:内部键}，区分大小写。以第一个冒号为界，
- * 两段都不得为空白。前缀精确匹配 {@link RegisterDatabase#key()}，剩余部分在该存储的路径树中
- * 按 {@link DataGetter#key()} 完整匹配。文件模板先补齐 {@link RegistrationPath#directory()}，
+ * <p>数据库读取键统一写作 {@code 前缀:内部键}，区分大小写。以第一个冒号为界，
+ * 两段都不得为空白。前缀精确匹配 {@link RegisterDatabase#key()}。
+ * 业务查询用内部键在该存储的路径树中按 {@link DataGetter#key()} 完整匹配。
+ * 文件模板只补齐注册根以内的下属相对目录，
  * {@link FileModule} 各级子模块的读取方法均登记到所属存储的树中。
  * 子模块键仅在父模块上查找，不作为额外前缀或路径段。没有默认前缀。
  * {@link Module#has}、{@link Module#get} 和 {@link Module#release}
  * 继续只接受注册键。相同注册键的读取、烘焙和直接访问共用当前范围内的同一个句柄。
+ *
+ * <p>每个文件数据库通过自己的注册键提供读取入口。例如
+ * {@code readFile("CustomGuiSetting:pages/main.html", dirty)} 由 CustomGuiSetting 读取
+ * {@code config/command_system/custom_gui_setting/pages/main.html}。磁盘文件根下任意深度的普通文件
+ * 均可直接取得原文，无需为每个子目录或文件登记处理方法。下属模块沿用所属系统的前缀。
  *
  * <p>{@code read("role:health", args, dirty)} 按 {@link DataGetter} 声明读取业务快照。
  * {@code readFile("controlPack:pages/main.html", dirty)} 调用本地 {@link DataGetter.File}，
@@ -30,7 +36,7 @@ import java.util.function.Supplier;
  * 跨端业务查询只允许访问显式导出的 COMMON 数据获取方法。客户端控制包来源另经数据库的
  * {@link ControlPackTransfer} 分别取得正式包的公开文件或详情预览文件，不向网络开放任意文件键或本地处理方法。
  *
- * <p>文件处理方法用同一 {@code read} 入口，例如 {@code read("pack:pages/main.html", empty, dirty)}。
+ * <p>文件处理方法用同一 {@code read} 入口，例如 {@code read("CustomGuiSetting:pages/main.html", empty, dirty)}。
  * 文件路径直接来自读取键，参数对象必须为空。未命中处理方法时拒绝请求，不自动返回原文。
  * 带 {@link Bake} 时自动复用同版成品。命中也须通过所属来源登记原标记，
  * 由调用方应用后确认。解除监听使用完整文件键和原标记，和 {@link #readFile} 共用关联。
@@ -44,8 +50,10 @@ import java.util.function.Supplier;
  * 只传具体键和原始业务参数。服务端按完整路径匹配后检查公开范围，再绑定路径参数。
  * 不要求客户端登记对应的本地存储。
  *
- * <p>模组通用初始化时按各端胜出注册项的 {@link RegistrationPath} 和内建缓存声明，
- * 在 {@code config/command_system/} 下从父到子建立固定目录。数据库初始化也会补齐本表的目录，
+ * <p>Database 独立管理 {@code config/command_system/}。即使没有文件注册项，通用初始化也会
+ * 建立项目根。该目录只用于组织存储，不提供统一的读取或枚举入口。
+ * 按各端胜出注册项的 {@link RegistrationPath} 和内建缓存
+ * 声明，从父到子准备固定目录。数据库初始化也会补齐本表的目录，
  * 保留已有内容，再更新初始化快照和已有句柄。无法创建目录或同名文件占用路径时初始化失败。
  * 准备目录不要求打开世界、绑定账号或创建存储。登记、初始化、查询进度和取得缓存均不会
  * 为烘焙创建存储。只有实际访问使某个存储产生新实例且首次初始化成功，才触发该实例的
@@ -56,6 +64,9 @@ import java.util.function.Supplier;
  * 释放未加载的实例返回 false。进行中的异步调用持有句柄直至实际工作结束。
  */
 public interface DatabaseRegistry extends Module, FileSource {
+    /** Database 在宿主配置目录下持有的物理目录名，不参与文件键分派。 */
+    String PROJECT_FOLDER = "command_system";
+
     /**
      * 当前数据库范围的内建缓存。实例烘焙和日常读取取得同一缓存，不能独立注册或释放。
      * 缓存及其来源不得跨绑定使用。切号或断连后旧任务不能向新的绑定交付结果。
@@ -64,12 +75,14 @@ public interface DatabaseRegistry extends Module, FileSource {
     Cache cache();
 
     /**
-     * 获取当前绑定的内建文件根视图。参数是来源注册键 {@code command_system} 或 {@code controlPack}，
-     * 不能传路径或选包键。不加载文件正文，不提前构造存储。其他键抛出 {@link IllegalArgumentException}。
+     * 获取本端已登记的独立磁盘文件根或当前选包根的只读视图。
+     * {@code fileRoot("CustomGuiSetting")} 列出该模块目录及其各级子目录下的文件。
+     * 枚举结果相对于对应的根，不加载正文，不提前构造存储。
+     * 未知来源、普通业务模块、路径或选包键抛出 {@link IllegalArgumentException}。
      * 打开详情不会切换此根。预览只能从对应的 {@link ControlPackPreview#files()} 进入。
      * 访问已失效绑定抛出 {@link SecurityException}。
      *
-     * @param source 来源注册键
+     * @param source 文件来源注册键，不带冒号
      * @return 只读根视图，实际读取使用 {@link #readFile}
      */
     FileRoot fileRoot(String source);
@@ -97,17 +110,21 @@ public interface DatabaseRegistry extends Module, FileSource {
     void registerDatabaseMethod(String key, Supplier<Class<? extends Module>> type);
 
     /**
-     * 文件网获取原文和文件戳的唯一入口。按完整键选择已登记的 {@link DataGetter.File}，
-     * 在已授权的存储句柄上执行。根、各级依赖、重试和缓存命中都必须携带该根原有的标记。
-     * 不能绕过文件获取方法直接访问文件、归档、资源管理器、存储实例或缓存。
+     * 按前缀找到所属系统登记的 {@link DataGetter.File}，用根内相对路径取得原文和文件戳。
+     * 读取原文不要求命中 {@link DataGetter#key()} 模板。禁止通过父目录、符号链接或目录连接
+     * 越出所属文件根。缺少前缀、来源未知、文件缺失或越界时异常完成，不回退到项目目录或其他系统。
+     * {@link #bakeFile} 和 {@link #unwatchFile} 使用相同的文件键和来源。
+     *
+     * <p>文件网通过本入口读取根和获准引用的依赖，重试和缓存命中也须携带原标记。
+     * 数据库不判断文件之间的引用关系，不会将本地直读能力作为跨端查询导出。
      * 客户端的 {@code controlPack:} 读取由本地模块异步核对服务端公开版本并按需取得字节，
      * 交付本地身份和版本戳。服务端接收方只处理获准的包内相对键，不转发任意前缀。
      * {@code controlPackPreview:} 仅在数据库为该次详情建立的访问范围内有效。
      * 普通视图即使收到完整预览键也必须拒绝，不能据此创建预览或借用其他页面的授权。
      *
-     * @param key 完整文件键
+     * @param key 完整文件键，例如 {@code CustomGuiSetting:main.html} 或 {@code shared:lib/math.lua}
      * @param dirty 原标记，只有文件网以外的单次无监听读取可传 null
-     * @return 经权限和版本复核的文件快照
+     * @return 经来源和版本复核的文件快照
      */
     @Override
     CompletionStage<FileSource.Snapshot> readFile(String key, DirtyMarkTransfer dirty);

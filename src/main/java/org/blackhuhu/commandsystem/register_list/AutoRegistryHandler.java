@@ -8,10 +8,9 @@ import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.RegisterCommandSystemMethod;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.RegisterControlPackMethod;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.RegisterWebNodeFactory;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_register.LuaApiHost;
@@ -90,8 +89,7 @@ public final class AutoRegistryHandler {
         AutoRegistry.registerVersionedHandler(RegisterDataCodec.class, DATA_TYPES);
         AutoRegistry.registerVersionedHandler(BackendMethod.class, BACKENDS);
         AutoRegistry.registerVersionedHandler(RegisterDatabase.class, DATABASES);
-        AutoRegistry.registerVersionedHandler(RegisterCommandSystemMethod.class, DATABASES);
-        AutoRegistry.registerVersionedHandler(RegisterControlPackMethod.class, DATABASES);
+        AutoRegistry.registerVersionedHandler(RegisterFileMethod.class, DATABASES);
         AutoRegistry.registerVersionedHandler(RegisterWebNodeFactory.class, WEB_NODE_FACTORIES);
         AutoRegistry.registerVersionedHandler(LuaApiHost.class, LUA_HOSTS);
 

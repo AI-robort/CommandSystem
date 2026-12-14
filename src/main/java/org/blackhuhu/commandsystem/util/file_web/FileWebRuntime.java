@@ -33,6 +33,8 @@ public final class FileWebRuntime implements AutoCloseable {
     public interface Session {
         boolean valid();
         Object scope();
+        /** 本端是否注册了该磁盘来源。引用规则由文件网执行。 */
+        boolean diskSource(String key);
         BooleanSupplier bind(String key);
         Graph beginFileGraph(DirtyMarkTransfer dirty, BooleanSupplier bound);
         CompletionStage<FileSource.Snapshot> readFile(String key, DirtyMarkTransfer dirty, BooleanSupplier bound);
@@ -316,7 +318,7 @@ public final class FileWebRuntime implements AutoCloseable {
             }
             var links = new LinkedHashMap<String, String>();
             for (String reference : body.imports) {
-                links.putIfAbsent(reference, FileKey.resolve(currentKey, reference));
+                links.putIfAbsent(reference, FileKey.resolve(root.key, currentKey, reference, root.access.database::diskSource));
                 if (links.size() > MAX_IMPORTS) throw new IOException("单个文件的依赖数超过 " + MAX_IMPORTS);
             }
             return new Plan(id, currentKey, factory, stamp, before, body, links);

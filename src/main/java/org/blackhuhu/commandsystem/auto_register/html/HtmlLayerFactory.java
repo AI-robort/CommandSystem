@@ -2,7 +2,6 @@ package org.blackhuhu.commandsystem.auto_register.html;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.gui_vm.*;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.*;
 import org.blackhuhu.commandsystem.api.sub_system.html.*;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -21,7 +20,7 @@ public final class HtmlLayerFactory implements HtmlPage.Factory {
         var web = database.get(FileWeb.KEY, FileWebReader.class).orElseThrow();
         String path = data.getString("html.path");
         if (path.isBlank()) throw new IllegalArgumentException("缺少 html.path");
-        if (!path.contains(":")) path = CommandSystem.KEY + ":" + path;
+        if (path.indexOf(':') <= 0) throw new IllegalArgumentException("html.path 需要完整文件键 " + path);
         var initial = data.get("html.data").isPresent() ? data.getObject("html.data") : data.without("html");
         store.attach(context, initial);
         try {

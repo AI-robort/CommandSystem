@@ -49,7 +49,7 @@ final class FileSources {
     private static final Pattern ZIP_PATH = Pattern.compile("\\.zip/", Pattern.CASE_INSENSITIVE);
     private static final Pattern DEVICE = Pattern.compile("(?i)CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|CLOCK\\$|(?:COM|LPT)[0-9¹²³]");
     private static final Pattern PACK_NAME = Pattern.compile("[\\p{L}\\p{N}_-][\\p{L}\\p{M}\\p{N}_. -]*");
-    // 非空时使用本地文件根。base 固定在命令目录，root 限制为本次允许读取的实际目录。
+    // 非空时使用本地文件根。base 固定在项目目录，root 限制为本次允许读取的实际目录。
     private final Path base;
     private final Path root;
     private final Supplier<ResourceProvider> resources;
@@ -63,9 +63,9 @@ final class FileSources {
         this.mount = null;
     }
 
-    private FileSources(Path base, String pack) {
+    private FileSources(Path base, Path root) {
         this.base = base.toAbsolutePath().normalize();
-        this.root = pack == null ? this.base : this.base.resolve("controlpacks").resolve(pack);
+        this.root = root.toAbsolutePath().normalize();
         this.resources = () -> ResourceProvider.EMPTY;
         this.mount = null;
     }
@@ -77,10 +77,20 @@ final class FileSources {
         this.resources = () -> ResourceProvider.EMPTY;
     }
 
-    /** 包名仅来自本次授权绑定。创建入口不创建目录，也不把不存在的包退回命令目录。 */
-    static FileSources openRoot(Path base, String pack) {
-        if (pack != null && !validPack(pack)) throw new IllegalArgumentException("非法控制包键");
-        return new FileSources(base, pack);
+    /** 兼容已有存档绑定的目录包。缺失包名绝不能把项目根当成文件来源。 */
+    static FileSources openPack(Path base, String pack) {
+        if (!validPack(pack)) throw new IllegalArgumentException("非法控制包键");
+        return new FileSources(base, base.resolve("controlpacks").resolve(pack));
+    }
+
+    /** 独立磁盘来源。保留项目根以逐层核验目录链接，枚举和请求均相对于本模块。 */
+    static FileSources openDirectory(Path base, String directory) {
+        base = base.toAbsolutePath().normalize();
+        Path root = base.resolve(directory).normalize();
+        if (!root.startsWith(base) || root.equals(base) || reserved(base.relativize(root).getName(0).toString())) {
+            throw new IllegalArgumentException("无效的文件模块目录 " + directory);
+        }
+        return new FileSources(base, root);
     }
 
     static boolean validPack(String key) {
@@ -110,7 +120,7 @@ final class FileSources {
         }
     }
 
-    /** 不跟随链接，不读取正文或展开归档。私有子树在打开目录之前排除。 */
+    /** 不跟随链接，不读取正文或展开归档。仅枚举当前来源下的文件。 */
     List<String> fileKeys() throws IOException {
         return fileKeys(ignored -> Optional.empty());
     }
@@ -133,7 +143,7 @@ final class FileSources {
                         if (!validName(name)) continue;
                         try {
                             Path file = folder.resolve(name);
-                            if (!privatePath(file)) scanChild(file, true, pending, keys);
+                            scanChild(file, true, pending, keys);
                         } catch (InvalidPathException ignored) {
                             // 本机文件系统不能表示的固定段不可能命中。
                         }
@@ -142,7 +152,7 @@ final class FileSources {
                 }
                 try (var entries = Files.newDirectoryStream(folder)) {
                     for (Path file : entries) {
-                        if (validName(file.getFileName().toString()) && !privatePath(file)) {
+                        if (validName(file.getFileName().toString())) {
                             scanChild(file, false, pending, keys);
                         }
                     }
@@ -171,11 +181,7 @@ final class FileSources {
         }
     }
 
-    private boolean privatePath(Path path) {
-        if (!root.equals(base) || root.equals(path)) return false;
-        return reserved(path.getName(root.getNameCount()).toString());
-    }
-
+    /** 这里只保留项目的直属目录名。各文件根内部允许自定义同名子目录。 */
     static boolean reserved(String first) {
         return first.equalsIgnoreCase(CacheImpl.Directories.ROOT)
                 || first.equalsIgnoreCase("controlpacks")
@@ -215,7 +221,7 @@ final class FileSources {
     }
 
     private Path checkedLocal(Path path, boolean allowMissing) throws IOException {
-        if (!path.startsWith(root) || !path.equals(path.normalize()) || privatePath(path)) {
+        if (!path.startsWith(root) || !path.equals(path.normalize())) {
             throw new SecurityException("文件越出可读范围");
         }
         Path actual = base;
@@ -240,7 +246,7 @@ final class FileSources {
 
     private Path checkedName(Path part) throws IOException {
         Path actual = part.toRealPath();
-        if (!part.equals(actual) || privatePath(actual)) throw new SecurityException("不允许使用路径别名");
+        if (!part.equals(actual)) throw new SecurityException("不允许使用路径别名");
         if (part.getNameCount() > base.getNameCount()
                 && !part.getFileName().toString().equals(actual.getFileName().toString())) {
             throw new IllegalArgumentException("控制包键或文件键大小写与实际路径不符");

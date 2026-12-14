@@ -5,22 +5,21 @@ import net.neoforged.fml.loading.FMLPaths;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.RegisterCommandSystemMethod;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.RegisterControlPackMethod;
 import org.blackhuhu.commandsystem.api.util.version.Version;
-import org.blackhuhu.commandsystem.auto_register.command_system.CommandSystemImpl;
 import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackImpl;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.subsystem.database.server.DatabaseSession;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
@@ -42,12 +41,17 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** 用实际扫描结果和两个内建文件根验证从数据库到父、子模块的整条调用链。 */
+/** 用实际扫描结果和两个独立文件根验证从数据库到父、子模块的整条调用链。 */
 final class FileModuleCheck {
     private static final DataObjectCodec CODEC = DataObjectTypeRegister.builtins().create();
     private static final DataObject EMPTY = CODEC.builder().build();
     private static final AtomicInteger CREATED = new AtomicInteger();
     private static final CompletableFuture<PackUi> WARMED = new CompletableFuture<>();
+
+    @Version("1") @RegisterDatabase(key = LocalFiles.KEY, folder = "local_files", side = Side.COMMON)
+    public static final class LocalFiles extends FileDatabase {
+        static final String KEY = "localUI";
+    }
 
     private abstract static class Child implements Module {
         final int id = CREATED.incrementAndGet();
@@ -62,13 +66,13 @@ final class FileModuleCheck {
         @Override public boolean release(String key) { return false; }
     }
 
-    @Version("1") @RegisterCommandSystemMethod(key = "ui", side = Side.SERVER)
+    @Version("1") @RegisterFileMethod(parent = "localUI", key = "ui", side = Side.SERVER)
     private static final class Previous extends Child {
         @DataGetter(key = "removed", side = Side.SERVER)
         DataObject removed(DataObject args) { throw new AssertionError("旧版方法不能执行"); }
     }
 
-    @Version("2") @RegisterCommandSystemMethod(key = "ui", side = Side.SERVER)
+    @Version("2") @RegisterFileMethod(parent = "localUI", key = "ui", side = Side.SERVER)
     private static final class ConfigUi extends Child {
         @DataGetter(key = "state/<name>", side = Side.COMMON)
         private DataObject state(DataObject args, DirtyMarkTransfer dirty) {
@@ -83,7 +87,7 @@ final class FileModuleCheck {
         private DataObject page(FileSource.Snapshot file) { return EMPTY.with("body", new String(file.bytes(), UTF_8)); }
     }
 
-    @Version("1") @RegisterControlPackMethod(key = "ui", side = Side.SERVER)
+    @Version("1") @RegisterFileMethod(parent = "controlPack", key = "ui", side = Side.SERVER)
     private static final class PackUi extends Child {
         final AtomicInteger calls = new AtomicInteger();
         int statusCalls;
@@ -111,13 +115,13 @@ final class FileModuleCheck {
         private CompletionStage<DataObject> pending(DataObject args) { return pending; }
     }
 
-    @Version("1") @RegisterControlPackMethod(key = "absent", side = Side.SERVER)
+    @Version("1") @RegisterFileMethod(parent = "controlPack", key = "absent", side = Side.SERVER)
     private static final class Absent extends Child {
         @Bake @DataGetter(key = "missing/<name>.txt", side = Side.SERVER)
         DataObject absent(FileSource.Snapshot file) { throw new AssertionError("不存在的文件不能触发烘焙"); }
     }
 
-    @Version("1") @RegisterCommandSystemMethod(key = "other", side = Side.SERVER)
+    @Version("1") @RegisterFileMethod(parent = "localUI", key = "other", side = Side.SERVER)
     private static final class Conflict extends Child {
         @DataGetter(key = "state/<id>", side = Side.SERVER)
         DataObject duplicate(FileSource.Snapshot file) { throw new AssertionError("同形路径不能登记"); }
@@ -128,13 +132,13 @@ final class FileModuleCheck {
         try {
             FMLPaths.loadAbsolutePaths(game);
             conflict();
-            var bridge = scan(CommandSystemImpl.class, ControlPackImpl.class, Previous.class, ConfigUi.class,
+            var bridge = scan(LocalFiles.class, ControlPackImpl.class, Previous.class, ConfigUi.class,
                     PackUi.class, Absent.class);
             try (var server = new ServerDatabaseRegistryImpl()) {
                 bridge.install(Side.SERVER, server);
                 server.init(EMPTY);
                 Path root = game.resolve("config/command_system");
-                for (String folder : new String[]{"pages", "controlpacks/A/pages", "controlpacks/B/pages"}) {
+                for (String folder : new String[]{"local_files/pages", "controlpacks/A/pages", "controlpacks/B/pages"}) {
                     Files.writeString(Files.createDirectories(root.resolve(folder)).resolve("main.html"), folder);
                 }
                 var db = account(server);
@@ -142,8 +146,8 @@ final class FileModuleCheck {
                 packs(db);
                 network(bridge, server, db);
                 var other = account(server);
-                check(other.get(CommandSystem.KEY, CommandSystem.class).orElseThrow().get("ui", Module.class).orElseThrow()
-                        != db.get(CommandSystem.KEY, CommandSystem.class).orElseThrow().get("ui", Module.class).orElseThrow(),
+                check(other.get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow()
+                        != db.get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow(),
                         "不同账号的同名子项不能共用实例");
             }
         } finally {
@@ -161,20 +165,20 @@ final class FileModuleCheck {
     }
 
     private static void lifecycle(ServerDatabaseRegistry db) throws Exception {
-        reject(db.read("command_system:removed", EMPTY));
-        reject(db.read("command_system:ui/state/main", EMPTY));
-        check(!db.has("ui", Module.class) && !db.release(CommandSystem.KEY), "子项不占用数据库前缀，无效读取不构造父项");
-        var root = db.get(CommandSystem.KEY, CommandSystem.class).orElseThrow();
+        reject(db.read("localUI:removed", EMPTY));
+        reject(db.read("localUI:ui/state/main", EMPTY));
+        check(!db.has("ui", Module.class) && !db.release(LocalFiles.KEY), "子项不占用数据库前缀，无效读取不构造父项");
+        var root = db.get(LocalFiles.KEY, FileModule.class).orElseThrow();
         check(root.has("ui", Module.class) && root.get("ui", FileSource.class).isEmpty()
                 && !root.release("ui") && CREATED.get() == 0, "类型筛选、未命中及释放检查不构造子项");
-        var data = get(db.read("command_system:state/main", EMPTY));
+        var data = get(db.read("localUI:state/main", EMPTY));
         var ui = (ConfigUi) root.get("ui", Module.class).orElseThrow();
         check(data.getString("name").equals("main") && data.getInt("instance") == ui.id && ui.initialized == 1
-                && db.get(CommandSystem.KEY, CommandSystem.class).orElseThrow().get("ui", Module.class).orElseThrow() == ui,
+                && db.get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow() == ui,
                 "读取和不同父视图的直接查询共享已初始化的胜出子项");
-        var pending = db.read("command_system:pending", EMPTY);
+        var pending = db.read("localUI:pending", EMPTY);
         try {
-            check(!pending.toCompletableFuture().isDone() && !root.release("ui") && !db.release(CommandSystem.KEY)
+            check(!pending.toCompletableFuture().isDone() && !root.release("ui") && !db.release(LocalFiles.KEY)
                     && ui.saved == 0, "挂起的子项调用必须同时占用父子句柄");
         } finally {
             ui.pending.complete(EMPTY);
@@ -182,15 +186,15 @@ final class FileModuleCheck {
         get(pending);
         check(root.release("ui") && ui.saved == 1, "调用结束后应保存并释放子项");
         var next = (ConfigUi) root.get("ui", Module.class).orElseThrow();
-        check(next != ui && get(db.read("command_system:state/main", EMPTY)).getInt("instance") == next.id,
+        check(next != ui && get(db.read("localUI:state/main", EMPTY)).getInt("instance") == next.id,
                 "直接查询重建后，路径必须调用新实例");
-        check(db.release(CommandSystem.KEY) && next.saved == 1, "释放父项应同时保存下属实例");
-        check(get(db.read("command_system:state/main", EMPTY)).getInt("instance") != next.id,
+        check(db.release(LocalFiles.KEY) && next.saved == 1, "释放父项应同时保存下属实例");
+        check(get(db.read("localUI:state/main", EMPTY)).getInt("instance") != next.id,
                 "从读取路径重建父项后不能复用已释放的子项");
     }
 
     private static void packs(ServerDatabaseRegistry db) throws Exception {
-        var config = db.get(CommandSystem.KEY, CommandSystem.class).orElseThrow().get("ui", Module.class).orElseThrow();
+        var config = db.get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow();
         int before = CREATED.get();
         var root = db.get(ControlPack.KEY, ControlPack.class).orElseThrow();
         var a = get(WARMED);
@@ -215,8 +219,8 @@ final class FileModuleCheck {
             a.pending.complete(EMPTY);
         }
         reject(pending);
-        check(get(db.read("command_system:pages/main.html", EMPTY)).getString("body").equals("pages")
-                && db.get(CommandSystem.KEY, CommandSystem.class).orElseThrow().get("ui", Module.class).orElseThrow() == config,
+        check(get(db.read("localUI:pages/main.html", EMPTY)).getString("body").equals("local_files/pages")
+                && db.get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow() == config,
                 "选包不改变普通配置根的同名路径和子项实例");
     }
 
@@ -229,13 +233,13 @@ final class FileModuleCheck {
              var session = new DatabaseSession(server, player, CODEC, packet -> client.receive(CODEC.decode(CODEC.encode(packet))))) {
             bridge.install(Side.CLIENT, client);
             client.init(EMPTY);
-            check(server.isCommon("command_system:state/main") && client.supportsWatch("command_system:state/main")
+            check(server.isCommon("localUI:state/main") && client.supportsWatch("localUI:state/main")
                     && !server.isCommon("controlPack:pages/main.html") && !client.supportsWatch("controlPack:pages/main.html"),
                     "只有公开的业务路径能生成跨端代理");
             session.tick();
             var old = (PackUi) db.get(ControlPack.KEY, ControlPack.class).orElseThrow().get("ui", Module.class).orElseThrow();
             var status = client.read("controlPack:status", EMPTY);
-            var config = client.read("command_system:state/main", EMPTY);
+            var config = client.read("localUI:state/main", EMPTY);
             while (!requests.isEmpty()) session.receive(CODEC.decode(requests.remove()));
             check(old.statusCalls == 1 && !status.toCompletableFuture().isDone() && !config.toCompletableFuture().isDone(),
                     "旧包的同步读取已执行，两个请求都尚未交付");
@@ -251,13 +255,13 @@ final class FileModuleCheck {
     }
 
     private static void conflict() throws Exception {
-        var bridge = scan(CommandSystemImpl.class, ConfigUi.class, Conflict.class);
+        var bridge = scan(LocalFiles.class, ConfigUi.class, Conflict.class);
         try (var table = new DatabaseRegistryImpl()) {
             try {
                 bridge.install(Side.SERVER, table);
                 throw new AssertionError("同一文件根的不同子项不能占用同形路径");
             } catch (IllegalArgumentException expected) {
-                check(!table.has(CommandSystem.KEY, Module.class) && !table.isCommon("command_system:state/main"),
+                check(!table.has(LocalFiles.KEY, Module.class) && !table.isCommon("localUI:state/main"),
                         "冲突时整个文件根都不应发布");
             }
         }
@@ -266,8 +270,7 @@ final class FileModuleCheck {
     private static DatabaseMethodRegister scan(Class<?>... types) throws Exception {
         var bridge = new DatabaseMethodRegister();
         AutoRegistry.scan(VersionRegistrationCheck.read(types), Dist.CLIENT, "test", Map.of(
-                RegisterDatabase.class.getName(), bridge, RegisterCommandSystemMethod.class.getName(), bridge,
-                RegisterControlPackMethod.class.getName(), bridge));
+                RegisterDatabase.class.getName(), bridge, RegisterFileMethod.class.getName(), bridge));
         return bridge;
     }
 

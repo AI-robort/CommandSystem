@@ -12,7 +12,7 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.settings.KeyConflictContext;
 import org.blackhuhu.commandsystem.Commandsystem;
-import org.blackhuhu.commandsystem.auto_register.command_system.CustomGuiSettingFiles;
+import org.blackhuhu.commandsystem.auto_register.custom_gui_setting.CustomGuiSettingFiles;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.lwjgl.glfw.GLFW;
 
@@ -31,7 +31,7 @@ public final class GuiOpenHandler {
     private static boolean waitForRelease;
     private static String entry = CustomGuiSettingFiles.ENTRY;
 
-    static String page() { return CustomGuiSettingFiles.directory() + entry; }
+    static String page() { return CustomGuiSettingFiles.KEY + ":" + entry; }
 
     private GuiOpenHandler() {}
 
@@ -66,7 +66,7 @@ public final class GuiOpenHandler {
     @SubscribeEvent
     private static void setup(FMLClientSetupEvent event) {
         Path root = DatabasePaths.root();
-        Path directory = root.resolve(CustomGuiSettingFiles.directory());
+        Path directory = CustomGuiSettingFiles.directory();
         try {
             DatabasePaths.requireDirectory(root);
             DatabasePaths.requireDirectory(directory);

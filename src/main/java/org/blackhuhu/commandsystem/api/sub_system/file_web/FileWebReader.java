@@ -12,7 +12,9 @@ public interface FileWebReader extends FileWeb {
      * 首次持有、后续刷新和失败重试均遵守以下规则。
      *
      * <ol>
-     *   <li>从根到每个可达文件，逐一用完整键和同一个原标记调用 {@link DatabaseRegistry#readFile}。
+     *   <li>直接读取入口。每遇到一条 import，文件网按 {@link FileWeb} 的规则检查这条引用，
+     *       包括从缓存恢复的依赖。拒绝引用时本轮刷新失败，不为该引用读取目标、复用节点或登记监听。</li>
+     *   <li>入口和允许引用的依赖均用完整键和同一个原标记调用 {@link DatabaseRegistry#readFile}。
      *       同一轮按实际文件身份去重，菱形依赖只展开一次，遇到环不重复展开。
      *       不同根可以共用同版计算，但每个根都必须完成自己的登记和交付确认。</li>
      *   <li>各节点按 {@link WebNode#needsRebuild} 比较自己的文件戳。命中时只跳过本节点的解析，

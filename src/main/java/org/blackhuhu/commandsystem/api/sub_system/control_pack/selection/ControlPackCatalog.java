@@ -15,7 +15,7 @@ import java.util.concurrent.CompletionStage;
  * {@code database.get(ControlPackCatalog.KEY, ControlPackCatalog.class)} 取得本地快照视图。
  * 连接已验证但尚未建号或选包时也能查看获准的条目。读取目录不加载包内模块或脚本，不改变选包。
  *
- * <p>只有逻辑服务端扫描包，包括单机的集成服务端。启动及数据包重载时，只识别
+ * <p>只有逻辑服务端生成可选包清单，包括单机的集成服务端。启动及数据包重载时，只识别
  * {@code data/<命名空间>/control_pack/packs/<包名>/pack.json} 和
  * {@code config/command_system/custom/} 下的直属目录包与 ZIP 包。每个包根仅认自己的清单，
  * 不递归发现子包。共享目录、展示副本、旧目录和客户端 assets 均不参与扫描。
@@ -27,10 +27,14 @@ import java.util.concurrent.CompletionStage;
  * {@code control_pack detail <pack:string>} 时后端才打开对应预览。正式选择单独使用
  * {@code control_pack select <pack:string>}。三者均由后端注册，页面决定何时调用。
  *
- * <p>服务端启动及数据包重载成功时更新 {@code config/command_system/builtin/<命名空间>/<包名>/}
- * 的展示副本，仅包含公开清单和 client/ 文件。此独立任务不预读 preview/。
- * 生成失败不影响选包。
- * 副本不作为文件、import 或烘焙来源，与文件网的 {@code builtin:} 前缀相互独立。
+ * <p>客户端每次启动时，从本机模组的默认数据包导出公开文件，在标题页出现前完成。
+ * 此步骤不扫描 custom、不发布选包清单。服务端启动及数据包重载成功时，按当前世界生效的
+ * 资源再次刷新 {@code config/command_system/builtin/<命名空间>/<包名>/}。
+ * 只导出 pack.json 和 client/ 文件，不预读 preview/，也不导出 server/。
+ * 副本生成失败不影响选包。资源包的清单、正文和枚举始终取自服务端生效的资源，
+ * 原件缺失时读取失败，不会查找磁盘副本。
+ * 副本仅供玩家查看，正式包的文件、import 和烘焙均不使用副本。
+ * 文件网的 {@code builtin:} 前缀指向模组原件。
  */
 public interface ControlPackCatalog extends Module {
     /** 客户端本地数据库键。目录的生命周期独立于当前包的文件根。 */
@@ -42,7 +46,7 @@ public interface ControlPackCatalog extends Module {
     /** 相对于服务端配置根 config/command_system/ 的自定义包目录。 */
     String CUSTOM_ROOT = "custom";
 
-    /** 相对于服务端配置根的可再生展示副本目录。 */
+    /** 相对于本机配置根的可再生展示副本目录。 */
     String BUILTIN_ROOT = "builtin";
 
     /** 仅在包根识别此文件。 */

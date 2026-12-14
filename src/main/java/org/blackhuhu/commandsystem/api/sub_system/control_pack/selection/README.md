@@ -15,11 +15,11 @@
 }
 ```
 
-默认入口位于 `config/command_system/custom_gui_setting/main.html`，样式在同目录的 `packs.css`。安装时若识别出旧的文字演示页，保留原件，改用同目录的 `packs.html`。其他自定义入口继续使用现有页面。页面根节点的 `onload` 在首棵渲染树发布后订阅清单，普通重绘和排布不会重复订阅。
+默认入口 `CustomGuiSetting:main.html` 位于 `config/command_system/custom_gui_setting/main.html`，样式在同目录的 `packs.css`。安装时若识别出旧的文字演示页，保留原件，改用 `CustomGuiSetting:packs.html`。其他自定义入口继续使用现有页面。页面根节点的 `onload` 在首棵渲染树发布后订阅清单，普通重绘和排布不会重复订阅。
 
 ## 服务端负责发现和读取
 
-每个逻辑服务端维护一份索引，单机由集成服务端负责。启动和数据包重载时只在下面两个根内发现包。客户端不扫包、不上传安装清单，无需预装同名控制包。
+每个逻辑服务端维护一份索引，单机由集成服务端负责。启动和数据包重载时只在下面两个根内发现包。客户端不生成或上传选包清单，加入服务器时无需预装同名控制包。
 
 | 来源 | 服务端扫描根 | 根下的有效入口 | 选包键 |
 |---|---|---|---|
@@ -28,7 +28,7 @@
 
 扫描只识别直属包根的 `pack.json`，不递归发现子包。扫描时不执行 Lua，也不要求包已经提供无人机页面。资源按命名空间隔离，采用服务端当前生效的数据包优先级。`control_pack/shared/`、旧的 `controlpacks/`、客户端 `assets/` 和展示副本都在扫描范围之外。
 
-模组初始化时就准备 `config/command_system/` 和固定子目录，包括 `custom/`、`builtin/`、`custom_gui_setting/`、`shared/`、`common/`、`components/` 以及 `cache/local/`、`cache/client/`、`cache/server/`。进入世界前即可放入自定义包。再次初始化只补齐缺失目录，保留已有内容。账号和存档各自的缓存路径由实际绑定决定。
+Database 初始化时准备 `config/command_system/` 和胜出注册项的固定子目录，包括 `custom/`、`builtin/`、`shared/`、`common/`、`components/` 以及 `cache/local/`、`cache/client/`、`cache/server/`。客户端另建 `custom_gui_setting/`。进入世界前即可放入自定义包。再次初始化只补齐缺失目录，保留已有内容。账号和存档各自的缓存路径由实际绑定决定。
 
 ZIP 直接读取，接受根清单或单层目录内的唯一清单。同名有效目录优先于 ZIP，确定包根后不混读。忽略越界路径、链接和非法归档，单个坏包不阻塞其他包。
 
@@ -83,7 +83,7 @@ data/example/control_pack/
 
 预览和正式选包对应两个独立的授权范围。预览只允许目标包的 `preview/`，正式选包只下发当前包的 `client/` 文件。`server/` 下的文件名、内容和指纹均不下发。直接读取、目录枚举、间接 import 和缓存命中遵守相同的边界。
 
-正式包页面可将依赖放在 `client/` 下并使用相对 import。显式引用 `command_system:`、`resource:` 或 `builtin:` 的共享文件时，仍需本端具备并授权相应文件或模组。预览页面的资源则全部放在 `preview/`，只支持同一目录树内的相对引用，具体范围见[文件网契约](../../file_web/README.md)。
+正式包页面可将依赖放在 `client/` 下并使用相对 import。跨来源引用由[文件网](../../file_web/README.md)统一检查，本端还须具备相应的文件或模组。预览页面的资源全部放在 `preview/`，只支持同一目录树内的相对引用。
 
 ## 预览的生命周期
 
@@ -97,9 +97,11 @@ data/example/control_pack/
 
 ## 玩家能查看哪些文件
 
-服务端每次启动及数据包重载成功后，在 `config/command_system/builtin/<命名空间>/<包名>/` 刷新资源控制包的展示副本，仅写入公开的 `pack.json` 和 `client/` 文件。这项任务独立于列表，不提前读取或复制 `preview/`。单机玩家在本机即可查看。多人客户端连接后通过服务端清单和授权读取查看，不镜像服务端私有目录。
+每次启动游戏，客户端在标题页出现前导出本机模组默认数据包中的控制包。进入世界后，服务端在启动和数据包重载时按当前生效的数据包刷新。单机的两次导出使用同一展示目录。多人客户端只导出本机模组自带的内容，不会下载整份服务端控制包。
 
-在受控目录内准备完整副本，再替换上次生成的内容，移除已下架的副本。遇到未托管的同名内容或目录链接时保留原物并报告冲突。副本写入失败、被修改或删除都不影响实际读取、引用、烘焙或清单。`command_system:` 禁止访问 `custom/`、`builtin/` 和旧包根。`builtin:` 仍直接读模组原件。
+例如资源文件 `data/commandsystem/control_pack/packs/skyline/pack.json` 对应磁盘上的 `config/command_system/builtin/commandsystem/skyline/pack.json`。只导出包根的 `pack.json` 和 `client/` 公开文件。不会导出 `server/`，也不会提前读取 `preview/`。
+
+展示副本仅供查看。刷新时根据 `.commandsystem-files` 记录替换已生成文件、补全缺失文件并清理过期文件，保留玩家另外放入的文件。玩家修改磁盘副本不会改变选包页、包内文件、import、监听或烘焙。即使副本里存在同名文件，缺失的资源也不会从副本回退读取。`builtin:` 仍直接读模组原件。
 
 ## 页面决定何时选包
 
@@ -143,4 +145,4 @@ H 键只负责开关页面，Screen 和 GuiVM 负责页面生命周期与输入�
 
 使用项目的 JDK 21 和 Gradle 8.8。运行 `gradlew.bat cacheCheck packSelectionCheck` 验证父目录缺失、重复初始化、ZIP、权限、传输和监听。
 
-运行 `gradlew.bat --no-configuration-cache -I src/test/gradle/database-client-check.gradle -PcontrolPackCheck=true runDatabaseClientCheck` 在隔离的开发客户端中验证按键、左右栏、选包和服务端账号。加上 `-PlegacyPackPage=true` 可验证保留旧示例页的安装流程。使用 `-PcustomPackCheck=true` 可在标题画面核对目录后放入三个自定义包，验证五个包的清单、滚动和切换。报告位于 `build/database-client-check/<本轮编号>/result.txt`。
+运行 `gradlew.bat --no-configuration-cache -I src/test/gradle/database-client-check.gradle -PcontrolPackCheck=true runDatabaseClientCheck` 在隔离的开发客户端中验证按键、左右栏、选包和服务端账号。加上 `-PlegacyPackPage=true` 可验证保留旧示例页的安装流程。使用 `-PcustomPackCheck=true` 可在标题画面核对目录后放入三个自定义包，验证五个包的清单、滚动和切换。加上 `-PmirrorRestart=true` 可预置上次生成的旧副本，验证标题页前还原、清理和保留自建文件。资源包选包测试会改写隔离目录中的副本，验证页面、读取和枚举仍来自资源。报告位于 `build/database-client-check/<本轮编号>/result.txt`。

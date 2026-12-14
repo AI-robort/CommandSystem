@@ -2,9 +2,8 @@ package org.blackhuhu.commandsystem.subsystem.database;
 
 import com.google.common.hash.Hashing;
 import net.neoforged.fml.loading.FMLPaths;
+import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.RegistrationPath;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
 
@@ -27,7 +26,7 @@ public final class DatabasePaths {
     public static Path root() {
         // 独立 Java 检查没有启动 FML，沿用加载器定义的相对配置路径。
         Path config = Objects.requireNonNullElse(FMLPaths.CONFIGDIR.get(), FMLPaths.CONFIGDIR.relative());
-        return config.resolve(CommandSystem.KEY).toAbsolutePath().normalize();
+        return config.resolve(DatabaseRegistry.PROJECT_FOLDER).toAbsolutePath().normalize();
     }
 
     public static Path cache() {
@@ -46,8 +45,8 @@ public final class DatabasePaths {
         return configDirectory(CacheImpl.Directories.INSTANCE.client);
     }
 
-    private static Path configDirectory(RegistrationPath directory) {
-        return root().resolve(relative(directory, CommandSystem.KEY));
+    public static Path configDirectory(RegistrationPath directory) {
+        return root().resolve(relative(directory));
     }
 
     public static String worldId(Path world) {
@@ -55,21 +54,18 @@ public final class DatabasePaths {
         return "world-" + Hashing.sha256().hashUnencodedChars(path);
     }
 
-    /** 注册时先验证完整逻辑目录。文件模板使用同一份相对前缀，不能借重写切换来源。 */
-    public static String relative(RegistrationPath node, String source) {
-        String directory = node.directory();
-        String prefix = source + ":";
-        if (!directory.startsWith(prefix)) throw new IllegalArgumentException("注册目录来源不匹配 " + directory);
-        String path = directory.substring(prefix.length());
+    /** 目录始终相对于本系统所在的根。逻辑前缀仅由数据库注册键决定。 */
+    public static String relative(RegistrationPath node) {
+        String path = node.directory();
         if (path.isEmpty()) return path;
-        if (!path.endsWith("/")) throw new IllegalArgumentException("目录须以 / 结束 " + directory);
+        if (!path.endsWith("/") || path.contains("//")) throw new IllegalArgumentException("非法目录起点 " + path);
         for (String part : path.substring(0, path.length() - 1).split("/", -1)) {
-            if (!RootFiles.validFolder(part)) throw new IllegalArgumentException("非法注册目录 " + directory);
+            if (!RootFiles.validFolder(part)) throw new IllegalArgumentException("非法注册目录 " + path);
         }
         return path;
     }
 
-    /** 先校验整批声明，再由父到子去重创建。动态包根仅参与逻辑寻址。 */
+    /** 先校验整批声明，再由父到子去重创建。注册桥只传入需要落盘的声明。 */
     public static synchronized void initialize(Collection<RegistrationPath> declarations) {
         var pending = new ArrayDeque<>(declarations);
         pending.add(CacheImpl.Directories.INSTANCE);
@@ -80,9 +76,8 @@ public final class DatabasePaths {
         while (!pending.isEmpty()) {
             var node = pending.removeFirst();
             if (!expanded.add(node)) continue;
-            String source = node.directory().startsWith(ControlPack.KEY + ":") ? ControlPack.KEY : CommandSystem.KEY;
-            String relative = relative(node, source);
-            if (source.equals(CommandSystem.KEY) && !relative.isEmpty()) {
+            String relative = relative(node);
+            if (!relative.isEmpty()) {
                 Path directory = root;
                 for (String segment : relative.split("/")) {
                     directory = directory.resolve(segment);

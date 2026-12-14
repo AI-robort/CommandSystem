@@ -13,6 +13,7 @@ import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.auto_register.custom_gui_setting.CustomGuiSettingFiles;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
@@ -27,7 +28,7 @@ import java.util.function.Consumer;
 public final class BakeHudGameCheck implements AutoCloseable {
     private static final ResourceLocation LAYER = ResourceLocation.fromNamespaceAndPath(Commandsystem.MODID, "bake_progress");
     private static final String MODULE = "bake_test";
-    private static final String PATH = "command_system:custom_gui_setting/main.html";
+    private static final String PATH = CustomGuiSettingFiles.KEY + ":main.html";
     private static final CompletableFuture<Integer> FIRST = new CompletableFuture<>();
     private static final CompletableFuture<Integer> SECOND = new CompletableFuture<>();
     private static final CompletableFuture<Void> FINISH = new CompletableFuture<>();
@@ -118,7 +119,8 @@ public final class BakeHudGameCheck implements AutoCloseable {
             }
             case 4 -> {
                 if (!matches(2, 3)) return false;
-                check(database.bakeProgress(MODULE).isEmpty() && database.bakeProgress("command_system").isPresent(),
+                check(database.bakeProgress(MODULE).isEmpty() && database.bakeProgress(CustomGuiSettingFiles.KEY).isPresent()
+                        && database.bakeProgress("command_system").isEmpty(),
                         "已结束的模块或在途文件的状态不符");
                 FINISH.complete(null);
             }

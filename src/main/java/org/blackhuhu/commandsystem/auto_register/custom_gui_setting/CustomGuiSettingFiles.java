@@ -1,34 +1,32 @@
-package org.blackhuhu.commandsystem.auto_register.command_system;
+package org.blackhuhu.commandsystem.auto_register.custom_gui_setting;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.FileSource;
+import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
-import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.RegisterCommandSystemMethod;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
-import java.util.Optional;
+import java.nio.file.Path;
 
-/** 控制包选择页的本地文件。由 command_system 校验路径、读取快照并管理文件监听。 */
+/** 选包入口和同一目录树中的资源共用一个文件来源。 */
 @Version("1.0.0")
-@RegisterCommandSystemMethod(key = CustomGuiSettingFiles.DIRECTORY, side = Side.CLIENT,
-        folder = CustomGuiSettingFiles.DIRECTORY)
-public final class CustomGuiSettingFiles implements Module {
+@RegisterDatabase(key = CustomGuiSettingFiles.KEY, folder = CustomGuiSettingFiles.DIRECTORY, side = Side.CLIENT)
+public final class CustomGuiSettingFiles extends FileDatabase {
+    public static final String KEY = "CustomGuiSetting";
     public static final String DIRECTORY = "custom_gui_setting";
     public static final String ENTRY = "main.html";
     private volatile DataObject empty;
 
-    public static String directory() {
-        return DatabasePaths.relative(AutoRegistryHandler.databaseDirectory(Side.CLIENT, CommandSystem.KEY, DIRECTORY),
-                CommandSystem.KEY);
+    public static Path directory() {
+        return DatabasePaths.configDirectory(AutoRegistryHandler.databaseDirectory(Side.CLIENT, KEY, ""));
     }
 
     @Override public void init(DataObject data) { empty = data; }
@@ -45,9 +43,4 @@ public final class CustomGuiSettingFiles implements Module {
             return empty.with("bytes", bytes);
         }
     }
-
-    @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
-    @Override public <T> Optional<T> get(String key, Class<T> type, Class<?>... required) { return Optional.empty(); }
-    @Override public void saveOnRelease() {}
-    @Override public boolean release(String key) { return false; }
 }

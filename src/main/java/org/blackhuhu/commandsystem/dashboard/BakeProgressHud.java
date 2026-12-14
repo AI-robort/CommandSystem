@@ -13,8 +13,8 @@ import net.neoforged.neoforge.client.event.*;
 import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.auto_register.custom_gui_setting.CustomGuiSettingFiles;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
 import org.blackhuhu.commandsystem.subsystem.database.cache.BakeMonitor;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
@@ -95,7 +95,7 @@ public final class BakeProgressHud {
 
     private static String moduleName(String key) {
         return switch (key) {
-            case CommandSystem.KEY -> Component.translatable("hud.commandsystem.bake.config").getString();
+            case CustomGuiSettingFiles.KEY -> Component.translatable("hud.commandsystem.bake.config").getString();
             case ControlPack.KEY -> Component.translatable("hud.commandsystem.bake.control_pack").getString();
             case "cache" -> Component.translatable("hud.commandsystem.bake.cache").getString();
             default -> key;

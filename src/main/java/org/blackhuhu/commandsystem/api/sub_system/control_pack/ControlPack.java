@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.api.sub_system.control_pack;
 
 import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
@@ -19,7 +20,9 @@ import java.util.Optional;
  * {@code control_pack select <pack:string>} 指令。服务端校验通过后由后端使用绑定的
  * {@link ServerDatabaseRegistry#selectControlPack} 修改当前选择。
  *
- * <p>直属子模块使用 {@link RegisterControlPackMethod} 登记。查找子模块时只传子模块键，
+ * <p>下属类使用 {@link RegisterFileMethod} 登记，直属项填 {@code parent = "controlPack"}。
+ * 安装目录和展示副本由本根的 {@link RegisterDatabase#folders()} 声明，不参与包内文件匹配。
+ * 查找子模块时只传子模块键，
  * 读取其数据时使用 {@code controlPack:} 加上方法声明的包内相对路径，路径中不含包键。
  *
  * <p>只有服务端持有真实包根。{@code custom:包名} 取自服务端
@@ -32,6 +35,7 @@ import java.util.Optional;
  * 请求同一服务端包中 {@code client/pages/main.html} 的公开原文。枚举、监听、import 和烘焙
  * 遵守各自的根边界。路径中不能指定端、账号、包键、归档或其他来源。
  * 客户端不能通过本模块读取包根清单、preview/、server/、本机同名包或 builtin 展示副本。
+ * 查看各包的清单应使用 {@link ControlPackCatalog}，无需选包或拼接磁盘路径。
  * 未绑定账号或未选包时读取和烘焙以 {@link IllegalStateException} 异常完成。
  *
  * <p>目录和 {@link ControlPackPreview} 独立于当前包。查看任意包的详情都不调用

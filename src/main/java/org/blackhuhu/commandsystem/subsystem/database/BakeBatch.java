@@ -8,8 +8,8 @@ import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.subsystem.database.cache.BakeMonitor;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.RootModule;
 import org.blackhuhu.commandsystem.subsystem.database.path.PathTree;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -115,7 +115,7 @@ final class BakeBatch {
             });
         }
         if (preload) {
-            FileSource.Indexed source = instance instanceof RootModule module
+            FileSource.Indexed source = instance instanceof FileDatabase module
                     ? module.bound(selected) : (FileSource.Indexed) instance;
             tasks[methods.size()] = CompletableFuture.runAsync(
                     () -> warmFiles(key, source),
@@ -132,7 +132,7 @@ final class BakeBatch {
         var seen = new HashSet<String>();
         try {
             if (!valid.getAsBoolean()) return;
-            var paths = source instanceof RootModule module ? module.fileKeys(tree::children) : source.fileKeys();
+            var paths = source instanceof FileDatabase module ? module.fileKeys(tree::children) : source.fileKeys();
             for (String path : paths) {
                 if (!valid.getAsBoolean()) return;
                 if (!seen.add(path)) continue;

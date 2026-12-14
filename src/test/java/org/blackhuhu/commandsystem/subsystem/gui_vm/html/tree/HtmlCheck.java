@@ -74,7 +74,7 @@ public final class HtmlCheck {
     private static void templates(HtmlModule registry) throws Exception {
         var factory = new HtmlFileNodeFactory(() -> registry);
         var compiler = new SimpleHtmlCompiler();
-        String path = "command_system:html_check/main.html";
+        String path = "CustomGuiSetting:html_check/main.html";
         String source = """
                 <import path="a.css"/><import path="lib.lua" as="helper"/>
                 <lua>import "more.lua" as more

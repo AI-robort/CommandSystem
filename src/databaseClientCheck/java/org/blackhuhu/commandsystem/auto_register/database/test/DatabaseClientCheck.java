@@ -17,10 +17,10 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.construction.ConstructionView;
 import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWebReader;
@@ -136,15 +136,21 @@ public final class DatabaseClientCheck {
                 if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
                 PackGameCheck.beforeWorld(DatabaseClientCheck::log);
                 var project = DatabasePaths.root();
-                check(Files.isDirectory(project.resolve("checks/inner")) && Files.isDirectory(project.resolve("relocated/override"))
-                        && Files.isDirectory(project.resolve("server_startup")) && Files.notExists(project.resolve("checks/override"))
+                check(Files.isDirectory(project.resolve("local_probe/checks/inner")) && Files.isDirectory(project.resolve("local_probe/relocated/override"))
+                        && Files.isDirectory(project.resolve("server_startup")) && Files.notExists(project.resolve("local_probe/checks/override"))
                         && Files.notExists(project.resolve("chain")) && Files.notExists(project.resolve("command_system")),
                         "注册目录未继承上级、重写未生效或误建包内目录");
+                check(Files.isDirectory(project.resolve("local_probe/templates"))
+                        && Files.isDirectory(project.resolve("local_probe/icons")) && Files.isDirectory(project.resolve("test")),
+                        "folders 或独立文件根未创建");
+                check(!client.has("command_system", Module.class) && client.has("CustomGuiSetting", FileModule.class)
+                        && client.has("shared", FileModule.class) && client.has("components", FileModule.class)
+                        && client.has("common", FileModule.class), "旧模块仍可用或独立根缺失");
                 check(TestDatabase.ConfigChild.created.get() == 0 && TestDatabase.Nested.created.get() == 0
                         && TestDatabase.IdleChild.created.get() == 0 && TestDatabase.PackChild.created.get() == 0,
                         "创建目录提前实例化了业务模块");
-                Files.writeString(project.resolve("checks/inner/leaf.txt"), "nested", UTF_8);
-                log("DIRECTORY_TREE title=true inherited=checks/inner override=relocated/override server=true lazy=true virtualPack=true");
+                Files.writeString(project.resolve("local_probe/checks/inner/leaf.txt"), "nested", UTF_8);
+                log("DIRECTORY_TREE title=true inherited=local_probe/checks/inner override=local_probe/relocated/override extras=true oldRoot=false server=true lazy=true virtualPack=true");
                 check(client.has("test", FileSource.Indexed.class), "FML did not register test");
                 empty = AutoRegistryHandler.createDataObjects().builder().build();
                 root = DatabasePaths.root().resolve("test");
@@ -194,23 +200,23 @@ public final class DatabaseClientCheck {
                 check(client.get(ConstructionView.KEY, ConstructionView.class).orElseThrow().visible(null).isEmpty(),
                         "unexpected construction in fresh world");
                 // 在 test: 文件代理取得监听前，直接从业务路径触发父子链，再释放整个配置模块。
-                check(TestDatabase.ConfigChild.created.get() == 0 && !client.release(CommandSystem.KEY),
+                check(TestDatabase.ConfigChild.created.get() == 0 && !client.release("localProbe"),
                         "configuration loaded before first read");
-                pending = childRead = client.read("command_system:checks/inner/leaf.txt", empty).toCompletableFuture();
+                pending = childRead = client.read("localProbe:checks/inner/leaf.txt", empty).toCompletableFuture();
                 advance(Step.NESTED, "BOUND account=true fileWeb=true controlPack=true construction=true");
             }
             case NESTED -> {
                 check(childRead.join().getString("text").equals("nested") && TestDatabase.Nested.created.get() == 1
                         && TestDatabase.ConfigChild.created.get() == 1 && TestDatabase.IdleChild.created.get() == 0,
                         "注册路径未按父子顺序读取");
-                pending = childRead = client.read(CommandSystem.KEY + ":" + CHILD_PATH, empty).toCompletableFuture();
+                pending = childRead = client.read("localProbe:" + CHILD_PATH, empty).toCompletableFuture();
                 advance(Step.CHAIN, "DIRECTORY_READ inherited=true parentFirst=true businessKeyUnchanged=true");
             }
             case CHAIN -> {
                 verifyConfigChild(1);
-                check(client.release(CommandSystem.KEY) && TestDatabase.ConfigChild.saved.get() == 1,
+                check(client.release("localProbe") && TestDatabase.ConfigChild.saved.get() == 1,
                         "releasing parent did not save its child");
-                pending = childRead = client.read(CommandSystem.KEY + ":" + CHILD_PATH, empty).toCompletableFuture();
+                pending = childRead = client.read("localProbe:" + CHILD_PATH, empty).toCompletableFuture();
                 advance(Step.REBUILD, "CHAIN firstRead=1 sameInstance=true siblingLazy=true parentReleased=true");
             }
             case REBUILD -> {
@@ -235,7 +241,7 @@ public final class DatabaseClientCheck {
             }
             case UNPACK -> {
                 if (client.fileRoot(ControlPack.KEY).available()) return;
-                var config = client.get(CommandSystem.KEY, CommandSystem.class).orElseThrow();
+                var config = client.get("localProbe", FileModule.class).orElseThrow();
                 check(((TestDatabase.ConfigChild) config.get("probe", Module.class).orElseThrow()).instance == 2
                         && TestDatabase.IdleChild.created.get() == 0, "pack selection affected config children");
                 source = (TestDatabase.Client) client.get("test", FileSource.Indexed.class).orElseThrow();
@@ -251,6 +257,10 @@ public final class DatabaseClientCheck {
                 entry = web.retainRoot("test:index.probe", String.class, webMark).toCompletableFuture();
                 pending = CompletableFuture.allOf(
                         entry,
+                        client.readFile("testFiles:pages/extra/wrong.probe", null).thenAccept(file ->
+                                check(new String(file.bytes(), UTF_8).equals("ignore"), "嵌套原文要求额外处理方法")).toCompletableFuture(),
+                        reject(client.readFile("command_system:test/index.probe", null), IllegalArgumentException.class),
+                        reject(client.readFile("testFiles:../shared/index.probe", null), IllegalArgumentException.class),
                         page("test:index.probe", "index", "index.probe", null),
                         page(MAIN, "single", "pages/main.probe", fileMark),
                         page("test:docs/intro.probe", "recursive", "docs/intro.probe", null),
@@ -486,9 +496,9 @@ public final class DatabaseClientCheck {
     private static void verifyConfigChild(int expected) {
         var client = DatabaseNetwork.client();
         var result = childRead.join();
-        var config = client.get(CommandSystem.KEY, CommandSystem.class).orElseThrow();
+        var config = client.get("localProbe", FileModule.class).orElseThrow();
         var child = (TestDatabase.ConfigChild) config.get("probe", Module.class).orElseThrow();
-        var again = client.get(CommandSystem.KEY, CommandSystem.class).orElseThrow();
+        var again = client.get("localProbe", FileModule.class).orElseThrow();
         check(result.getString("id").equals("0042") && result.getInt("instance") == expected
                 && child.instance == expected && TestDatabase.ConfigChild.created.get() == expected
                 && again.get("probe", Module.class).orElseThrow() == child, "configuration child identity");

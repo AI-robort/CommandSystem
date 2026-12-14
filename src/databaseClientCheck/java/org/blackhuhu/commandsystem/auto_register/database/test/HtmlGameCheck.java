@@ -135,7 +135,7 @@ public final class HtmlGameCheck implements AutoCloseable {
                 && registry.pageLua("html") != registry.pageLua("html"), "下属注册不完整");
         log.accept("HTML_REGISTRY domains=8 addon=true");
         initial = empty.with("visible", true).with("label", "stable");
-        arguments = empty.with("html", empty.with("path", "command_system:html_probe/main.html").with("data", initial));
+        arguments = empty.with("html", empty.with("path", "htmlProbe:main.html").with("data", initial));
         vm = gui.create(List.of("html", "html-check"), arguments);
         context = captured;
         page = registry.page(context).orElseThrow();

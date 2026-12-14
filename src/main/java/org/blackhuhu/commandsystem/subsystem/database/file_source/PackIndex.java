@@ -1,8 +1,11 @@
 package org.blackhuhu.commandsystem.subsystem.database.file_source;
 
 import com.mojang.logging.LogUtils;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.PackRepository;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.world.level.DataPackConfig;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog.Source;
@@ -29,6 +32,8 @@ public final class PackIndex {
     private final ResourceManager resources;
 
     record Pack(String key, Source source, DataObject manifest, Path disk, String prefix, String namespace) {}
+
+    record Bundled(Pack pack, byte[] bytes) {}
 
     private PackIndex(Map<String, Pack> packs, ResourceManager resources, DataObjectCodec codec) {
         this.packs = Map.copyOf(packs);
@@ -58,12 +63,40 @@ public final class PackIndex {
             LOG.warn("无法扫描自定义控制包 {}", custom, bad);
         }
 
+        var bundled = bundled(resources, codec);
+        for (var entry : bundled) found.put(entry.pack.key, entry.pack);
+        var result = new PackIndex(found, resources, codec);
+        refreshMirror(config, resources, bundled);
+        LOG.info("服务端控制包清单 {}", found.keySet());
+        return result;
+    }
+
+    /** 进标题页前只导出本机模组提供的公开文件。这里不扫描 custom，也不发布可选包清单。 */
+    public static void exportBuiltins(Path config, PackRepository repository, DataObjectCodec codec) {
+        repository.reload();
+        repository.setSelected(DataPackConfig.DEFAULT.getEnabled());
+        try (var data = new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected())) {
+            refreshMirror(config, data, bundled(data, codec));
+        }
+    }
+
+    private static void refreshMirror(Path config, ResourceManager resources, List<Bundled> packs) {
+        try {
+            int refreshed = PackMirror.refresh(config, resources, packs);
+            LOG.info("已刷新 {}/{} 个资源控制包的展示副本", refreshed, packs.size());
+        } catch (IOException | RuntimeException bad) {
+            LOG.warn("刷新内置包展示副本失败，仍使用数据包原件", bad);
+        }
+    }
+
+    /** 标题页导出与服务端选包共用包根、命名空间和清单校验。 */
+    private static List<Bundled> bundled(ResourceManager resources, DataObjectCodec codec) {
         var manifests = resources.listResources(RESOURCE_ROOT, id -> {
             String path = id.getPath();
             return path.startsWith(RESOURCE_ROOT + "/") && path.endsWith("/" + MANIFEST)
                     && path.lastIndexOf('/') == path.indexOf('/', RESOURCE_ROOT.length() + 1);
         });
-        var copies = new TreeMap<ResourceLocation, byte[]>();
+        var result = new ArrayList<Bundled>();
         for (var entry : manifests.entrySet()) {
             var id = entry.getKey();
             String path = id.getPath();
@@ -74,16 +107,12 @@ public final class PackIndex {
             try (InputStream stream = entry.getValue().open()) {
                 byte[] bytes = limited(stream, MAX_MANIFEST);
                 var manifest = parse(bytes, codec);
-                found.put(key, new Pack(key, Source.RESOURCE, manifest, null, path.substring(0, last + 1), id.getNamespace()));
-                copies.put(id, bytes);
+                var pack = new Pack(key, Source.RESOURCE, manifest, null, path.substring(0, last + 1), id.getNamespace());
+                result.add(new Bundled(pack, bytes));
             } catch (IOException | RuntimeException bad) {
                 LOG.warn("跳过无效的资源控制包 {}: {}", id, bad.getMessage());
             }
         }
-        var result = new PackIndex(found, resources, codec);
-        try { PackMirror.refresh(config, resources, copies); }
-        catch (IOException | RuntimeException bad) { LOG.warn("刷新内置包展示副本失败，仍使用数据包原件", bad); }
-        LOG.info("服务端控制包清单 {}", found.keySet());
         return result;
     }
 

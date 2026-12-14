@@ -4,10 +4,8 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
 import org.blackhuhu.commandsystem.api.sub_system.html.HtmlRegistry;
 import org.blackhuhu.commandsystem.api.sub_system.html.file.ScreenPageSource;
-import org.blackhuhu.commandsystem.auto_register.command_system.CustomGuiSettingFiles;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.lwjgl.glfw.GLFW;
@@ -33,7 +31,7 @@ public final class ControlPackScreen extends Screen {
             openingKeyHeld = GuiOpenHandler.keyHeld(minecraft);
             var empty = AutoRegistryHandler.createDataObjects().builder().build();
             var initial = empty.with("shortcut", GuiOpenHandler.OPEN.getTranslatedKeyMessage().getString());
-            var html = empty.with("path", CommandSystem.KEY + ":" + PAGE.entryPath()).with("data", initial);
+            var html = empty.with("path", PAGE.entryPath()).with("data", initial);
             vm = DatabaseNetwork.ClientEvents.gui().create(List.of(HtmlRegistry.KEY), empty.with("html", html));
         }
         addRenderableOnly(vm);

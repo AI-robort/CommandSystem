@@ -3,7 +3,6 @@ package org.blackhuhu.commandsystem.subsystem.database.file_source;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
-import org.blackhuhu.commandsystem.api.sub_system.command_system.CommandSystem;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
@@ -18,7 +17,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -71,23 +69,36 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
         return FileSources.reserved(name);
     }
 
-    public RootFiles(CacheImpl cache, String key, String selected) {
-        this(cache, key, selected, null);
+    /** 由所属存储的胜出声明挂接目录，不从前缀推断磁盘路径。 */
+    public static RootFiles directory(CacheImpl cache, String key, String directory) {
+        return new RootFiles(cache, key, FileSources.openDirectory(DatabasePaths.root(), directory));
     }
+
+    private RootFiles(CacheImpl cache, String key, FileSources files) {
+        this.key = key;
+        this.pack = null;
+        this.transferred = null;
+        this.files = files;
+        stamp = revision();
+        this.cache = cache.observed(() -> {}, this::live);
+    }
+
+    String fullKey(String relative) { return key + ":" + relative; }
 
     public RootFiles(CacheImpl cache, String key, String selected, GameResources resources) {
         this.key = key;
         pack = ControlPack.KEY.equals(key) ? packName(selected) : null;
         var resourcePack = GameResources.pack(pack);
-        var remote = resources == null ? null : resources.remote(pack);
+        var remote = resources.remote(pack);
         transferred = remote == null ? null : new TransferredFiles(pack, remote, cache);
-        boolean indexed = pack != null && resources != null && resources.packs() != null && resources.packs().contains(pack);
+        var index = resources.packs();
+        boolean indexed = pack != null && index != null && index.contains(pack);
         boolean mounted = GameResources.source(key) || resourcePack != null;
         boolean fixed = GameResources.BUILTIN.equals(key) || resourcePack != null && pack.startsWith(GameResources.BUILTIN + ":");
         if (indexed) files = new FileSources(resources.new Mount(pack));
         else if (remote != null || pack != null && pack.startsWith("custom:")) files = null;
-        else if (mounted) files = new FileSources(Objects.requireNonNull(resources).new Mount(fixed, resourcePack));
-        else files = CommandSystem.KEY.equals(key) || pack != null ? FileSources.openRoot(DatabasePaths.root(), pack) : null;
+        else if (mounted) files = new FileSources(resources.new Mount(fixed, resourcePack));
+        else files = pack != null ? FileSources.openPack(DatabasePaths.root(), pack) : null;
         stamp = revision();
         this.cache = cache.observed(() -> {}, this::live);
         if (indexed || mounted && !fixed && remote == null) resources.subscribe(this);
@@ -198,7 +209,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
 
     private FileSources.Entry prepare(String path, Tracked file) {
         check();
-        var entry = files.source(key + ":" + path);
+        var entry = files.source(fullKey(path));
         synchronized (this) {
             check();
             if (file.entry == null) {
