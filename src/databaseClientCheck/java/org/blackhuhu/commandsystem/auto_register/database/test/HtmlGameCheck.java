@@ -2,6 +2,8 @@ package org.blackhuhu.commandsystem.auto_register.database.test;
 
 import net.minecraft.client.gui.GuiGraphics;
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputRouter;
 import org.blackhuhu.commandsystem.api.gui_vm.*;
 import org.blackhuhu.commandsystem.api.sub_system.html.*;
 import org.blackhuhu.commandsystem.api.sub_system.html.css.CssProperty;
@@ -93,8 +95,8 @@ public final class HtmlGameCheck implements AutoCloseable {
                 public void render(GuiGraphics graphics, int x, int y, float tick) {}
                 public boolean isActive() { return false; }
                 public void setActive(boolean active) {}
-                public void setFocused(boolean focus) {}
-                public boolean isFocused() { return false; }
+                public boolean isMouseOver(double x, double y) { return false; }
+                public boolean onInput(GuiInputFrame frame, GuiInputRouter router) { return false; }
                 public void close() {}
             };
         }

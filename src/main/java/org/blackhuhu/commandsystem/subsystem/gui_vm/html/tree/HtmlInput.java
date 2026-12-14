@@ -1,7 +1,9 @@
 package org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree;
 
-import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyInput;
-import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyTarget;
+import org.blackhuhu.commandsystem.api.gui_vm.RenderLayer;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame.Type;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputRouter;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.NodeState;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.RenderNode;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.RenderRoot;
@@ -12,21 +14,19 @@ import org.blackhuhu.commandsystem.api.sub_system.html.tree.update.ReloadLevel;
 
 import java.lang.ref.WeakReference;
 import java.util.*;
-import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** 每个页面独立持有输入状态。命中只读已发布的几何，伪类由下一次样式更新采纳。 */
-abstract class HtmlInput implements GuiKeyTarget {
-    private final GuiInputSession actions = new GuiInputSession();
+abstract class HtmlInput implements RenderLayer {
+    private GuiInputRouter.Control control;
     private volatile WeakReference<SimpleRenderNode> hover = new WeakReference<>(null);
     private volatile WeakReference<SimpleRenderNode> focus = new WeakReference<>(null);
     private volatile Map<Integer, WeakReference<SimpleRenderNode>> pressed = Map.of();
-    private volatile boolean focused;
     final SimpleScroll scroll = new SimpleScroll();
 
-    abstract void inspect(Consumer<RenderRoot> action);
+    abstract boolean inspect(Predicate<RenderRoot> action);
     abstract void inputError(Throwable error);
-    public abstract boolean isActive();
 
     /** 由页面的更新帧读取。捕获和悬停沿可跨越子 Root 的父盒链传播。 */
     final Set<NodeState> states(RenderNode node) {
@@ -83,8 +83,14 @@ abstract class HtmlInput implements GuiKeyTarget {
     }
 
     final void migrate(SimpleRenderRoot next) {
-        try { actions.migrate(next); }
-        catch (RuntimeException failure) { inputError(failure); }
+        try {
+            if (control != null) control.remap(old -> {
+                var node = (SimpleRenderNode) old;
+                var replacement = next.version.nodes.get(node.identity());
+                return available(replacement) && node.inputInstance() == replacement.inputInstance()
+                        ? replacement : null;
+            });
+        } catch (RuntimeException failure) { inputError(failure); }
         hover = migrate(next, hover);
         focus = migrate(next, focus);
         var captures = new HashMap<Integer,WeakReference<SimpleRenderNode>>();
@@ -97,12 +103,16 @@ abstract class HtmlInput implements GuiKeyTarget {
         return new WeakReference<>(node == null ? null : next.version.nodes.get(node.identity()));
     }
 
-    final void clearInput() { clearInput(null); }
+    final void clearInput() {
+        if (control != null) {
+            try { control.cancel(); }
+            catch (RuntimeException failure) { inputError(failure); }
+        }
+        if (control != null) resetInput();
+    }
 
-    private void clearInput(GuiKeyInput cancellation) {
-        try { actions.cancel(cancellation); }
-        catch (RuntimeException failure) { inputError(failure); }
-        focused = false;
+    private void resetInput() {
+        control = null;
         var oldHover = hover.get();
         var oldFocus = focus.get();
         var oldPressed = pressed;
@@ -113,18 +123,12 @@ abstract class HtmlInput implements GuiKeyTarget {
             changed(oldHover, null, HtmlInput::dirty);
             dirty(oldFocus);
             for (var capture : oldPressed.values()) changed(capture.get(), null, HtmlInput::dirty);
+            return false;
         });
     }
 
-    @Override public void setFocused(boolean value) {
-        if (!value) clearInput();
-        else focused = isActive();
-    }
-
-    @Override public boolean isFocused() { return isActive() && focused; }
-
     @Override public boolean isMouseOver(double x, double y) {
-        return dispatch((root, queue) -> hit(root, x, y) != null);
+        return isActive() && inspect(root -> hit(root, x, y) != null);
     }
 
     static boolean available(SimpleRenderNode node) {
@@ -136,179 +140,110 @@ abstract class HtmlInput implements GuiKeyTarget {
         return true;
     }
 
-    private static void appendPath(List<SimpleRenderNode> path, SimpleRenderNode leaf) {
-        if (!available(leaf)) return;
+    private static List<SimpleRenderNode> path(SimpleRenderNode leaf) {
+        if (!available(leaf)) return List.of();
+        var path = new ArrayList<SimpleRenderNode>();
         for (RenderBox box = leaf; box != null; box = box.parent()) {
             if (box instanceof SimpleRenderNode node && !"none".equals(node.values().get("pointer-events"))) {
-                if (path.contains(node)) break;
                 path.add(node);
             }
         }
+        return path;
     }
 
-    @Override public boolean onKeyInput(GuiKeyInput input) {
-        if (input.type() == GuiKeyInput.Type.CANCEL) {
-            clearInput(input);
+    @Override public boolean onInput(GuiInputFrame frame, GuiInputRouter router) {
+        if (frame.type() == Type.CANCEL) {
+            resetInput();
             return false;
         }
-        if (input.type() == GuiKeyInput.Type.TICK && actions.idle()) return false;
-        return dispatch((root, queue) -> {
-            boolean mouse = input.arguments().containsKey("button");
-            int button = mouse ? (int) input.arguments().get("button") : -1;
-            boolean pointerEvent = mouse || input.type() == GuiKeyInput.Type.MOVE || input.type() == GuiKeyInput.Type.PRESS;
-            var leaf = pointerEvent ? pointer(root, queue, input.x(), input.y()) : hover.get();
-            var hoverPath = new ArrayList<SimpleRenderNode>();
-            appendPath(hoverPath, leaf);
-            var route = new ArrayList<>(hoverPath);
-            if (input.type() != GuiKeyInput.Type.TICK) appendPath(route, focus.get());
-            var origin = mouse ? pressed.get(button) : null;
-            if (mouse && input.type() == GuiKeyInput.Type.PRESS) {
+        if (!isActive()) return false;
+        control = router.control();
+        // 在同一份已发布视图中完成命中、GuiVM 手势投递和 HTML 事件冒泡。
+        return inspect(root -> {
+            int button = frame.mouseButton();
+            var leaf = switch (frame.type()) {
+                case MOVE, SCROLL, PRESS, DRAG -> pointer(root, frame);
+                case RELEASE, REPEAT -> button >= 0 ? pointer(root, frame) : hover.get();
+                default -> hover.get();
+            };
+            var origin = button >= 0 ? pressed.get(button) : null;
+            if (button >= 0 && frame.type() == Type.PRESS) {
                 capture(button, leaf);
                 focus(leaf);
-                focused = leaf != null;
-            }
-            if (mouse && input.type() == GuiKeyInput.Type.RELEASE) capture(button, null);
-            if (actions.input(input, route, hoverPath)) return true;
-            // 已改绑的事件即使没有匹配当前物理键，也不能从原有默认按键再次触发。
-            return switch (input.type()) {
+            } else if (button >= 0 && frame.type() == Type.RELEASE) capture(button, null);
+            var hovered = path(leaf);
+            List<SimpleRenderNode> focused = button < 0 && !frame.triggerKey().isEmpty() ? path(focus.get()) : List.of();
+            return router.dispatch(hovered, focused, input -> switch (input.type()) {
                 case PRESS, REPEAT -> {
-                    if (!mouse) yield fallback(route, "onkeydown", input);
-                    boolean down = fallback(route, "onmousedown", input);
-                    yield fallback(route, "onclick", input) || down;
+                    if (button < 0) yield key(hovered, focused, "onkeydown", input);
+                    if (!input.isActivation()) yield false;
+                    boolean down = bubble(hovered, "onmousedown", input);
+                    yield bubble(hovered, "onclick", input) || down;
                 }
                 case RELEASE, DRAG -> {
-                    if (!mouse) yield fallback(route, "onkeyup", input);
-                    if (origin == null) yield false;
-                    var captured = new ArrayList<SimpleRenderNode>();
-                    appendPath(captured, origin.get());
-                    yield fallback(captured, input.type() == GuiKeyInput.Type.DRAG ? "ondrag" : "onmouseup", input);
+                    if (button < 0) yield key(hovered, focused, "onkeyup", input);
+                    yield origin != null && bubble(path(origin.get()), input.type() == Type.DRAG ? "ondrag" : "onmouseup", input);
                 }
-                case MOVE -> fallback(hoverPath, "onmousemove", input);
+                case MOVE -> bubble(hovered, "onmousemove", input);
+                case CHAR -> bubble(path(focus.get()), "onchar", input);
+                case SCROLL -> bubble(hovered, "onscroll", input)
+                        || scroll.post(leaf == null ? root.childBoxes() : leaf, input.deltaX(), input.deltaY());
                 default -> false;
-            };
+            });
         });
     }
 
-    private static boolean fallback(List<SimpleRenderNode> nodes, String event, GuiKeyInput input) {
-        if (input.isBound("command_system:html." + event)) return false;
-        for (var node : nodes) {
-            var method = node.events().get(event);
-            if (method != null && method.invoke(input.arguments())) return true;
+    private static boolean key(List<SimpleRenderNode> hovered, List<SimpleRenderNode> focused,
+                               String event, GuiInputFrame input) {
+        if (bubble(hovered, event, input)) return true;
+        for (var node : focused) {
+            if (hovered.contains(node)) break;
+            if (invoke(node, event, input)) return true;
         }
         return false;
     }
 
-    @Override public void mouseMoved(double x, double y) {
-        dispatch((root, queue) -> queue.bubble(pointer(root, queue, x, y), "onmousemove", x, y));
+    private static boolean bubble(List<SimpleRenderNode> nodes, String event, GuiInputFrame input) {
+        for (var node : nodes) if (invoke(node, event, input)) return true;
+        return false;
     }
 
-    @Override public boolean mouseClicked(double x, double y, int button) {
-        return dispatch((root, queue) -> {
-            var target = pointer(root, queue, x, y);
-            capture(button, target);
-            focus(target);
-            focused = target != null;
-            boolean down = queue.bubble(target, "onmousedown", x, y, button);
-            return queue.bubble(target, "onclick", x, y, button) || down;
-        });
+    private static boolean invoke(SimpleRenderNode node, String event, GuiInputFrame input) {
+        var method = node.events().get(event);
+        return method != null && !input.isBound("command_system:html." + event)
+                && method.invoke(arguments(event, input));
     }
 
-    @Override public boolean mouseReleased(double x, double y, int button) {
-        return dispatch((root, queue) -> {
-            var target = pointer(root, queue, x, y);
-            var origin = pressed.get(button);
-            capture(button, null);
-            return queue.bubble(origin == null ? target : origin.get(), "onmouseup", x, y, button);
-        });
+    /** 键盘模拟点击使用按下时的指针坐标和左键，帧本身保留实际输入。 */
+    static Map<String, Object> arguments(String event, GuiInputFrame frame) {
+        var fields = frame.arguments();
+        if (frame.actionKey().isEmpty()) return fields;
+        var args = new LinkedHashMap<>(fields);
+        if ("onclick".equals(event)) {
+            args.put("x", frame.startX());
+            args.put("y", frame.startY());
+        }
+        args.putIfAbsent("button", 0);
+        return Collections.unmodifiableMap(args);
     }
 
-    @Override public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
-        return dispatch((root, queue) -> {
-            pointer(root, queue, x, y);
-            var origin = pressed.get(button);
-            return origin != null && queue.bubble(origin.get(), "ondrag", x, y, button, dx, dy);
-        });
-    }
-
-    @Override public boolean mouseScrolled(double x, double y, double scrollX, double scrollY) {
-        return dispatch((root, queue) -> {
-            var target = pointer(root, queue, x, y);
-            return queue.bubble(target, "onscroll", x, y, scrollX, scrollY)
-                    || scroll.post(target == null ? root.childBoxes() : target, scrollX, scrollY);
-        });
-    }
-
-    @Override public boolean keyPressed(int key, int scanCode, int modifiers) {
-        return key("onkeydown", key, scanCode, modifiers);
-    }
-
-    @Override public boolean keyReleased(int key, int scanCode, int modifiers) {
-        return key("onkeyup", key, scanCode, modifiers);
-    }
-
-    private boolean key(String event, int key, int scanCode, int modifiers) {
-        return dispatch((root, queue) -> queue.bubble(hover.get(), event, key, scanCode, modifiers)
-                || queue.bubble(focus.get(), event, key, scanCode, modifiers));
-    }
-
-    @Override public boolean charTyped(char character, int modifiers) {
-        return dispatch((root, queue) -> queue.bubble(focus.get(), "onchar", String.valueOf(character), modifiers));
-    }
-
-    private SimpleRenderNode pointer(RenderRoot root, Queue queue, double x, double y) {
-        var next = hit(root, x, y);
+    private SimpleRenderNode pointer(RenderRoot root, GuiInputFrame frame) {
+        var next = hit(root, frame.x(), frame.y());
         var before = hover.get();
         if (next != before) {
             hover = new WeakReference<>(next);
             changed(before, next, node -> {
                 dirty(node);
-                queue.add(node, "onmouseleave", x, y);
+                invoke(node, "onmouseleave", frame);
             });
             var entered = new ArrayDeque<SimpleRenderNode>();
             changed(next, before, entered::push);
             for (var node : entered) {
                 dirty(node);
-                queue.add(node, "onmouseenter", x, y);
+                invoke(node, "onmouseenter", frame);
             }
         }
         return next;
-    }
-
-    /** 树锁内固定事件目标，离开树锁后才进入 Lua 的执行边界。 */
-    private boolean dispatch(BiPredicate<RenderRoot, Queue> action) {
-        if (!isActive()) return false;
-        Queue queue = new Queue();
-        try {
-            inspect(root -> queue.handled = action.test(root, queue));
-        } catch (RuntimeException error) {
-            inputError(error);
-        }
-        return queue.handled;
-    }
-
-    private static final class Queue {
-        boolean handled;
-
-        boolean bubble(SimpleRenderNode node, String key, Object... args) {
-            // 热更新可能隐藏了先前聚焦或按下的节点。捕获允许拖出窗口，但不能穿过已禁用的祖先。
-            if (!available(node)) return false;
-            for (RenderBox box = node; box != null; box = box.parent()) {
-                if (box instanceof SimpleRenderNode parent && add(parent, key, args)) return true;
-            }
-            return false;
-        }
-
-        boolean add(SimpleRenderNode node, String key, Object... args) {
-            if ("none".equals(node.values().get("pointer-events"))) return false;
-            var handler = node.events().get(key);
-            if (handler == null) return false;
-            var info = node.root.registry.registration(key);
-            var arguments = new LinkedHashMap<String,Object>();
-            if (info != null) for (int i = 0; i < Math.min(args.length, info.params().size()); i++) {
-                arguments.put(info.params().get(i), args[i]);
-            }
-            return handler.invoke(Collections.unmodifiableMap(arguments));
-        }
     }
 
     private static boolean disabled(SimpleRenderNode node) {

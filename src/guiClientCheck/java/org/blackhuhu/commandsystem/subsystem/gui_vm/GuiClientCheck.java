@@ -13,6 +13,8 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.Command;
 import org.blackhuhu.commandsystem.api.gui_vm.*;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputRouter;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
@@ -108,7 +110,7 @@ public final class GuiClientCheck {
 
         final class Layer implements RenderLayer {
             final String key;
-            boolean active = true, focused;
+            boolean active = true;
             int clicks, keys;
 
             Layer(String key) { this.key = key; }
@@ -118,16 +120,22 @@ public final class GuiClientCheck {
                 if (this == base) graphics.fill(x, 8, x + 32, 24, 0xff172431);
                 else graphics.fill(x + 2, 10, x + 4 + amount, 22, 0xff71d9a9);
             }
-            @Override public boolean mouseClicked(double x, double y, int button) {
-                clicks++;
-                setActive(false);
-                return false;
+            @Override public boolean isMouseOver(double x, double y) { return true; }
+            @Override public boolean onInput(GuiInputFrame frame, GuiInputRouter router) {
+                return router.dispatch(List.of(), List.of(), input -> {
+                    if (input.type() != GuiInputFrame.Type.PRESS) return false;
+                    check(input == frame && input.gesture() == GuiInputFrame.Gesture.DEFAULT, "missing default frame");
+                    if (input.mouseButton() >= 0) {
+                        clicks++;
+                        setActive(false);
+                        return false;
+                    }
+                    keys++;
+                    return true;
+                });
             }
-            @Override public boolean keyPressed(int keyCode, int scanCode, int modifiers) { keys++; return true; }
             @Override public void setActive(boolean value) { active = value; }
             @Override public boolean isActive() { return active; }
-            @Override public void setFocused(boolean value) { focused = value; }
-            @Override public boolean isFocused() { return focused; }
             @Override public void close() {
                 check(!context.isOpen() && !context.hasLayer(BASE), "context live during cleanup");
                 closed.add(key);

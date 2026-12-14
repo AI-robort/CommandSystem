@@ -8,6 +8,8 @@ import org.blackhuhu.commandsystem.api.gui_vm.RegisterGuiModule;
 import org.blackhuhu.commandsystem.api.gui_vm.RegisterRenderLayer;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderLayer;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputRouter;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -52,8 +54,8 @@ public final class GuiRegistrationCheck {
                 @Override public void render(GuiGraphics graphics, int x, int y, float partialTick) {}
                 @Override public boolean isActive() { return false; }
                 @Override public void setActive(boolean active) {}
-                @Override public boolean isFocused() { return false; }
-                @Override public void setFocused(boolean focused) {}
+                @Override public boolean isMouseOver(double x, double y) { return false; }
+                @Override public boolean onInput(GuiInputFrame frame, GuiInputRouter router) { return false; }
                 @Override public void close() {}
             };
         }

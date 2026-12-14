@@ -3,8 +3,7 @@ package org.blackhuhu.commandsystem.api.gui_vm;
 import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyInput;
-import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyTarget;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame;
 
 /**
  * 一个客户端界面实例。每个实例按层键管理自己装入的层，同名层在不同实例之间相互独立。
@@ -17,9 +16,9 @@ import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyTarget;
 public interface GuiVM extends Renderable, GuiEventListener, AutoCloseable {
     /**
      * 创建快照中可选的按键表字段，值为从数据库取得的有序 {@link DataObject}。
-     * 字段名是完整行为键，每项为一组物理键与状态。省略或传空表时保持原有输入。
+     * 字段名是完整行为键，每项为一组物理键与状态。省略或传空表时使用默认输入帧。
      * 每个 GuiVM 独立记录按下集合、进行中的操作和当前输入层，共享配置不共享输入状态。
-     * 先选最上方激活层，再向支持 {@link GuiKeyTarget} 的目标交付 {@link GuiKeyInput}。
+     * 统一打包成 {@link GuiInputFrame} 交给最上方激活层。GuiVM 根据命中目标支持的行为决定手势和投递阶段。
      * 换层、失焦或关闭时先取消旧层的操作，旧按键的松开不能在新层触发行为。
      */
     String KEYBINDINGS = "keybindings";

@@ -1,6 +1,6 @@
 # HTML 接口索引
 
-客户端已接入 GuiVM、文件网、HTML 下属注册、页面 Lua、更新帧、排布帧与渲染帧。下文的迁移清单也列出仍处于接口阶段的能力。物品缓存、弹窗菜单、选择器世界与控制包的完整手势配置不在本轮运行链路内。
+客户端已接入 GuiVM、文件网、HTML 下属注册、页面 Lua、更新帧、排布帧与渲染帧。下文的迁移清单也列出仍处于接口阶段的能力。按键和手势由 [GuiVM](../../gui_vm/input/README.md) 统一处理。物品缓存、弹窗菜单与选择器世界仍在接口阶段。
 
 ## 打开一个页面
 
@@ -155,7 +155,7 @@ end
 | 模板与作用域 | [HtmlCompiler](file/HtmlCompiler.java)、[CompiledFile](file/CompiledFile.java)、[CompiledTree](file/scope/CompiledTree.java) | 文件快照与运行期实例分开。主模板单独保存，内部模板可用位置键或 id 别名查询 |
 | 页面与 Lua | [PageLua](tree/page/PageLua.java)、[HtmlLua](tree/page/HtmlLua.java)、[PageVm](tree/page/PageVm.java) | HTML 统一通过作用域的调用入口提交 Lua 帧，Lua 修改页面走带原始来源的后端指令 |
 | 更新与布局 | [ReloadForest](tree/update/ReloadForest.java)、[Diff](diff/Diff.java)、[LayoutEngine](layout/LayoutEngine.java) | 通知只登记结构、样式或值更新。更新和必要的排布均完成后才允许切换版本 |
-| 绘制与输入 | [RenderRoot](tree/RenderRoot.java)、[RenderNode](tree/RenderNode.java)、[TreeRenderer](tree/render/TreeRenderer.java)、[GuiInputFrame](input/GuiInputFrame.java) | 绘制读取已发布的树和几何。输入使用采样时的快照，节点私有状态不进入共享模板 |
+| 绘制与输入 | [RenderRoot](tree/RenderRoot.java)、[RenderNode](tree/RenderNode.java)、[TreeRenderer](tree/render/TreeRenderer.java)、[GuiInputFrame](../../gui_vm/input/GuiInputFrame.java) | 绘制读取已发布的树和几何。输入使用采样时的快照，节点私有状态不进入共享模板 |
 | 生命周期 | [ShutdownManager](tree/resource/ShutdownManager.java)、[ErrorHandler](error/ErrorHandler.java) | 按归属记录关闭操作和错误处理上下文。关闭一个页面不能接管其他页面的资源 |
 
 ## 迁移范围
@@ -164,7 +164,7 @@ end
 
 - [HtmlFileDetail](file/HtmlFileDetail.java) 与 [CssFileDetail](file/CssFileDetail.java) 来自旧文件网的节点能力接口。HTML 保留模板查询和样式容器查询，文件的持有、读取、刷新和归还仍属于文件网。
 - [TemplateTable](file/TemplateTable.java) 保留原有序键表的七个操作。[ClientRenderData](file/component/ClientRenderData.java) 使用所属 GuiVM 的整数键，[ItemCache](item/cache/ItemCache.java) 和 [ItemIndex](item/cache/ItemIndex.java) 保留 HTML 直接依赖的类型和嵌套接口。此处没有迁入世界数据或缓存实现。
-- 旧实现类中的四个公开嵌套接口单独提取。原 `GuiInputSession.SampleSource` 对应 [SampleSource](input/SampleSource.java)，`BasicText.Metrics` 对应 [TextMetrics](tree/render/TextMetrics.java)，`SimpleLayoutEngine.Target` 对应 [LayoutTarget](layout/LayoutTarget.java)，`SimpleScroll.Target` 对应 [Scroll.Target](tree/box/Scroll.java)。
+- 旧实现类中的四个公开嵌套接口单独提取。原 `GuiInputSession.SampleSource` 对应 [SampleSource](../../gui_vm/input/SampleSource.java)，`BasicText.Metrics` 对应 [TextMetrics](tree/render/TextMetrics.java)，`SimpleLayoutEngine.Target` 对应 [LayoutTarget](layout/LayoutTarget.java)，`SimpleScroll.Target` 对应 [Scroll.Target](tree/box/Scroll.java)。
 - 数据快照、版本戳和弱订阅沿用当前项目的 [DataObject](../../DataObject.java)、[Stamp](../../util/stamp/Stamp.java) 与 [NotificationToken](../lua/lua_notification/NotificationToken.java)。页面使用所属逻辑端的 [LuaRuntime](../lua/lua_runtime/LuaRuntime.java)。同端的页面和 Ref 共用本端核心及工作池。
 - 另核对了 `backups/2026-12-12-before-reset/source.zip`。补入 `HtmlPage`、`HtmlRegistry`、`HtmlImport`、`ParsedFile.importDeclarations()`、`Component.Stateful`、`CompiledTree.Node.content()`、`RenderSlot.method()` 和 `HtmlRegister.freeze()`。绘制项沿用 `SlotDraft` 的职责键、方法键与激活条件。
 
@@ -199,7 +199,7 @@ end
 | [tree/update](tree/update/package-info.java) | [HtmlUpdateFrame](tree/update/HtmlUpdateFrame.java)、[HtmlLayoutFrame](tree/update/HtmlLayoutFrame.java)、[HtmlLayoutPass](tree/update/HtmlLayoutPass.java)、[HtmlValueResolver](tree/update/HtmlValueResolver.java)、[ReloadForest](tree/update/ReloadForest.java)、[ReloadLevel](tree/update/ReloadLevel.java) |
 | [layout](layout/package-info.java) | [LayoutEngine](layout/LayoutEngine.java)、[LayoutFrame](layout/LayoutFrame.java)、[LayoutPhase](layout/LayoutPhase.java)、[LayoutPlan](layout/LayoutPlan.java)、[LayoutStep](layout/LayoutStep.java)、[LayoutTarget](layout/LayoutTarget.java) |
 | [tree/render](tree/render/package-info.java) | [CustomRender](tree/render/CustomRender.java)、[RenderCondition](tree/render/RenderCondition.java)、[RenderFrame](tree/render/RenderFrame.java)、[RenderMethod](tree/render/RenderMethod.java)、[RenderPass](tree/render/RenderPass.java)、[RenderSlot](tree/render/RenderSlot.java)、[RenderStack](tree/render/RenderStack.java)、[SlotDraft](tree/render/SlotDraft.java)、[TextMetrics](tree/render/TextMetrics.java)、[TreeRenderer](tree/render/TreeRenderer.java) |
-| input | [GuiAction](input/GuiAction.java)、[GuiActionHandler](input/GuiActionHandler.java)、[GuiInputFrame](input/GuiInputFrame.java)、[SampleSource](input/SampleSource.java) |
+| GuiVM 输入 | [GuiAction](../../gui_vm/input/GuiAction.java)、[GuiActionHandler](../../gui_vm/input/GuiActionHandler.java)、[GuiInputFrame](../../gui_vm/input/GuiInputFrame.java)、[SampleSource](../../gui_vm/input/SampleSource.java) |
 | menu | [PopupComponent](menu/PopupComponent.java)、[PopupLayer](menu/PopupLayer.java) |
 | selector | [ScreenSelectorWorld](selector/ScreenSelectorWorld.java) |
 | [item](item/package-info.java) | [ItemSlot](item/ItemSlot.java)、[ItemSlotOverlayRegistry](item/ItemSlotOverlayRegistry.java)、[RegisterItemSlotOverlays](item/RegisterItemSlotOverlays.java) |

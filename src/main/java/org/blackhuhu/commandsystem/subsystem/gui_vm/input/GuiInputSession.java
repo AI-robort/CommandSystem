@@ -1,51 +1,52 @@
-package org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree;
+package org.blackhuhu.commandsystem.subsystem.gui_vm.input;
 
-import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyInput;
-import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyInput.Binding;
-import org.blackhuhu.commandsystem.api.sub_system.html.input.GuiActionHandler;
-import org.blackhuhu.commandsystem.api.sub_system.html.input.GuiInputFrame;
-import org.blackhuhu.commandsystem.api.sub_system.html.input.GuiInputFrame.Gesture;
-import org.blackhuhu.commandsystem.api.sub_system.html.input.GuiInputFrame.Phase;
-import org.blackhuhu.commandsystem.api.sub_system.html.input.SampleSource;
-import org.blackhuhu.commandsystem.api.sub_system.html.tree.RenderNode;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiActionHandler;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame.Gesture;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame.Phase;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyTarget;
+import org.blackhuhu.commandsystem.subsystem.gui_vm.input.KeyBindings.Binding;
 
 import java.util.*;
+import java.util.function.UnaryOperator;
 
-/** 仅由前台页面处理输入。按下时固定匹配结果，按节点顺序选择手势，接手后不再竞争。 */
+/** 每个 GuiVM 独占一份。按下时固定候选，只让命中链实际支持的手势参与竞争。 */
 final class GuiInputSession {
     private static final long LONG_NS = 500_000_000L;
     private static final long DOUBLE_NS = 350_000_000L;
     private final Map<String, Press> held = new LinkedHashMap<>();
     private final Map<String, Pending> pending = new LinkedHashMap<>();
-    private long sequence;
-    private GuiKeyInput last;
+    private GuiFrameSnapshot last;
 
     private static final class Choice {
-        SimpleRenderNode node;
+        GuiKeyTarget node;
         final String action;
         final Gesture gesture;
         final Binding binding;
         final Map<String, Object> fields;
         GuiActionHandler handler;
 
-        Choice(SimpleRenderNode node, String action, Binding binding, GuiActionHandler handler, GuiInputFrame press) {
+        Choice(GuiKeyTarget node, String action, Binding binding, GuiActionHandler handler, GuiFrameSnapshot press) {
             this.node = node;
             this.action = action;
             this.binding = binding;
-            this.gesture = gesture(binding);
+            this.gesture = binding.gesture();
             this.handler = handler;
-            var args = new LinkedHashMap<>(press.arguments());
-            if (node.inputInstance() instanceof SampleSource source) {
+            var source = node.sampleSource();
+            if (source == null) {
+                fields = press.physicalArgs();
+            } else {
+                var args = new LinkedHashMap<String, Object>();
                 source.captureInput(action, press).forEach((key, value) ->
                         args.put(key, GuiFrameSnapshot.snapshot(value, 0)));
+                args.putAll(press.physicalArgs());
+                fields = Collections.unmodifiableMap(args);
             }
-            fields = Collections.unmodifiableMap(args);
         }
 
-        boolean migrate(SimpleRenderRoot next) {
-            var replacement = next.version.nodes.get(node.identity());
-            if (replacement == null || node.inputInstance() != replacement.inputInstance()
-                    || !HtmlInput.available(replacement)) return false;
+        boolean migrate(UnaryOperator<GuiKeyTarget> remap) {
+            var replacement = remap.apply(node);
+            if (replacement == null || replacement.identity() != node.identity()) return false;
             var bound = replacement.action(action);
             if (bound == null) return false;
             handler = bound;
@@ -54,63 +55,55 @@ final class GuiInputSession {
         }
 
         boolean same(Choice other) {
+            var source = node.sampleSource();
             return node.identity() == other.node.identity() && action.equals(other.action)
-                    && (!(node.inputInstance() instanceof SampleSource source)
-                    || source.sameInputTarget(action, fields, other.fields));
+                    && (source == null || source.sameInputTarget(action, fields, other.fields));
         }
     }
 
-    private record Pending(Press press, GuiKeyInput release) {}
+    private record Pending(Press press, GuiFrameSnapshot release) {}
 
     private static final class Press {
-        final long id;
-        final GuiKeyInput start;
-        final Set<String> keys;
+        final GuiFrameSnapshot start;
         final List<String> eligible;
         final ArrayDeque<List<Choice>> groups = new ArrayDeque<>();
         final EnumSet<Gesture> attempted = EnumSet.noneOf(Gesture.class);
-        List<RenderNode.Identity> hover;
+        List<Object> hover;
         Choice owner;
         Gesture continuing;
         double lastX, lastY, threshold;
         boolean moved, crossed, ended;
 
-        Press(long id, GuiKeyInput input, List<SimpleRenderNode> hover) {
-            this.id = id;
+        Press(GuiFrameSnapshot input, List<? extends GuiKeyTarget> hover) {
             start = input;
-            keys = input.candidates().sequencedKeySet();
-            eligible = new ArrayList<>(keys);
+            eligible = new ArrayList<>(input.candidateActionKeys());
             eligible.sort(Comparator.comparingInt((String action) ->
-                    input.candidates().get(action).conditions().size()).reversed());
+                    input.origin().candidates().get(action).conditions().size()).reversed());
             lastX = input.x();
             lastY = input.y();
-            if (input.arguments().containsKey("button")) this.hover = identities(hover);
+            if (input.mouseButton() >= 0) this.hover = identities(hover);
         }
 
-        void collect(List<SimpleRenderNode> route) {
+        void collect(List<? extends GuiKeyTarget> route) {
             groups.clear();
             attempted.clear();
-            var frame = new GuiFrameSnapshot(id, "", keys, Gesture.PRESS, Phase.BEGIN, start.key(),
-                    start.downKeys(), start.downKeys(), 0, start.x(), start.y(), start.x(), start.y(),
-                    0, 0, start.arguments(), false);
             for (var node : route) {
                 var group = new ArrayList<Choice>();
                 for (String action : eligible) {
-                    var binding = start.candidates().get(action);
-                    if (crossed && gesture(binding) != (continuing == null ? Gesture.DRAG : continuing)) continue;
+                    var binding = start.origin().candidates().get(action);
+                    if (crossed && binding.gesture() != (continuing == null ? Gesture.DRAG : continuing)) continue;
                     var handler = node.action(action);
-                    if (handler != null) group.add(new Choice(node, action, binding, handler, frame));
+                    if (handler != null) group.add(new Choice(node, action, binding, handler, start));
                 }
                 if (!group.isEmpty()) groups.addLast(group);
             }
             if (!groups.isEmpty()) {
-                String value = groups.getFirst().getFirst().node.values().getOrDefault("drag-threshold", "4");
-                threshold = Double.parseDouble(value);
-                if (threshold < 0 || !Double.isFinite(threshold)) throw new IllegalArgumentException("无效 drag-threshold " + value);
+                threshold = groups.getFirst().getFirst().node.dragThreshold();
+                if (threshold < 0 || !Double.isFinite(threshold)) throw new IllegalArgumentException("无效拖动阈值 " + threshold);
             }
         }
 
-        void migrate(SimpleRenderRoot next, GuiKeyInput last) {
+        void migrate(UnaryOperator<GuiKeyTarget> next, GuiFrameSnapshot last) {
             if (ended) return;
             if (owner != null) {
                 if (!owner.migrate(next)) finish(Phase.CANCEL, last);
@@ -119,7 +112,7 @@ final class GuiInputSession {
             var current = groups.peekFirst();
             prune(choice -> !choice.migrate(next));
             // 按下时命中的节点已经消失，延迟单击不能改投其父节点。
-            if (current != null && current != groups.peekFirst()) ended = true;
+            if (current != null && current != groups.peekFirst()) finish(Phase.CANCEL, last);
         }
 
         void prune(java.util.function.Predicate<Choice> remove) {
@@ -132,17 +125,16 @@ final class GuiInputSession {
             attempted.clear();
         }
 
-        boolean shortClick(GuiKeyInput at) {
+        boolean shortClick(GuiFrameSnapshot at) {
             return !crossed && !moved && at.timeNanos() - start.timeNanos() < LONG_NS;
         }
 
-        boolean invoke(Choice choice, Phase phase, GuiKeyInput input) {
+        boolean invoke(Choice choice, Phase phase, GuiFrameSnapshot input) {
             boolean entering = crossed && phase == Phase.BEGIN;
             boolean reset = entering || phase == Phase.CANCEL;
-            var frame = new GuiFrameSnapshot(id, choice.action, keys, choice.gesture, phase, start.key(),
-                    start.downKeys(), input.downKeys(), Math.max(0, input.timeNanos() - start.timeNanos()),
-                    start.x(), start.y(), input.x(), input.y(), reset ? 0 : input.x() - lastX,
-                    reset ? 0 : input.y() - lastY, choice.fields, entering && continuing != null);
+            var frame = input.action(start.origin(), choice.action, choice.gesture, phase,
+                    reset ? 0 : input.x() - lastX, reset ? 0 : input.y() - lastY, choice.fields,
+                    entering && continuing != null);
             boolean accepted = choice.handler.handle(frame);
             if (!accepted && (phase == Phase.BEGIN || frame.isActivation())) return false;
             lastX = input.x();
@@ -150,7 +142,7 @@ final class GuiInputSession {
             return true;
         }
 
-        boolean deliver(Gesture gesture, GuiKeyInput at) {
+        boolean deliver(Gesture gesture, GuiFrameSnapshot at) {
             if (!attempted.add(gesture)) return false;
             boolean once = gesture == Gesture.SHORT || gesture == Gesture.DOUBLE || gesture == Gesture.RELEASE;
             for (var choice : groups.getFirst()) {
@@ -159,6 +151,8 @@ final class GuiInputSession {
                 boolean accepted = false;
                 try {
                     accepted = invoke(choice, once ? Phase.END : Phase.BEGIN, at);
+                    // 持续手势已有唯一接收者，释放其他候选对上一版组件的引用。
+                    if (accepted && !once) groups.clear();
                     if (accepted || ended) return true;
                 } finally {
                     if (!accepted) owner = null;
@@ -167,29 +161,37 @@ final class GuiInputSession {
             return false;
         }
 
-        void finish(Phase phase, GuiKeyInput input) {
+        void finish(Phase phase, GuiFrameSnapshot input) {
             ended = true;
+            groups.clear();
             var previous = owner;
             owner = null;
             if (previous != null) invoke(previous, phase, input);
         }
     }
 
-    private static Gesture gesture(Binding binding) {
-        return Gesture.valueOf(binding.gesture().toUpperCase(Locale.ROOT));
+    private static List<Object> identities(List<? extends GuiKeyTarget> path) {
+        return path.stream().map(GuiKeyTarget::identity).toList();
     }
 
-    private static List<RenderNode.Identity> identities(List<SimpleRenderNode> path) {
-        return path.stream().map(SimpleRenderNode::identity).toList();
+    private static int indexOfIdentity(List<Object> path, Object identity) {
+        for (int i = 0; i < path.size(); i++) if (path.get(i) == identity) return i;
+        return -1;
     }
 
-    private static boolean matches(Binding binding, GuiKeyInput input) {
+    private static boolean unchanged(List<Object> previous, List<? extends GuiKeyTarget> hover) {
+        if (previous.size() != hover.size()) return false;
+        for (int i = 0; i < previous.size(); i++) if (previous.get(i) != hover.get(i).identity()) return false;
+        return true;
+    }
+
+    private static boolean matches(Binding binding, GuiFrameSnapshot input) {
         for (var condition : binding.conditions().entrySet())
             if (input.isDown(condition.getKey()) != condition.getValue()) return false;
         return true;
     }
 
-    void migrate(SimpleRenderRoot next) {
+    void migrate(UnaryOperator<GuiKeyTarget> next) {
         for (var press : List.copyOf(held.values())) press.migrate(next, last);
         pending.values().removeIf(saved -> {
             saved.press.migrate(next, last);
@@ -199,15 +201,14 @@ final class GuiInputSession {
 
     boolean idle() { return held.isEmpty() && pending.isEmpty(); }
 
-    void cancel(GuiKeyInput cancellation) {
+    void cancel(GuiFrameSnapshot cancellation) {
         var previous = List.copyOf(held.values());
         pending.clear();
         held.clear();
-        var at = cancellation == null ? last : cancellation;
         last = null;
         RuntimeException error = null;
         for (var press : previous) {
-            try { press.finish(Phase.CANCEL, at); }
+            try { press.finish(Phase.CANCEL, cancellation); }
             catch (RuntimeException failure) {
                 if (error == null) error = failure;
                 else if (error != failure) error.addSuppressed(failure);
@@ -216,44 +217,51 @@ final class GuiInputSession {
         if (error != null) throw error;
     }
 
-    boolean input(GuiKeyInput input, List<SimpleRenderNode> route, List<SimpleRenderNode> hover) {
+    boolean input(GuiFrameSnapshot input, List<? extends GuiKeyTarget> hover, List<? extends GuiKeyTarget> focus) {
         last = input;
         for (var saved : List.copyOf(pending.values())) {
             if (input.timeNanos() - saved.release.timeNanos() >= DOUBLE_NS
-                    && pending.remove(saved.press.start.key(), saved)) end(saved, false);
+                    && pending.remove(saved.press.start.triggerKey(), saved)) end(saved, false);
         }
-        boolean moving = input.type() == GuiKeyInput.Type.MOVE || input.type() == GuiKeyInput.Type.DRAG;
+        boolean moving = input.type() == GuiInputFrame.Type.MOVE || input.type() == GuiInputFrame.Type.DRAG;
         for (var press : List.copyOf(held.values())) {
             if (press.ended) continue;
-            if (input.type() == GuiKeyInput.Type.PRESS || input.type() == GuiKeyInput.Type.RELEASE) {
-                press.eligible.removeIf(action -> !matches(press.start.candidates().get(action), input));
+            if (input.type() == GuiInputFrame.Type.PRESS || input.type() == GuiInputFrame.Type.RELEASE) {
+                press.eligible.removeIf(action -> !matches(press.start.origin().candidates().get(action), input));
                 if (press.owner != null && !matches(press.owner.binding, input)) {
                     press.finish(Phase.CANCEL, input);
                     continue;
                 }
                 if (press.owner == null) press.prune(choice -> !matches(choice.binding, input));
             }
-            if (moving || input.type() == GuiKeyInput.Type.TICK || input.type() == GuiKeyInput.Type.RELEASE) {
+            if (moving || input.type() == GuiInputFrame.Type.TICK || input.type() == GuiInputFrame.Type.RELEASE) {
                 if (press.hover != null && transfer(press, hover, input)) continue;
-                if (moving || input.type() == GuiKeyInput.Type.TICK) advance(press, input, true);
+                if (moving || input.type() == GuiInputFrame.Type.TICK) advance(press, input, true);
             }
         }
         return switch (input.type()) {
             case PRESS -> {
-                if (input.candidates().isEmpty()) yield false;
-                var press = new Press(++sequence, input, hover);
-                press.collect(route);
+                if (input.origin().candidates().isEmpty()) yield false;
+                var press = new Press(input, hover);
+                // 焦点只给键盘补充候选，鼠标的新操作只认当前命中链。
+                if (input.mouseButton() < 0 && !focus.isEmpty()) {
+                    var route = new ArrayList<GuiKeyTarget>(hover);
+                    for (var node : focus) {
+                        if (hover.stream().noneMatch(other -> other.identity() == node.identity())) route.add(node);
+                    }
+                    press.collect(route);
+                } else press.collect(hover);
                 if (press.groups.isEmpty()) yield false;
-                held.put(input.key(), press);
+                held.put(input.triggerKey(), press);
                 advance(press, input, false);
                 if (!press.ended && press.owner == null && press.groups.isEmpty()) {
-                    held.remove(input.key());
+                    held.remove(input.triggerKey());
                     yield false;
                 }
                 yield true;
             }
             case RELEASE -> {
-                var press = held.remove(input.key());
+                var press = held.remove(input.triggerKey());
                 if (press == null) yield false;
                 if (!press.ended) {
                     if (press.owner != null) press.finish(Phase.END, input);
@@ -261,21 +269,20 @@ final class GuiInputSession {
                 }
                 yield true;
             }
-            case REPEAT, DRAG -> held.containsKey(input.key());
+            case REPEAT, DRAG -> held.containsKey(input.triggerKey());
             default -> false;
         };
     }
 
-    private boolean transfer(Press press, List<SimpleRenderNode> hover, GuiKeyInput input) {
-        var path = identities(hover);
-        if (press.hover.equals(path)) return false;
+    private boolean transfer(Press press, List<? extends GuiKeyTarget> hover, GuiFrameSnapshot input) {
         var previous = press.hover;
-        press.hover = path;
+        if (unchanged(previous, hover)) return false;
+        press.hover = identities(hover);
         if (press.owner != null) {
             var owner = press.owner;
-            int index = path.indexOf(owner.node.identity());
-            if (index >= 0 && hover.subList(0, index).stream().noneMatch(node -> !previous.contains(node.identity())
-                    && press.eligible.stream().anyMatch(action -> gesture(press.start.candidates().get(action)) == owner.gesture
+            int index = indexOfIdentity(press.hover, owner.node.identity());
+            if (index >= 0 && hover.subList(0, index).stream().noneMatch(node -> indexOfIdentity(previous, node.identity()) < 0
+                    && press.eligible.stream().anyMatch(action -> press.start.origin().candidates().get(action).gesture() == owner.gesture
                     && node.action(action) != null))) return false;
             press.continuing = owner.gesture;
             press.owner = null;
@@ -288,7 +295,7 @@ final class GuiInputSession {
         return true;
     }
 
-    private static void advance(Press press, GuiKeyInput at, boolean update) {
+    private static void advance(Press press, GuiFrameSnapshot at, boolean update) {
         if (press.owner != null) {
             if (update) press.invoke(press.owner, Phase.UPDATE, at);
             return;
@@ -328,12 +335,12 @@ final class GuiInputSession {
             if (press.groups.isEmpty()) break;
             if (press.shortClick(at)) {
                 if (allowDouble && press.groups.getFirst().stream().anyMatch(c -> c.gesture == Gesture.DOUBLE)) {
-                    var first = pending.remove(press.start.key());
+                    var first = pending.remove(press.start.triggerKey());
                     if (first != null) {
                         if (deliverDouble(first.press, saved)) return true;
                         end(first, false);
                     }
-                    pending.put(press.start.key(), saved);
+                    pending.put(press.start.triggerKey(), saved);
                     return true;
                 }
                 if (press.deliver(Gesture.SHORT, at)) return true;

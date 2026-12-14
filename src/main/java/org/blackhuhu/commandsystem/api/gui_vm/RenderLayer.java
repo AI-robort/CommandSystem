@@ -1,11 +1,25 @@
 package org.blackhuhu.commandsystem.api.gui_vm;
 
 import net.minecraft.client.gui.components.Renderable;
-import net.minecraft.client.gui.components.events.GuiEventListener;
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputRouter;
 
 /** GuiVM 内的一层屏幕渲染实例。每次创建界面时独立构造，状态仅属于当前界面。 */
-public interface RenderLayer extends Renderable, GuiEventListener, AutoCloseable {
+public interface RenderLayer extends Renderable, AutoCloseable {
+    /** 只读命中查询。不会产生输入帧或改变焦点。 */
+    boolean isMouseOver(double x, double y);
+
+    /**
+     * 唯一输入入口。GuiVM 在客户端主线程交付已打包的帧，空绑定表也走本入口。
+     * 层在本次视图有效期内通过 {@link GuiInputRouter#dispatch} 提供命中链、焦点链及默认处理方法。
+     * 支持的行为由命中目标声明，手势识别、延迟确认和操作编号归 GuiVM 所有。
+     * 失焦、换层或关闭时原层收到 CANCEL 并清理本地状态。没有可用视图时可直接返回 false。
+     *
+     * @return 已消费或正在等待手势确认时为 true。false 交还宿主，同一次输入不投给下层
+     */
+    boolean onInput(GuiInputFrame frame, GuiInputRouter router);
+
     /** 是否参与本次界面的输入目标选择。 */
     boolean isActive();
 

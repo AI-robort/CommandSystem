@@ -7,8 +7,11 @@ import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry.LayerInfo;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
-import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyInput;
-import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyTarget;
+import org.blackhuhu.commandsystem.api.gui_vm.RenderLayer;
+import org.blackhuhu.commandsystem.api.gui_vm.input.*;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame.Gesture;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame.Phase;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame.Type;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.backend.command.CommandWatch;
@@ -26,11 +29,24 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class GuiVMCheck {
     private static final List<String> events = new ArrayList<>();
 
-    private static final class Layer implements GuiKeyTarget {
-        final List<GuiKeyInput> samples = new ArrayList<>();
-        @Override public boolean onKeyInput(GuiKeyInput input) {
+    /** 不依赖 HTML 的层。只声明命中身份和可处理的行为，不实现手势识别。 */
+    private static final class Layer implements RenderLayer, GuiKeyTarget {
+        final List<GuiInputFrame> samples = new ArrayList<>(), actions = new ArrayList<>();
+        GuiInputRouter.Control control;
+        GuiInputRouter delivery;
+        boolean hover = true, focus, allowDouble;
+        @Override public Object identity() { return this; }
+        @Override public double dragThreshold() { return 4; }
+        @Override public SampleSource sampleSource() { return null; }
+        @Override public GuiActionHandler action(String name) {
+            if ("test:double".equals(name) && !allowDouble) return null;
+            return actions::add;
+        }
+        @Override public boolean onInput(GuiInputFrame input, GuiInputRouter router) {
             samples.add(input);
-            return !input.candidates().isEmpty();
+            delivery = router;
+            control = router.control();
+            return router.dispatch(hover ? List.of(this) : List.of(), focus ? List.of(this) : List.of(), this::defaults);
         }
 
         final String key;
@@ -52,27 +68,32 @@ public final class GuiVMCheck {
 
         @Override public boolean isActive() { return active; }
         @Override public void setActive(boolean active) { this.active = active; }
-        @Override public void setFocused(boolean focused) {}
-        @Override public boolean isFocused() { return false; }
         @Override public void render(GuiGraphics graphics, int x, int y, float tick) {
             events.add("draw " + key);
             onRender.run();
         }
         @Override public boolean isMouseOver(double x, double y) { return "base".equals(key); }
-        @Override public void mouseMoved(double x, double y) { events.add("move " + key); }
-        @Override public boolean mouseClicked(double x, double y, int button) {
-            events.add("click " + key);
-            active = false;
-            return false;
+        private boolean defaults(GuiInputFrame frame) {
+            check(frame.gesture() == Gesture.DEFAULT, "默认输入未经 GuiVM 打包");
+            return switch (frame.type()) {
+                case MOVE -> events.add("move " + key);
+                case PRESS -> {
+                    if (frame.mouseButton() < 0) yield frame.arguments().get("key").equals(65);
+                    if (frame.mouseButton() != 0) yield true;
+                    if (key.equals("base")) yield false;
+                    events.add("click " + key);
+                    active = false;
+                    yield false;
+                }
+                case RELEASE -> frame.mouseButton() == 2 || frame.mouseButton() < 0
+                        && frame.arguments().get("scanCode").equals(20) && frame.arguments().get("modifiers").equals(3);
+                case DRAG -> frame.x() == 4 && frame.y() == 5 && frame.mouseButton() == 1
+                        && frame.deltaX() == 8 && frame.deltaY() == 9;
+                case SCROLL -> frame.deltaX() == 2 && frame.deltaY() == -3;
+                case CHAR -> "文".equals(frame.arguments().get("character"));
+                default -> false;
+            };
         }
-        @Override public boolean mouseReleased(double x, double y, int button) { return button == 2; }
-        @Override public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
-            return x == 4 && y == 5 && button == 1 && dx == 8 && dy == 9;
-        }
-        @Override public boolean mouseScrolled(double x, double y, double dx, double dy) { return dx == 2 && dy == -3; }
-        @Override public boolean keyPressed(int keyCode, int scanCode, int mods) { return keyCode == 65; }
-        @Override public boolean keyReleased(int keyCode, int scanCode, int mods) { return scanCode == 20 && mods == 3; }
-        @Override public boolean charTyped(char character, int mods) { return character == '文'; }
         @Override public void close() {
             check(!context.isOpen(), "清理层前未失效");
             events.add("close " + key);
@@ -122,6 +143,7 @@ public final class GuiVMCheck {
         }
 
         bindings(gui, data, made);
+        targets(gui, data, made);
         var failure = expect(IllegalStateException.class, () ->
                 gui.create(List.of("retry", "popup", "base"), data.with("fail", true)));
         check(failure.getMessage().contains("retry") && failure.getCause().getMessage().equals("factory")
@@ -144,8 +166,14 @@ public final class GuiVMCheck {
         check(base.context.isOpen(), "错误工厂影响了已有界面");
         check(!vm.isMouseOver(0, 0) && !vm.mouseClicked(0, 0, 0), "透明区的输入穿透");
         vm.mouseMoved(3, 4);
-        check(vm.isMouseOver(0, 0) && vm.mouseReleased(3, 4, 2) && vm.mouseDragged(4, 5, 1, 8, 9)
-                && vm.mouseScrolled(0, 0, 2, -3) && vm.keyPressed(65, 0, 0)
+        check(vm.mouseReleased(3, 4, 0) && base.samples.size() == 1, "旧层默认按键的松开串层");
+        check(vm.isMouseOver(0, 0) && vm.mouseClicked(3, 4, 2) && vm.mouseReleased(3, 4, 2)
+                && vm.mouseClicked(3, 4, 1) && vm.mouseDragged(4, 5, 1, 8, 9), "空配置默认鼠标输入丢失");
+        var drag = base.samples.getLast();
+        vm.mouseReleased(4, 5, 1);
+        check(drag.id() == base.samples.getLast().id() && drag.startX() == 3 && drag.isDown("MouseRight")
+                && !base.samples.getLast().isDown("MouseRight"), "默认拖动的编号或按键快照错误");
+        check(vm.mouseScrolled(0, 0, 2, -3) && vm.keyPressed(65, 0, 0)
                 && vm.keyReleased(65, 20, 3) && vm.charTyped('文', 0), "输入参数丢失");
         base.setActive(false);
         vm.setFocused(true);
@@ -198,23 +226,86 @@ public final class GuiVMCheck {
             first.keyPressed(340, 42, 1);
             check(first.keyPressed(71, 34, 1), "G 未命中");
             var down = popup.samples.getLast();
-            check(down.type() == GuiKeyInput.Type.PRESS && down.isDown("Shift") && down.isDown("G")
-                    && List.copyOf(down.candidates().keySet()).equals(List.of("test:first", "test:second")), "组合键顺序");
-            expect(UnsupportedOperationException.class, () -> down.candidates().clear());
+            check(down.type() == Type.PRESS && down.isDown("Shift") && down.isDown("G")
+                    && List.copyOf(down.candidateActionKeys()).equals(List.of("test:first", "test:second")), "组合键顺序");
+            expect(UnsupportedOperationException.class, () -> down.candidateActionKeys().clear());
             expect(UnsupportedOperationException.class, () -> down.downKeys().clear());
             first.keyPressed(71, 34, 1);
-            check(popup.samples.getLast().type() == GuiKeyInput.Type.REPEAT, "没有识别自动重复");
+            check(popup.samples.getLast().type() == Type.REPEAT && popup.actions.size() == 1, "重复输入再次激活");
+            var action = popup.actions.getFirst();
+            check(action.actionKey().equals("test:second") && action.id() == down.id()
+                    && action.isActivation() && action.phase() == Phase.BEGIN, "目标未收到按条件选定的行为帧");
+            expect(IllegalStateException.class, () -> popup.delivery.dispatch(List.of(), List.of(), input -> false));
             other.keyPressed(71, 34, 0);
-            check(made.getLast().samples.getLast().candidates().size() == 1, "不同 GuiVM 共用了按下集合");
+            check(made.getLast().samples.getLast().candidateActionKeys().size() == 1, "不同 GuiVM 共用了按下集合");
             popup.setActive(false);
             first.keyReleased(71, 34, 1);
-            check(popup.samples.getLast().type() == GuiKeyInput.Type.CANCEL && base.samples.isEmpty(), "换层未取消或松开串层");
+            check(popup.samples.getLast().type() == Type.CANCEL && popup.actions.size() == 2
+                    && popup.actions.getLast().phase() == Phase.CANCEL && base.samples.isEmpty(), "换层未取消或松开串层");
             first.keyReleased(340, 42, 0);
             first.keyPressed(71, 34, 0);
+            popup.control.cancel();
+            check(base.actions.size() == 1 && base.actions.getFirst().id() > action.id(), "旧控制入口取消了新层或复用了编号");
             first.setFocused(false);
-            check(base.samples.getLast().type() == GuiKeyInput.Type.CANCEL && down.isDown("G"), "失焦或快照失效");
+            check(base.samples.getLast().type() == Type.CANCEL && down.isDown("G"), "失焦或快照失效");
         }
         events("close base", "close popup", "close base");
+        made.clear();
+    }
+
+    private static void targets(GuiRegistryImpl gui, DataObject data, List<Layer> made) {
+        var table = data.with("test:short", List.of(Map.of("key", "MouseLeft", "state", "short")))
+                .with("test:double", List.of(Map.of("key", "MouseLeft", "state", "double")))
+                .with("test:drag", List.of(Map.of("key", "MouseLeft", "state", "drag")))
+                .with("test:keyboard", List.of(Map.of("key", "G", "state", "press")));
+        try (var vm = gui.create(List.of("base"), data.with(GuiVM.KEYBINDINGS, table))) {
+            var layer = made.getLast();
+            check(vm.mouseClicked(1, 1, 0) && vm.mouseReleased(1, 1, 0)
+                    && layer.actions.size() == 1 && layer.actions.getFirst().gesture() == Gesture.SHORT,
+                    "其他目标的双击阻塞了普通按钮");
+            layer.allowDouble = true;
+            vm.mouseClicked(1, 1, 0);
+            vm.mouseReleased(1, 1, 0);
+            check(layer.actions.size() == 1, "双击确认前触发短按");
+            vm.mouseClicked(1, 1, 0);
+            vm.mouseReleased(1, 1, 0);
+            check(layer.actions.size() == 2 && layer.actions.getLast().gesture() == Gesture.DOUBLE, "非 HTML 双击");
+            vm.mouseClicked(1, 1, 0);
+            vm.mouseDragged(3, 1, 0, 2, 0);
+            check(layer.actions.size() == 2, "未到目标阈值就开始拖动");
+            vm.mouseDragged(6, 1, 0, 3, 0);
+            var drag = layer.actions.getLast();
+            check(drag.gesture() == Gesture.DRAG && drag.phase() == Phase.BEGIN, "非 HTML 拖动");
+            layer.control.remap(old -> old);
+            vm.mouseDragged(8, 1, 0, 2, 0);
+            check(layer.actions.getLast().phase() == Phase.UPDATE && layer.actions.getLast().id() == drag.id(),
+                    "更新后丢失原手势");
+            layer.control.remap(old -> null);
+            vm.mouseReleased(8, 1, 0);
+            check(layer.actions.size() == 5 && layer.actions.getLast().phase() == Phase.CANCEL, "删除目标未取消或重复结束");
+            // 双击等待中的目标被移除，下一次点击不能和它组合。
+            vm.mouseClicked(1, 1, 0);
+            vm.mouseReleased(1, 1, 0);
+            layer.control.remap(old -> null);
+            vm.mouseClicked(1, 1, 0);
+            vm.mouseReleased(1, 1, 0);
+            check(layer.actions.size() == 5, "已删除目标参与了下一次双击");
+            layer.control.remap(old -> null);
+            layer.hover = false;
+            layer.focus = true;
+            check(!vm.mouseClicked(50, 50, 0) && !vm.mouseReleased(50, 50, 0)
+                    && layer.actions.size() == 5, "鼠标误投给焦点目标");
+            check(vm.keyPressed(71, 34, 0) && layer.actions.getLast().actionKey().equals("test:keyboard"), "键盘焦点失效");
+        }
+        check(made.getLast().actions.getLast().phase() == Phase.CANCEL, "关闭界面未收回手势");
+        try (var empty = gui.create(List.of("base"), data.with(GuiVM.KEYBINDINGS, data))) {
+            var layer = made.getLast();
+            check(empty.keyPressed(65, 0, 0) && empty.keyReleased(65, 20, 3), "显式空表丢失默认输入");
+            var press = layer.samples.getFirst();
+            check(press.gesture() == Gesture.DEFAULT && press.candidateActionKeys().isEmpty()
+                    && press.id() == layer.samples.getLast().id() && layer.actions.isEmpty(), "空表未使用统一输入帧");
+        }
+        events("close base", "close base");
         made.clear();
     }
 

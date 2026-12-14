@@ -3,7 +3,10 @@ package org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree;
 import org.blackhuhu.commandsystem.api.sub_system.html.file.component.ClientRenderData;
 import org.blackhuhu.commandsystem.api.sub_system.html.file.component.Component;
 import org.blackhuhu.commandsystem.api.sub_system.html.file.scope.*;
-import org.blackhuhu.commandsystem.api.sub_system.html.input.GuiActionHandler;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiActionHandler;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyTarget;
+import org.blackhuhu.commandsystem.api.gui_vm.input.SampleSource;
+import org.blackhuhu.commandsystem.subsystem.gui_vm.input.GuiActions;
 import org.blackhuhu.commandsystem.api.sub_system.html.register.HtmlRegister.Domain;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.*;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.box.*;
@@ -23,7 +26,7 @@ import org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree.render.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 
-final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Target {
+final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Target, GuiKeyTarget {
     static final class Token implements RenderNode.Identity {
         private static final AtomicLong NEXT = new AtomicLong();
         final long number = NEXT.incrementAndGet();
@@ -44,7 +47,7 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
                     throw failure;
                 }
             }
-            try { actions = ComponentActions.bind(component); }
+            try { actions = GuiActions.bind(component); }
             catch (RuntimeException | Error failure) {
                 close();
                 throw failure;
@@ -346,7 +349,15 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
     }
     Component.Instance inputInstance() { return instance.component; }
 
-    GuiActionHandler action(String key) {
+    @Override public double dragThreshold() {
+        return Double.parseDouble(values.getOrDefault("drag-threshold", "4"));
+    }
+
+    @Override public SampleSource sampleSource() {
+        return instance.component instanceof SampleSource source ? source : null;
+    }
+
+    @Override public GuiActionHandler action(String key) {
         var bound = instance.actions.get(key);
         if (bound != null) return bound;
         if (!key.startsWith("command_system:html.")) return null;
@@ -357,7 +368,7 @@ final class SimpleRenderNode implements RenderNode.Draft, SimpleLayoutEngine.Tar
         }) return null;
         var handler = events.get(event);
         if (handler == null) return null;
-        return frame -> ("onclick".equals(event) && !frame.isActivation()) || handler.invoke(frame.arguments());
+        return frame -> ("onclick".equals(event) && !frame.isActivation()) || handler.invoke(HtmlInput.arguments(event, frame));
     }
 
     boolean closed() { return root.closed(); }

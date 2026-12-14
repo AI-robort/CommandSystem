@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.api.sub_system.html.tree.page;
 
 import org.blackhuhu.commandsystem.api.sub_system.html.file.scope.LuaEventSource;
-import org.blackhuhu.commandsystem.api.sub_system.html.input.GuiInputFrame;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_executor.LuaFrame;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_value.ValueContainer;
 

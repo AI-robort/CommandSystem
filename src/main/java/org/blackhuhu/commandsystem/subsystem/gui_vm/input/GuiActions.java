@@ -1,9 +1,8 @@
-package org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree;
+package org.blackhuhu.commandsystem.subsystem.gui_vm.input;
 
-import org.blackhuhu.commandsystem.api.sub_system.html.file.component.Component;
-import org.blackhuhu.commandsystem.api.sub_system.html.input.GuiAction;
-import org.blackhuhu.commandsystem.api.sub_system.html.input.GuiActionHandler;
-import org.blackhuhu.commandsystem.api.sub_system.html.input.GuiInputFrame;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiAction;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiActionHandler;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -13,7 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** 类型缓存只持有方法。每个实例单独绑定接收者。 */
-final class ComponentActions {
+public final class GuiActions {
     private static final ClassValue<Map<String, MethodHandle>> METHODS = new ClassValue<>() {
         @Override protected Map<String, MethodHandle> computeValue(Class<?> type) {
             Map<String, MethodHandle> result = new LinkedHashMap<>();
@@ -48,9 +47,9 @@ final class ComponentActions {
         }
     };
 
-    private ComponentActions() {}
+    private GuiActions() {}
 
-    static Map<String, GuiActionHandler> bind(Component.Instance instance) {
+    public static Map<String, GuiActionHandler> bind(Object instance) {
         var methods = METHODS.get(instance.getClass());
         if (methods.isEmpty()) return Map.of();
         var result = new LinkedHashMap<String, GuiActionHandler>();

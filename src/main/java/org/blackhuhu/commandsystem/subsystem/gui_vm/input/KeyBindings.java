@@ -3,20 +3,22 @@ package org.blackhuhu.commandsystem.subsystem.gui_vm.input;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.resources.ResourceLocation;
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
-import org.blackhuhu.commandsystem.api.gui_vm.input.GuiKeyInput.Binding;
+import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame.Gesture;
 
 import java.util.*;
 
 /** 打开时编译一次。按触发键索引，按文件顺序保留所有候选。 */
 public final class KeyBindings {
+    record Binding(Gesture gesture, Map<String, Boolean> conditions) {}
     private static final Set<String> GESTURES = Set.of("press", "release", "short", "long", "double", "drag");
     private final Map<String, LinkedHashMap<String, Binding>> byKey = new HashMap<>();
     private final Set<String> actions;
 
-    private KeyBindings(DataObject table, DataObject values) {
-        actions = Set.copyOf(table.values().keySet());
-        for (var entry : table.values().entrySet()) {
+    private KeyBindings(Map<String, DataValue> table, DataObject values) {
+        actions = Set.copyOf(table.keySet());
+        for (var entry : table.entrySet()) {
             String action = entry.getKey();
             int index = -1;
             try {
@@ -43,7 +45,7 @@ public final class KeyBindings {
                     }
                 }
                 if (trigger == null) throw new IllegalArgumentException("缺少触发键");
-                var binding = new Binding(trigger, gesture, Map.copyOf(conditions));
+                var binding = new Binding(Gesture.valueOf(gesture.toUpperCase(Locale.ROOT)), Map.copyOf(conditions));
                 for (String physical : physicalKeys(trigger))
                     byKey.computeIfAbsent(physical, k -> new LinkedHashMap<>()).put(action, binding);
             } catch (RuntimeException invalid) {
@@ -54,17 +56,17 @@ public final class KeyBindings {
     }
 
     public static KeyBindings from(DataObject data) {
-        if (!data.values().containsKey(GuiVM.KEYBINDINGS)) return null;
-        var table = data.getObject(GuiVM.KEYBINDINGS);
-        return table.values().isEmpty() ? null : new KeyBindings(table, data.without(GuiVM.KEYBINDINGS));
+        if (!data.values().containsKey(GuiVM.KEYBINDINGS)) return new KeyBindings(Map.of(), data);
+        return new KeyBindings(data.getObject(GuiVM.KEYBINDINGS).values(), data.without(GuiVM.KEYBINDINGS));
     }
 
     boolean contains(String action) { return actions.contains(action); }
 
     SequencedMap<String, Binding> match(String key, Set<String> down) {
-        var candidates = new LinkedHashMap<String, Binding>();
         var bindings = byKey.get(key);
-        if (bindings != null) bindings.forEach((action, binding) -> {
+        if (bindings == null) return Collections.emptyNavigableMap();
+        var candidates = new LinkedHashMap<String, Binding>();
+        bindings.forEach((action, binding) -> {
             for (var condition : binding.conditions().entrySet())
                 if (held(down, condition.getKey()) != condition.getValue()) return;
             candidates.put(action, binding);

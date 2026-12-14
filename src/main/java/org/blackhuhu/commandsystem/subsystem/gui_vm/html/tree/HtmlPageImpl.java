@@ -25,7 +25,7 @@ import org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree.render.*;
 
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** 渲染线程持有前台视图。每页同时最多一个候选，工作池在页面间共享。 */
 public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRenderData {
@@ -99,9 +99,15 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
         if (!value && active && !closed) clearInput();
         active = value;
     }
-    @Override void inspect(Consumer<RenderRoot> action) {
-        if (closed) return;
-        try (var view = acquire()) { view.current().ifPresent(action); }
+    @Override boolean inspect(Predicate<RenderRoot> action) {
+        if (closed) return false;
+        try (var view = acquire()) {
+            var current = view.current();
+            return current.isPresent() && action.test(current.get());
+        } catch (RuntimeException error) {
+            inputError(error);
+            return false;
+        }
     }
     @Override void inputError(Throwable error) { report("input", error); }
     private void report(String key, Throwable error) {

@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.api.sub_system.html.input;
+package org.blackhuhu.commandsystem.api.gui_vm.input;
 
 import java.util.Map;
 
