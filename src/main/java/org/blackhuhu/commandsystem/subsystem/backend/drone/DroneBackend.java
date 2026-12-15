@@ -14,8 +14,8 @@ import net.neoforged.neoforge.common.NeoForge;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.dashboard.drone.DroneView;
 import org.blackhuhu.commandsystem.api.database.FileRoot;
-import org.blackhuhu.commandsystem.api.database.drone.DroneState;
 import org.blackhuhu.commandsystem.api.database.drone.DroneState.Snapshot;
+import org.blackhuhu.commandsystem.api.database.drone.DroneState;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.html.HtmlRegistry;
@@ -33,6 +33,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 import static org.blackhuhu.commandsystem.dashboard.drone.DroneSignal.Action.*;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 后端持有世界内的无人机实体。视角数据由数据库持有，每次进入只新建观察与页面。 */
 public abstract class DroneBackend implements DroneView {
@@ -165,7 +166,7 @@ public abstract class DroneBackend implements DroneView {
         if (binding == null) {
             var db = DatabaseNetwork.client();
             var tag = db.accountTag();
-            var pack = db.get(ControlPack.KEY, ControlPack.class).flatMap(ControlPack::currentKey);
+            var pack = filesOf(db).get(ControlPack.KEY, ControlPack.class).flatMap(ControlPack::currentKey);
             if (tag == null || pack.isEmpty()) {
                 game.player.displayClientMessage(Component.translatable("drone.commandsystem.select"), true);
                 return CompletableFuture.completedFuture(false);

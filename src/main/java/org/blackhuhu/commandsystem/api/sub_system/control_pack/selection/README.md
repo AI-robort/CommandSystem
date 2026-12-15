@@ -30,7 +30,7 @@
 
 服务端通过直属包根的 `pack.json` 发现包，不递归发现子包。建索引时读取清单正文，并按注册项检查 `client/` 和 `server/` 中的文件条目。只核对路径和文件类型，不读业务文件正文、不执行 Lua、不遍历 `preview/`。文件内容是否合法由各模块实际加载时判断。资源按命名空间隔离，采用服务端当前生效的数据包优先级。`control_pack/shared/`、旧的 `controlpacks/`、客户端 `assets/` 和展示副本都在扫描范围之外。
 
-Database 初始化时准备 `config/command_system/` 和胜出注册项的固定子目录，包括 `custom/`、`builtin/`、`shared/`、`common/`、`components/` 以及 `cache/local/`、`cache/client/`、`cache/server/`。客户端另建 `custom_gui_setting/`。进入世界前即可放入自定义包。再次初始化只补齐缺失目录，保留已有内容。账号和存档各自的缓存路径由实际绑定决定。
+Database 初始化 [CommandSystemFiles](../../../database/command_system/CommandSystemFiles.java) 时，由文件系统准备 `config/command_system/` 和胜出注册项的固定子目录，包括 `custom/`、`builtin/`、`shared/`、`common/`、`components/` 以及 `cache/local/`、`cache/client/`、`cache/server/`。客户端另建 `custom_gui_setting/`。进入世界前即可放入自定义包。再次初始化只补齐缺失目录，保留已有内容。账号和存档各自的缓存路径由实际绑定决定。
 
 ZIP 直接读取，接受根清单或单层目录内的唯一清单。同名有效目录优先于 ZIP，确定包根后不混读。忽略越界路径、链接和非法归档，单个坏包不阻塞其他包。
 
@@ -46,17 +46,24 @@ ZIP 直接读取，接受根清单或单层目录内的唯一清单。同名有�
 | `keybindings` | `CLIENT` | `false` | `drone_selector/` | `keybindings.json` | `client/drone_selector/keybindings.json` |
 | `rules` | `SERVER` | `true` | 根内 | `rules.lua` | `server/rules.lua` |
 
-主页面和按键表挂到同一目录，独立声明是否必需。注册类按 `@Version` 选版，文件模板取自该端接收 `FileSource.Snapshot` 的 `@DataGetter` 方法。
+控制包根通过 `parent = CommandSystemFiles.KEY` 注册。主页面和按键表挂到同一目录，独立声明是否必需。注册类按 `@Version` 选版，文件模板取自该端接收 `FileSource.Snapshot` 的 `@DataGetter` 方法。
 
 ```java
 @Version("1.0.0")
-@RegisterFileMethod(parent = ControlPack.KEY, key = "dronePage",
-        folder = "drone_selector", side = Side.CLIENT, required = true)
+@RegisterFileMethod(parent = ControlPack.KEY, key = "dronePage", side = Side.CLIENT, required = true)
+public static final class DronePage extends ControlPackEntries {
+    public static final class Layout implements FileRegistration {
+        public RegistrationPath directory(RegistrationPath parent) {
+            return new RegistrationPath(parent, "drone_selector");
+        }
+    }
+    // 省略模板为 pages/main.html 的读取方法
+}
 ```
 
 - 只计算同一来源、同一包根、同一版本内的文件。对应端至少有一个合法文件命中注册项，并且该端所有必需项都满足，才算该端完整。没有必需项时也不能由空目录、无关文件、`pack.json` 或 `preview/` 补足。
 - 每个注册键单独检查。一个注册项包含多个本端文件模板时，至少命中其中一个即可。需要两个文件同时存在时，将它们分成两个必需注册项。模板重叠时按数据库的实际分派结果归属，不能用同一个文件重复满足不同项。
-- 子项的 `parent` 和 `folder` 继续决定相对目录。上级可选时，下级仍可必需。只挂子项的目录节点保持可选。必需项若没有本端的文件处理模板，注册时报告错误，不能静默忽略。
+- 子项的 `parent` 决定归属，[FileRegistration](../../../database/command_system/FileRegistration.java) 声明相对目录。上级可选时，下级仍可必需。只挂子项的目录节点保持可选。必需项若没有本端的文件处理模板，注册时报告错误，不能静默忽略。
 - `COMMON` 按端分别选版和检查。例如共用类的 CLIENT 文件方法与 SERVER 文件方法各自匹配对应根。某一侧缺失只影响该侧。普通业务方法、跨端查询和其他文件根不参与。
 - 独立服和集成服务端使用相同的声明。独立服从已安装模组的扫描元数据获取 CLIENT 文件模板和父路径，不运行客户端处理类。必需的客户端声明应随模组提供给服务端。自定义目录声明也须能在独立服安全解析，解析失败时拒绝发布不完整的注册规则。
 
@@ -87,7 +94,7 @@ boolean allowed = database.controlPacks().canUseForAi("worker", "custom:demo");
 
 ## 清单按需取值
 
-`pack.json` 是普通 JSON 对象，最小清单为 `{}`。解析结果是不可变的 [DataObject](../../../DataObject.java)。保留原始键名、对象层级、列表顺序、值类型及显式空值。解析器不预设业务字段，不填默认值，不将字符串自动当作文件路径。字段缺失或类型与页面预期不符时，由读取方决定如何处理。
+`pack.json` 是普通 JSON 对象，最小清单为 `{}`。解析结果按只读 [DataObject](../../../DataObject.java) 发布，字段和嵌套值均不允许外部提交变更。保留原始键名、对象层级、列表顺序、值类型及显式空值。解析器不预设业务字段，不填默认值，不将字符串自动当作文件路径。字段缺失或类型与页面预期不符时，由读取方决定如何处理。
 
 服务端独立提供 `key`、`source` 和 `selectable`。只下发当前玩家的结果，服务端文件路径、缺项列表和 AI 授权信息留在服务端。清单中即使有同名字段也只存在于 `manifest` 内，不影响选包、权限或文件路径边界。**获准查看条目的玩家能读取整份清单**，私有配置应保存在 `server/` 中。
 

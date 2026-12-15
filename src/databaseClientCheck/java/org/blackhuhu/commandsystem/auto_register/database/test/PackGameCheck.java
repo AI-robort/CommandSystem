@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 在空存档按 H，按绘制到屏幕上的文字定位真实按钮，检查首次建号和再次切包。 */
 final class PackGameCheck {
@@ -264,7 +265,7 @@ final class PackGameCheck {
             require(account.equals(view.account().get("accountId", UUID.class)), "账号被替换");
             require(expected.equals(view.account().getString(ControlPack.ACCOUNT_FIELD)), "服务端账号包键不符");
             require(view.fileRoot(ControlPack.KEY).available() &&
-                    view.get(ControlPack.KEY, ControlPack.class).orElseThrow().currentKey().filter(expected::equals).isPresent(),
+                    filesOf(view).get(ControlPack.KEY, ControlPack.class).orElseThrow().currentKey().filter(expected::equals).isPresent(),
                     "服务端控制包未加载");
         });
     }

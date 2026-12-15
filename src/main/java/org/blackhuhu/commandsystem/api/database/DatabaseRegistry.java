@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.api.database;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
@@ -17,15 +18,19 @@ import java.util.function.Supplier;
  * 客户端使用一份本地表。服务端各账号共享主表的声明，独立持有已访问的模块句柄。
  *
  * <p>数据库读取键统一写作 {@code 前缀:内部键}，区分大小写。以第一个冒号为界，
- * 两段都不得为空白。前缀精确匹配 {@link RegisterDatabase#key()}。
+ * 两段都不得为空白。普通业务前缀匹配 {@link RegisterDatabase#key()}，
+ * 文件前缀匹配 {@link CommandSystemFiles} 下公开文件来源的 {@link RegisterFileMethod#key()}。
+ * 两者在同一读取命名空间内不得冲突。私有文件项不参与前缀分派。
  * 业务查询用内部键在该存储的路径树中按 {@link DataGetter#key()} 完整匹配。
  * 文件模板只补齐注册根以内的下属相对目录，
  * {@link FileModule} 各级子模块的读取方法均登记到所属存储的树中。
  * 子模块键仅在父模块上查找，不作为额外前缀或路径段。没有默认前缀。
  * {@link Module#has}、{@link Module#get} 和 {@link Module#release}
- * 继续只接受注册键。相同注册键的读取、烘焙和直接访问共用当前范围内的同一个句柄。
+ * 只查询本级直属注册键。先取 {@link CommandSystemFiles#KEY} 再向文件系统查询具体来源。
+ * 本表的文件操作直接委托给同一绑定的文件系统，不需要调用方手工解析前缀。
+ * 同一来源的读取、烘焙和直接访问共用当前范围内的同一个句柄。
  *
- * <p>每个文件数据库通过自己的注册键提供读取入口。例如
+ * <p>每个公开文件来源通过自己的注册键提供读取入口。例如
  * {@code readFile("CustomGuiSetting:pages/main.html", dirty)} 由 CustomGuiSetting 读取
  * {@code config/command_system/custom_gui_setting/pages/main.html}。磁盘文件根下任意深度的普通文件
  * 均可直接取得原文，无需为每个子目录或文件登记处理方法。下属模块沿用所属系统的前缀。
@@ -50,23 +55,18 @@ import java.util.function.Supplier;
  * 只传具体键和原始业务参数。服务端按完整路径匹配后检查公开范围，再绑定路径参数。
  * 不要求客户端登记对应的本地存储。
  *
- * <p>Database 独立管理 {@code config/command_system/}。即使没有文件注册项，通用初始化也会
- * 建立项目根。该目录只用于组织存储，不提供统一的读取或枚举入口。
- * 按各端胜出注册项的 {@link RegistrationPath} 和内建缓存
- * 声明，从父到子准备固定目录。数据库初始化也会补齐本表的目录，
- * 保留已有内容，再更新初始化快照和已有句柄。无法创建目录或同名文件占用路径时初始化失败。
- * 准备目录不要求打开世界、绑定账号或创建存储。登记、初始化、查询进度和取得缓存均不会
+ * <p>主表初始化时先创建并初始化 {@link CommandSystemFiles}，由它准备项目目录和固定子目录。
+ * 目录就绪后再安装默认页面、扫描控制包并更新已有业务句柄。目录准备不依赖世界或账号，
+ * 也不构造文件处理项。重复初始化只补缺，路径冲突或无法创建时拒绝本次初始化。
+ * 登记、初始化、查询进度和取得缓存均不会
  * 为烘焙创建存储。只有实际访问使某个存储产生新实例且首次初始化成功，才触发该实例的
  * 独立 {@link Bake} 方法及启用预热的文件处理方法。并发首次访问只创建一个可用实例，只触发一轮。
  *
- * <p>所有存储均按需加载。首次访问通过权限和类型检查后，按注册键原子取得或
+ * <p>其余业务存储按需加载。首次访问通过权限和类型检查后，按注册键原子取得或
  * 创建句柄，新句柄先接收最近一次成功的初始化快照。检查和释放不补建存储，
  * 释放未加载的实例返回 false。进行中的异步调用持有句柄直至实际工作结束。
  */
 public interface DatabaseRegistry extends Module, FileSource {
-    /** Database 在宿主配置目录下持有的物理目录名，不参与文件键分派。 */
-    String PROJECT_FOLDER = "command_system";
-
     /**
      * 当前数据库范围的内建缓存。实例烘焙和日常读取取得同一缓存，不能独立注册或释放。
      * 缓存及其来源不得跨绑定使用。切号或断连后旧任务不能向新的绑定交付结果。
@@ -99,8 +99,8 @@ public interface DatabaseRegistry extends Module, FileSource {
      * 注册桥按本端胜出的 {@link RegisterDatabase} 类登记一次。用扫描元数据校验并索引
      * {@link Bake} 和 {@link DataGetter} 声明，自动登记的读取函数延迟解析目标方法。
      * 登记期间不调用类型提供方，不创建句柄或实例。需要判断接口或创建句柄时只解析目标类型。
-     * 对实现 {@link FileSource} 的胜出类，按模块登记唯一的 {@link DataGetter.File}，
-     * 延迟绑定其 {@link FileSource#readFile}，无需逐个登记路径。注册桥不自动生成远端文件访问能力。
+     * 文件系统的下属项由 {@link RegisterFileMethod} 装配。每个公开来源只绑定一个
+     * {@link DataGetter.File} 入口，文件系统本身不导出前缀。注册桥不生成远端文件访问能力。
      * 控制包传输由数据库宿主绑定到当前选包或独立授权的预览。登记来源不会自动打开预览。
      *
      * @param key 存储类的注册键

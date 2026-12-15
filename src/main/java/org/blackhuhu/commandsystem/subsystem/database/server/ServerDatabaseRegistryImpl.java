@@ -3,14 +3,15 @@ package org.blackhuhu.commandsystem.subsystem.database.server;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog;
-import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.PackIndex;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
+import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -21,9 +22,11 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 每个服务端一张主表。调用入口捕获绑定版本，异步返回时仍使用同一份授权。 */
 public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl implements ServerDatabaseRegistry.Host {
@@ -191,7 +194,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     /** 仅在真实连接所在的服务端线程调用。先验证清单和绑定，再创建首个账号。 */
     void choose(Binding expected, PackIndex index, String key, DataObject empty) {
         checkOwner();
-        if (!has(ControlPack.KEY, ControlPack.class)) throw new SecurityException("未安装控制包模块");
+        if (!files().has(ControlPack.KEY, ControlPack.class)) throw new SecurityException("未安装控制包模块");
         UUID player = expected.player();
         Pack selected;
         Storage storage;
@@ -201,7 +204,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             UUID id = expected.account();
             if (id == null) {
                 id = UUID.randomUUID();
-                var created = empty.with(PLAYER_ID, player).with(ACCOUNT_ID, id).with(ControlPack.ACCOUNT_FIELD, key);
+                var created = DataObjectContents.readOnly(empty.with(PLAYER_ID, player).with(ACCOUNT_ID, id).with(ControlPack.ACCOUNT_FIELD, key));
                 accounts.byAccount.put(id, created);
                 accounts.byPlayer.put(player, created);
                 accounts.epochs.put(player, 1L);
@@ -211,7 +214,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             storage = accounts.stores.get(id);
         }
         selected.apply(storage);
-        var module = forPlayer(player).get(ControlPack.KEY, ControlPack.class).orElseThrow();
+        var module = filesOf(forPlayer(player)).get(ControlPack.KEY, ControlPack.class).orElseThrow();
         if (module.currentKey().filter(key::equals).isEmpty()) throw new IllegalStateException("选包加载失败");
     }
 
@@ -358,6 +361,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
     private void writeAccount(UUID accountId, DataObject account, boolean restoring) {
         Objects.requireNonNull(accountId);
+        account = DataObjectContents.readOnly(account);
         UUID player;
         try {
             if (!accountId.equals(account.get(ACCOUNT_ID, UUID.class))) {
@@ -417,6 +421,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         if (key == null ? current.values().containsKey(ControlPack.ACCOUNT_FIELD) : !key.equals(packKey(current))) {
             var updated = key == null ? current.without(ControlPack.ACCOUNT_FIELD)
                     : current.with(ControlPack.ACCOUNT_FIELD, key);
+            updated = DataObjectContents.readOnly(updated);
             accounts.byAccount.put(id, updated);
             accounts.byPlayer.put(player, updated);
             accounts.revision++;

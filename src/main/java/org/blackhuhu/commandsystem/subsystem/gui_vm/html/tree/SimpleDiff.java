@@ -7,6 +7,7 @@ import org.blackhuhu.commandsystem.api.sub_system.html.file.scope.CompiledTree;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.*;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.update.*;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_code_library.LuaCodePage;
+import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.auto_register.html.GuiPageLua;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.EmbeddedLua;
 import org.blackhuhu.commandsystem.subsystem.gui_vm.html.Publication;
@@ -61,7 +62,7 @@ final class SimpleDiff implements Diff {
             bind(job.root, main, main.mainTemplate(), submitted);
             return;
         }
-        if (job.previous.input != submitted) check(job.root);
+        if (job.previous.input != submitted || !submitted.stamp().same(job.previous.inputVersion)) check(job.root);
         for (var id : job.batch.sources) check(job.root.version.roots.get(id));
         if (refresh) {
             for (var doc : graph.files().values()) {
@@ -112,7 +113,8 @@ final class SimpleDiff implements Diff {
         var oldScript = root.lua();
         var oldTemplate = root.template();
         var script = Objects.requireNonNull(code.get(file.path()), file.path());
-        boolean sameInput = root.input == input || root.input != null && root.input.values().equals(input.values());
+        boolean sameInput = root.input != null && root.input.stamp().same(root.inputVersion)
+                && (root.input == input || root.input.values().equals(input.values()));
         boolean reuse = oldScript instanceof GuiPageLua.Binding prior && prior.matches(file, script)
                 && (sameInput || file.parameterKeys().isEmpty());
         if (before == file && template == oldTemplate && sameInput && reuse
@@ -121,6 +123,7 @@ final class SimpleDiff implements Diff {
         root.version.touch(root.identity());
         root.registry = page.module();
         root.input = input;
+        root.inputVersion = input.stamp();
         root.file = file;
         if (before == null) index.register(root);
         root.bindTemplates(template, root.host == null ? null : root.host.declaration.content());
@@ -143,9 +146,18 @@ final class SimpleDiff implements Diff {
                 return null;
             });
         }
-        if (oldData == null || !oldData.values().equals(root.data.values())) root.dataStamp = Publication.revision();
+        var versions = new HashMap<String, Stamp>();
+        var committed = new HashSet<String>();
+        root.data.values().forEach((key, field) -> {
+            versions.put(key, field.stamp());
+            if (oldData != null && oldData.values().get(key) == field && !field.stamp().same(root.fieldVersions.get(key)))
+                committed.add(key);
+        });
+        root.fieldVersions = Map.copyOf(versions);
+        if (oldData == null || !committed.isEmpty() || !oldData.values().equals(root.data.values()))
+            root.dataStamp = Publication.revision();
         if (before == null) return;
-        if (oldData != root.data) index.data(root, oldData, root.data, this::mark);
+        if (oldData != root.data || !committed.isEmpty()) index.data(root, oldData, root.data, committed, this::mark);
         if (oldScript != root.lua()) for (var node : index.events(root)) mark(node, VALUE);
         if (before != file && !before.cssLists().equals(file.cssLists()))
             index.styles(root, before.cssLists(), file.cssLists(), this::mark);

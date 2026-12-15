@@ -166,6 +166,8 @@ final class SimpleRenderRoot implements RenderRoot.Draft {
     private List<CssRuleList> styles = List.of();
     private HtmlLua script;
     DataObject input;
+    Stamp inputVersion;
+    Map<String, Stamp> fieldVersions = Map.of();
     final Set<SimpleRenderNode> boundaries = new LinkedHashSet<>();
     NotificationToken<LuaValueTable> subscription;
     Map<String, DataValue> local = Map.of();
@@ -210,6 +212,8 @@ final class SimpleRenderRoot implements RenderRoot.Draft {
         registry = source.registry;
         data = source.data;
         input = source.input;
+        inputVersion = source.inputVersion;
+        fieldVersions = source.fieldVersions;
         dataStamp = source.dataStamp;
         luaVersion = source.luaVersion;
         script = source.script;

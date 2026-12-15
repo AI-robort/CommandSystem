@@ -61,12 +61,6 @@ public final class AutoRegistryHandler {
         DATABASES.install(side, registry);
     }
 
-    /** 物理客户端同时准备集成服务端的声明，独立服扫描时已过滤客户端专用声明。 */
-    public static List<RegistrationPath> databaseDirectories() {
-        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
-        return DATABASES.directories();
-    }
-
     public static List<ServerControlPackCatalog.Registration> controlPackRegistrations() {
         if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
         return DATABASES.controlPackRegistrations();

@@ -5,8 +5,10 @@ import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
@@ -63,7 +65,7 @@ public final class DatabaseBridgeCheck {
         @Override public void unwatchFile(String key, DirtyMarkTransfer dirty) {}
     }
 
-    @Version("1") @RegisterDatabase(key = "files", side = Side.COMMON)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "files", side = Side.COMMON)
     private static final class UnusedFiles extends Files {
         @Bake @DataGetter(key = "docs/**/<name>.txt", side = Side.SERVER)
         private DataObject one(Snapshot file) { throw new AssertionError("未访问的来源不预热"); }
@@ -245,7 +247,7 @@ public final class DatabaseBridgeCheck {
         DataObject read(DataObject args) { return args; }
     }
 
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
     private static final class BadTemplate extends Files {
         @DataGetter(key = "valid.txt", side = Side.SERVER)
         DataObject valid(Snapshot file) { return initial; }
@@ -253,7 +255,7 @@ public final class DatabaseBridgeCheck {
         DataObject bad(Snapshot file) { return initial; }
     }
 
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
     private static final class BlankTemplate extends Files {
         @DataGetter(key = "  ", side = Side.SERVER)
         DataObject read(Snapshot file) { return initial; }
@@ -265,25 +267,25 @@ public final class DatabaseBridgeCheck {
         DataObject read(FileSource.Snapshot file) { return initial; }
     }
 
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.COMMON)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.COMMON)
     private static final class ExportProcessor extends Files {
         @DataGetter(key = "file.txt", side = Side.COMMON)
         DataObject read(Snapshot file) { return initial; }
     }
 
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
     private static final class StaticProcessor extends Files {
         @DataGetter(key = "file.txt", side = Side.SERVER)
         static DataObject read(Snapshot file) { throw new AssertionError(); }
     }
 
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
     private static final class AsyncProcessor extends Files {
         @DataGetter(key = "file.txt", side = Side.SERVER)
         CompletionStage<DataObject> read(Snapshot file) { return CompletableFuture.completedFuture(initial); }
     }
 
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
     private static final class WatchProcessor extends Files {
         @DataGetter(key = "file.txt", side = Side.SERVER)
         DataObject read(Snapshot file, DirtyMarkTransfer dirty) { return initial; }
@@ -303,7 +305,7 @@ public final class DatabaseBridgeCheck {
         DataObject other(DataObject args) { return args; }
     }
 
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
     private static final class DuplicateProcessor extends Files {
         @DataGetter(key = "docs/<file>.txt", side = Side.SERVER)
         DataObject file(Snapshot file) { return initial; }
@@ -311,7 +313,7 @@ public final class DatabaseBridgeCheck {
         DataObject business(DataObject args) { return args; }
     }
 
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
     private static final class ZeroVersion extends Files {
         @Bake(version = 0) @DataGetter(key = "file.txt", side = Side.SERVER)
         DataObject read(Snapshot file) { return initial; }
@@ -448,7 +450,7 @@ public final class DatabaseBridgeCheck {
     private static DatabaseMethodRegister scan(Dist dist, Class<?>... types) throws Exception {
         var bridge = new DatabaseMethodRegister();
         AutoRegistry.scan(VersionRegistrationCheck.read(types), dist, "test",
-                Map.of(RegisterDatabase.class.getName(), bridge));
+                Map.of(RegisterDatabase.class.getName(), bridge, RegisterFileMethod.class.getName(), bridge));
         return bridge;
     }
 

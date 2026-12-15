@@ -1,0 +1,166 @@
+// Gradle 8.8 --offline --no-configuration-cache -I src/test/gradle/drone-network-check.gradle runDroneNetworkCheck
+// 加 -PdroneClients=2 启用双客户端。临时服务端只允许本机连接，所有测试目录都在 build 下。
+allprojects {
+    afterEvaluate {
+        def clients = project.providers.gradleProperty('droneClients').getOrElse('1').toInteger()
+        if (clients != 1 && clients != 2) throw new GradleException('droneClients 只支持 1 或 2')
+        def pair = clients == 2
+        def output = layout.buildDirectory.dir("drone-network-check/${System.currentTimeMillis()}").get().asFile
+        def serverDir = new File(output, 'server')
+        def clientDir = new File(output, 'client')
+        def peerDir = new File(output, 'peer')
+        def peerReport = new File(output, 'peer.txt')
+        def ready = new File(output, 'ready.txt')
+        def serverReport = new File(output, 'server.txt')
+        def clientReport = new File(output, 'client.txt')
+        def probe = sourceSets.create('droneNetworkCheck') {
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.runtimeClasspath
+        }
+        neoForge.mods.named(project.mod_id) { sourceSet(probe) }
+        neoForge.runs.register('droneDedicated') {
+            server()
+            programArgument '--nogui'
+            sourceSet = probe
+            gameDirectory = serverDir
+            systemProperty 'commandsystem.dronePair', pair.toString()
+            systemProperty 'commandsystem.droneNetworkCheck', output.absolutePath
+            logLevel = org.slf4j.event.Level.INFO
+        }
+        neoForge.runs.register('droneNetworkCheck') {
+            client()
+            sourceSet = probe
+            gameDirectory = clientDir
+            if (pair) {
+                programArguments.addAll '--username', 'DroneEast'
+                systemProperty 'commandsystem.droneRole', 'EAST'
+            }
+            systemProperty 'commandsystem.droneNetworkCheck', output.absolutePath
+            logLevel = org.slf4j.event.Level.INFO
+        }
+
+        if (pair) {
+            neoForge.runs.register('dronePeer') {
+                client()
+                sourceSet = probe
+                gameDirectory = peerDir
+                programArguments.addAll '--username', 'DroneWest'
+                systemProperty 'commandsystem.droneRole', 'WEST'
+                systemProperty 'commandsystem.droneNetworkCheck', output.absolutePath
+                logLevel = org.slf4j.event.Level.INFO
+            }
+        }
+
+        // 复用 ModDevGradle 计算出的对应运行参数，服务端和第二个客户端都有自己的工作目录。
+        def launch = { String name, File dir, String log ->
+            def run = tasks.named(name).get()
+            def command = [run.javaLauncher.get().executablePath.asFile.absolutePath]
+            command.addAll(run.jvmArgs)
+            run.jvmArgumentProviders.each { command.addAll(it.asArguments()) }
+            command.addAll(['-classpath', run.classpathProvider.asPath, run.mainClass.get()])
+            command.addAll(run.args)
+            def launcher = new ProcessBuilder(command.collect { it.toString() }).directory(dir)
+            launcher.environment().putAll(run.environmentProperty.get())
+            launcher.redirectErrorStream(true).redirectOutput(new File(output, log)).start()
+        }
+        Process dedicated, peer
+        def stopServer = tasks.register('stopDroneNetworkServer') {
+            doLast {
+                if (dedicated == null) return
+                new File(output, 'stop').createNewFile()
+                def failed = []
+                [peer, dedicated].findAll { it != null }.each { process ->
+                    if (!process.waitFor(35, java.util.concurrent.TimeUnit.SECONDS)) {
+                        process.destroy()
+                        if (!process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly()
+                        failed.add(process.pid())
+                    } else if (process.exitValue() != 0) failed.add(process.pid())
+                }
+                if (failed) throw new GradleException("测试进程退出异常 ${failed}，检查 ${output}")
+            }
+        }
+        tasks.named('runDroneNetworkCheck') {
+            dependsOn 'prepareDroneDedicatedRun', 'droneNetworkCheckClasses'
+            if (pair) dependsOn "prepareDronePeerRun"
+            finalizedBy stopServer
+            doFirst {
+                logger.lifecycle('Drone TCP check: {}', output)
+                serverDir.mkdirs()
+                clientDir.mkdirs()
+                def local = java.net.InetAddress.getByName('127.0.0.1')
+                int port = new java.net.ServerSocket(0, 1, local).withCloseable { it.localPort }
+                new File(serverDir, 'server.properties').setText("""server-ip=127.0.0.1
+server-port=$port
+online-mode=false
+enforce-secure-profile=false
+enable-query=false
+enable-rcon=false
+max-players=$clients
+view-distance=4
+simulation-distance=4
+level-type=minecraft\\:flat
+generator-settings={"layers":[{"height":1,"block":"minecraft:bedrock"},{"height":2,"block":"minecraft:dirt"},{"height":1,"block":"minecraft:grass_block"}],"biome":"minecraft:plains","features":false,"lakes":false}
+level-seed=733
+generate-structures=false
+gamemode=creative
+difficulty=peaceful
+spawn-protection=0
+""", 'UTF-8')
+                // 只有独立服安装此包，客户端不应看到它，也不应收到规则文件。
+                def ai = new File(serverDir, 'config/command_system/custom/ai_only')
+                new File(ai, 'server').mkdirs()
+                new File(ai, 'pack.json').setText('{}', 'UTF-8')
+                new File(ai, 'server/rules.lua').setText('return {}', 'UTF-8')
+                new File(clientDir, 'options.txt').setText(
+                    'onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:4\nsimulationDistance:5\nmaxFps:60\nguiScale:2\n',
+                    'UTF-8')
+
+                dedicated = launch('runDroneDedicated', serverDir, 'server-console.log')
+                logger.lifecycle('Dedicated server PID {} at 127.0.0.1:{}', dedicated.pid(), port)
+                long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(120)
+                while (!ready.isFile() && dedicated.alive && System.nanoTime() < end) Thread.sleep(200)
+                if (!ready.isFile() || !dedicated.alive) {
+                    throw new GradleException("独立服没有正常启动，检查 ${output}/server-console.log")
+                }
+                if (pair) {
+                    peerDir.mkdirs()
+                    new File(peerDir, 'options.txt').bytes = new File(clientDir, 'options.txt').bytes
+                    peer = launch('runDronePeer', peerDir, 'peer-console.log')
+                    logger.lifecycle('Second client PID {}', peer.pid())
+                }
+            }
+            doLast {
+                if (pair && !peer.waitFor(80, java.util.concurrent.TimeUnit.SECONDS))
+                    throw new GradleException("第二客户端未按时完成")
+                def reports = pair ? [serverReport, clientReport, peerReport] : [serverReport, clientReport]
+                reports.each { report ->
+                    if (!report.isFile() || report.readLines('UTF-8').last() != 'PASS') {
+                        throw new GradleException("独立服测试未通过，检查 $report")
+                    }
+                }
+                def serverLines = serverReport.readLines('UTF-8')
+                def clientLines = clientReport.readLines('UTF-8')
+                if (pair) {
+                    def byRole = [EAST: clientLines, WEST: peerReport.readLines('UTF-8')]
+                    def spawns = serverLines.findAll { it.startsWith('SPAWN ') }
+                    if (spawns.size() != 4) throw new GradleException("两个区域的实体生成记录不完整")
+                    spawns.each { line ->
+                        def role = line.split(' ')[1]
+                        def uuid = line.split('uuid=').last()
+                        if (!byRole[role].any { it.startsWith('SEEN ') && it.contains(uuid) } ||
+                                byRole[role == 'EAST' ? 'WEST' : 'EAST'].any { it.contains(uuid) })
+                            throw new GradleException("实体记录与观察者不匹配 " + line)
+                    }
+                    logger.lifecycle('Drone dual TCP check passed: {}', output)
+                    return
+                }
+                def cow = serverLines.find { it.startsWith('REMOTE ') }.split('cow=').last()
+                def rendered = clientLines.findAll { it.startsWith('REMOTE ') || it.startsWith('RESUME ') }
+                if (rendered.size() != 2 || !rendered.every { it.contains("renderedCow=" + cow) }) {
+                    throw new GradleException("首帧和恢复后的实体与独立服不一致")
+                }
+                logger.lifecycle('Drone TCP check passed: {}', output)
+            }
+        }
+    }
+}

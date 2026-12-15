@@ -4,7 +4,9 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
+import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -19,8 +21,14 @@ import java.util.Optional;
 
 /** 正式选包的客户端文件。只解析有序 JSON，键名和手势由 GuiVM 在本地装配。 */
 @Version("1.0.0")
-@RegisterFileMethod(parent = ControlPack.KEY, key = "keybindings", folder = "drone_selector", side = Side.CLIENT)
+@RegisterFileMethod(parent = ControlPack.KEY, key = "keybindings", side = Side.CLIENT)
 public final class KeyBindingsFile implements Module {
+    public static final class Layout implements FileRegistration {
+        @Override public RegistrationPath directory(RegistrationPath parent) {
+            return new RegistrationPath(parent, "drone_selector");
+        }
+    }
+
     @Bake(preload = false, persistent = false)
     @DataGetter(key = "keybindings.json", side = Side.CLIENT)
     private DataObject read(FileSource.Snapshot file) {

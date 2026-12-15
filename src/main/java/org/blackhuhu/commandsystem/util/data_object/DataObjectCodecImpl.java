@@ -77,7 +77,10 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
         if (object == null) {
             throw new IllegalArgumentException("对象不能为空");
         }
-        return write(limits.objectBytes(), out -> new Traversal().writeObject(out, object, 1));
+        var version = object.stamp();
+        byte[] bytes = write(limits.objectBytes(), out -> new Traversal().writeObject(out, object, 1));
+        if (!version.same(object.stamp())) throw new java.util.ConcurrentModificationException("编码期间数据更新");
+        return bytes;
     }
 
     byte[] encodeList(List<DataValue> list) {
@@ -162,9 +165,10 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
 
         /** 父容器已计算字段或列表项本身。复用整棵子树时还需扣除内部的字段和列表项。 */
         void embedded(DataValue value, int depth) {
-            if (DataTypes.OBJECT.equals(value.type())) {
+            if (value instanceof DataValueImpl local && !local.hasJava()) return;
+            if (DataTypes.OBJECT.equals(DataCodecRegistryImpl.shape(value))) {
                 writeObject(null, registry.object(value), depth);
-            } else if (DataTypes.LIST.equals(value.type())) {
+            } else if (DataTypes.LIST.equals(DataCodecRegistryImpl.shape(value))) {
                 writeList(null, registry.list(value), depth);
             }
         }
@@ -203,7 +207,11 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
                 if (out != null) {
                     writeText(out, field.getKey());
                 }
-                writeValue(out, field.getValue(), depth);
+                try {
+                    writeValue(out, field.getValue(), depth);
+                } catch (IllegalArgumentException failure) {
+                    throw new IllegalArgumentException(field.getKey() + " → 二进制 " + failure.getMessage(), failure);
+                }
             }
         }
 
@@ -212,8 +220,12 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
             if (out != null) {
                 out.writeInt(list.size());
             }
-            for (DataValue value : list) {
-                writeValue(out, value, depth);
+            for (int index = 0; index < list.size(); index++) {
+                try {
+                    writeValue(out, list.get(index), depth);
+                } catch (IllegalArgumentException failure) {
+                    throw new IllegalArgumentException("[" + index + "] → 二进制 " + failure.getMessage(), failure);
+                }
             }
         }
 
@@ -221,33 +233,25 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
             if (value == null) {
                 throw new IllegalArgumentException("字段和列表元素必须使用显式空值");
             }
+            if (out == null) {
+                embedded(value, depth + 1);
+                return;
+            }
             DataType type = value.type();
             DataCodecRegistryImpl.checkType(type);
-            int start = 0;
-            if (out != null) {
-                writeText(out, type.id());
-                out.writeInt(type.version()).writeInt(0);
-                start = out.writerIndex();
+            writeText(out, type.id());
+            out.writeInt(type.version());
+            // 同一份子容器字节可在多个对象间复用，仍按目标协议核对累计深度和元素数。
+            if (DataTypes.OBJECT.equals(type) || DataTypes.LIST.equals(type)) {
+                if (value instanceof DataValueImpl field && !field.hasJava()) field.javaValue();
+                embedded(value, depth + 1);
             }
-            // 所有子容器共用输出缓冲区。回填长度，避免逐层生成重复的子树字节数组。
-            if (DataTypes.OBJECT.equals(type)) {
-                writeObject(out, registry.object(value), depth + 1);
-            } else if (DataTypes.LIST.equals(type)) {
-                writeList(out, registry.list(value), depth + 1);
-            } else if (out != null) {
-                byte[] bytes = value.bytes();
-                if (bytes.length > limits.valueBytes() || DataTypes.NULL.equals(type) && bytes.length != 0) {
-                    throw new IllegalArgumentException("标量长度非法");
-                }
-                out.writeBytes(bytes);
+            byte[] bytes = value.bytes();
+            if (bytes.length > limits.valueBytes() || DataTypes.NULL.equals(type) && bytes.length != 0
+                    || DataTypes.OBJECT.equals(type) && bytes.length > limits.objectBytes()) {
+                throw new IllegalArgumentException("字段长度非法");
             }
-            if (out != null) {
-                int size = out.writerIndex() - start;
-                if (size > limits.valueBytes() || DataTypes.OBJECT.equals(type) && size > limits.objectBytes()) {
-                    throw new IllegalArgumentException("容器超过字节限额");
-                }
-                out.setInt(start - Integer.BYTES, size);
-            }
+            out.writeInt(bytes.length).writeBytes(bytes);
         }
 
         private DataObject readObject(ByteBuf in, int depth) {
@@ -286,7 +290,7 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
             if (DataTypes.OBJECT.equals(type) || DataTypes.LIST.equals(type)) {
                 Object parsed = DataTypes.OBJECT.equals(type) ? readObject(body, depth + 1) : readList(body, depth + 1);
                 requireEnd(body);
-                return registry.container(type, null, parsed);
+                return registry.container(type, ByteBufUtil.getBytes(body, 0, body.capacity()), parsed);
             }
             if (DataTypes.NULL.equals(type) && body.isReadable()) {
                 throw new IllegalArgumentException("显式空值不能携带内容");

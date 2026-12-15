@@ -1,10 +1,12 @@
 package org.blackhuhu.commandsystem.subsystem.database.cache;
 
 import com.google.common.collect.MapMaker;
-import org.blackhuhu.commandsystem.api.database.RegistrationPath;
+import net.neoforged.neoforge.common.util.Lazy;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.CacheFiles;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+import org.blackhuhu.commandsystem.auto_register.command_system.CacheFilesImpl;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 
 import java.io.IOException;
@@ -24,35 +26,21 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /** 当前数据库范围的缓存。文件目录由上层按端、存档和账号隔离。 */
 public final class CacheImpl implements Cache, AutoCloseable {
-    /** 缓存是数据库内建项，不要求业务模块注册，也不为建目录创建缓存实例。 */
-    public static final class Directories extends RegistrationPath {
-        public static final String ROOT = "cache";
-        public static final Directories INSTANCE = new Directories();
-        public final RegistrationPath local = new RegistrationPath(this, "local");
-        public final RegistrationPath client = new RegistrationPath(this, "client");
-        public final RegistrationPath server = new RegistrationPath(this, "server");
-
-        private Directories() { super(null, ROOT); }
-
-        @Override public List<RegistrationPath> directories() {
-            return List.of(local, client, server);
-        }
-    }
-
     private static final Object RAW = new Object();
     private static final Runnable SILENT = () -> {};
     private static final BooleanSupplier ALWAYS = () -> true;
 
     // weakKeys 按对象身份比较。已完成的任务只保存结果，不反向持有来源或烘焙器。
     private final ConcurrentMap<Source<?>, Versions> sources = new MapMaker().weakKeys().makeMap();
-    private final ConcurrentMap<Path, Work<?>> products = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Work<?>> products = new ConcurrentHashMap<>();
     private final Map<Thread, CompletableFuture<?>> requests = new ConcurrentHashMap<>();
     private final Map<String, List<Part>> batches = new HashMap<>();
     private final BakeMonitor monitor = new BakeMonitor();
-    private final Path directory;
+    private final Lazy<CacheFiles> files;
     private volatile boolean closed;
 
     public CacheImpl() {
@@ -60,7 +48,11 @@ public final class CacheImpl implements Cache, AutoCloseable {
     }
 
     public CacheImpl(Path directory) {
-        this.directory = directory.toAbsolutePath().normalize();
+        this(() -> new CacheFilesImpl(directory));
+    }
+
+    public CacheImpl(Supplier<CacheFiles> factory) {
+        files = Lazy.of(factory);
     }
 
     public boolean isClosed() {
@@ -146,10 +138,10 @@ public final class CacheImpl implements Cache, AutoCloseable {
                              BooleanSupplier valid, BakeMonitor.Batch owner) throws Exception {
         Entries entries = versions(source);
         T result = share(entries.tasks, baker, onMiss, valid, work -> {
-            ProductFile<T> file = ProductFile.forRequest(directory, source, entries.stamp, baker);
+            ProductFile<T> file = ProductFile.forRequest(files, source, entries.stamp, baker);
             if (file == null) return calculate(source, entries, baker, work, valid, owner);
             // 不同模块实例可指向同一磁盘产物。在途只计算一次，落盘后释放此处的强引用。
-            T value = share(products, file.path(), work::miss, valid, pending -> {
+            T value = share(products, file.id(), work::miss, valid, pending -> {
                 T saved = file.read();
                 if (saved != null) {
                     verify(source, entries, valid);

@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 验证服务端账号隔离、惰性实例和经过对象编解码的双向订阅。无需启动游戏。 */
 public final class DatabaseCheck {
@@ -217,8 +218,11 @@ public final class DatabaseCheck {
         check(server.account(a).isEmpty() && server.accountByPlayer(player).isEmpty(), "写入失败应保留两个索引");
         server.putAccount(a, first);
         server.putAccount(b, account(player, b));
-        check(server.account(a).orElseThrow() == first && server.accountByPlayer(player).orElseThrow() == first,
+        check(server.account(a).orElseThrow() == server.accountByPlayer(player).orElseThrow()
+                && server.account(a).orElseThrow().revision().equals(first.revision()),
                 "新建第二个账号不切号，两个索引仍指向同一份资料");
+        reject(UnsupportedOperationException.class, () -> server.account(a).orElseThrow()
+                .get("playerId").orElseThrow().commitJava(other));
         reject(IllegalArgumentException.class, () -> server.putAccount(a, account(other, a)));
         reject(IllegalArgumentException.class, () -> server.bindAccount(other, a));
         var bound = server.forPlayer(player);
@@ -237,7 +241,8 @@ public final class DatabaseCheck {
         var updated = first.with("title", "更新资料");
         server.putAccount(a, updated);
         server.bindAccount(player, a);
-        check(bound.account() == updated && server.accountByPlayer(player).orElseThrow() == updated
+        check(bound.account() == server.accountByPlayer(player).orElseThrow()
+                && bound.account().revision().equals(updated.revision())
                 && role(bound) == original, "刷新资料和重复选中当前账号不会使绑定或存储失效");
         check(result(bound.read("role:id", EMPTY)).values().size() == 1, "读取函数的业务参数不含账号资料");
         var waiting = bound.read("role:wait", EMPTY);
@@ -344,7 +349,7 @@ public final class DatabaseCheck {
             client.registerProxy("role:armor", true);
             client.registerProxy("role:wait", false);
             client.registerProxy("role:id", false);
-            client.registerDatabaseMethod(ControlPack.KEY, () -> ControlPackImpl.class);
+            client.registerFileSource(ControlPack.KEY, () -> ControlPackImpl.class);
             client.init(EMPTY);
             pump();
         }
@@ -449,7 +454,7 @@ public final class DatabaseCheck {
                 var first = client.read("role:01/health", args, a);
                 var packet = CODEC.decode(link.toServer.getFirst());
                 check(packet.getString("key").equals("role:01/health")
-                        && packet.getObject("args").values().equals(args.values()), "代理只传具体路径和原始参数");
+                        && java.util.Arrays.equals(CODEC.encode(packet.getObject("args")), CODEC.encode(args)), "代理只传具体路径和原始参数");
                 var second = client.read("role:02/health", args, b);
                 var repeated = client.read("role:01/health", args, a);
                 link.pump();
@@ -509,14 +514,14 @@ public final class DatabaseCheck {
     }
 
     private static Optional<String> pack(DatabaseRegistry database) {
-        return database.get(ControlPack.KEY, ControlPack.class).orElseThrow().currentKey();
+        return filesOf(database).get(ControlPack.KEY, ControlPack.class).orElseThrow().currentKey();
     }
 
     /** 账号标签和控制包代次相互独立。模拟合并更新和同一连接内迟到的旧消息。 */
     private static void packBindings() {
         try (var packs = new PackFixtures("A", "B", "C", "D"); var server = new ServerDatabaseRegistryImpl()) {
             packs.install(server);
-            server.registerDatabaseMethod(ControlPack.KEY, () -> ControlPackImpl.class);
+            server.registerFileSource(ControlPack.KEY, () -> ControlPackImpl.class);
             register(server);
             server.exposeCommon("role:health");
             server.exposeCommon("role:wait");

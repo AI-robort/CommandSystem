@@ -298,7 +298,9 @@ public final class HtmlGameCheck implements AutoCloseable {
                     generation = root.generation();
                     var store = DatabaseNetwork.client().get("html", RenderLayerStore.class).orElseThrow();
                     var current = store.read(context, null).orElseThrow();
-                    page.submit(current.with("label", "only-one"));
+                    current.get("label").orElseThrow().commitJava("only-one");
+                    check(page.dataDirty().isDirty(), "原地提交没有通知当前页面");
+                    log.accept("DATA_COMMIT field=label dirty=true sameObject=true");
                 }
                 case 12 -> {
                     if (!"only-one".equals(label.values().get("text"))) return false;

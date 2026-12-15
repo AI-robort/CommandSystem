@@ -6,8 +6,10 @@ import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -33,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 真实扫描文件处理声明，在同一个临时游戏目录中先后启动两个独立数据库。 */
 public final class PatternGetterCheck {
@@ -131,7 +134,7 @@ public final class PatternGetterCheck {
         }
     }
 
-    @Version("1") @RegisterDatabase(key = "asset", side = Side.CLIENT)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "asset", side = Side.CLIENT)
     private static final class Source implements Module, FileSource.Indexed {
         private final Cache cache = currentCache;
         private final Map<String, Asset> files = new ConcurrentHashMap<>();
@@ -232,13 +235,13 @@ public final class PatternGetterCheck {
         int before = CREATED.get();
         var bridge = new DatabaseMethodRegister();
         AutoRegistry.scan(VersionRegistrationCheck.read(Source.class), Dist.CLIENT, "test",
-                Map.of(RegisterDatabase.class.getName(), bridge));
+                Map.of(RegisterDatabase.class.getName(), bridge, RegisterFileMethod.class.getName(), bridge));
         try (var db = new DatabaseRegistryImpl()) {
             bridge.install(Side.CLIENT, db);
             db.init(EMPTY);
             currentCache = db.cache();
             check(CREATED.get() == before && db.bakeProgress("asset").isEmpty(), "登记和初始化不构造来源");
-            var source = (Source) db.get("asset", FileSource.class).orElseThrow();
+            var source = (Source) filesOf(db).get("asset", FileSource.class).orElseThrow();
             check(source.warmed.await(10, TimeUnit.SECONDS), "首次就绪未完成两个匹配文件的预热");
             int misses = reopened ? 0 : 1;
             var main = source.files.get(MAIN);

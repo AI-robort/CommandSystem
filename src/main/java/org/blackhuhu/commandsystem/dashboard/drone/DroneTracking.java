@@ -25,6 +25,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.blackhuhu.commandsystem.dashboard.drone.DroneSignal.Action.*;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /**
  * 每个服务端连接一个观察中心。只替换发块和实体可见性的原点，
@@ -88,7 +89,7 @@ public final class DroneTracking {
             }
             var db = server.forPlayer(player.getUUID());
             var pack = db.fileRoot(ControlPack.KEY);
-            if (!pack.available() || db.get(ControlPack.KEY, ControlPack.class).orElseThrow()
+            if (!pack.available() || filesOf(db).get(ControlPack.KEY, ControlPack.class).orElseThrow()
                     .currentKey().filter(signal.pack()::equals).isEmpty()) {
                 player.connection.send(signal.with(CLOSE));
                 return;

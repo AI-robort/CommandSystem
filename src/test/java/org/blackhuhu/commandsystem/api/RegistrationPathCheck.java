@@ -9,6 +9,8 @@ import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -21,21 +23,33 @@ import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 真实注解扫描，刻意打乱父子顺序，在临时游戏目录检查目录继承与句柄生命周期。 */
 public final class RegistrationPathCheck {
     private static final List<String> calls = new ArrayList<>();
     private static final CompletableFuture<DataObject> gate = new CompletableFuture<>();
 
-    @Version("1") @RegisterDatabase(key = LocalFiles.KEY, folder = "design", folders = {"icons", "styles"}, side = Side.COMMON)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = LocalFiles.KEY, side = Side.COMMON)
     public static final class LocalFiles extends FileDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "design") {
+                    @Override public java.util.List<RegistrationPath> directories() {
+                        return java.util.List.of(
+                            new RegistrationPath(this, "icons"),
+                            new RegistrationPath(this, "styles"));
+                    }
+                };
+            }
+        }
+
         static final String KEY = "localUI";
     }
 
@@ -48,17 +62,46 @@ public final class RegistrationPathCheck {
         public void saveOnRelease() { calls.add("-" + getClass().getSimpleName()); }
     }
 
-    @Version("1") @RegisterFileMethod(parent = "localUI", key = "ui", side = Side.COMMON, folder = "obsolete")
-    public static final class Old extends Base {}
+    @Version("1") @RegisterFileMethod(parent = "localUI", key = "ui", side = Side.COMMON)
+    public static final class Old extends Base {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "obsolete");
+            }
+        }
+    }
 
-    @Version("2") @RegisterFileMethod(parent = "localUI", key = "ui", side = Side.COMMON, folder = "panels", folders = {"presets"})
-    public static final class Ui extends Base {}
+    @Version("2") @RegisterFileMethod(parent = "localUI", key = "ui", side = Side.COMMON)
+    public static final class Ui extends Base {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "panels") {
+                    @Override public java.util.List<RegistrationPath> directories() {
+                        return java.util.List.of(
+                            new RegistrationPath(this, "presets"));
+                    }
+                };
+            }
+        }
+    }
 
-    @Version("1") @RegisterFileMethod(parent = "localUI:ui", key = "skin", side = Side.COMMON, folder = "themes")
-    public static final class Skin extends Base {}
+    @Version("1") @RegisterFileMethod(parent = "localUI:ui", key = "skin", side = Side.COMMON)
+    public static final class Skin extends Base {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "themes");
+            }
+        }
+    }
 
-    @Version("1") @RegisterFileMethod(parent = "localUI:skin", key = "entry", side = Side.COMMON, folder = "blue")
+    @Version("1") @RegisterFileMethod(parent = "localUI:skin", key = "entry", side = Side.COMMON)
     public static final class Entry extends Base {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "blue");
+            }
+        }
+
         @DataGetter(key = "<name>.txt", side = Side.CLIENT)
         @Bake(preload = false, persistent = false)
         DataObject file(FileSource.Snapshot source) { return empty.with("content", new String(source.bytes(), UTF_8)); }
@@ -67,30 +110,58 @@ public final class RegistrationPathCheck {
         CompletionStage<DataObject> waitForRelease(DataObject args) { return gate; }
     }
 
-    @Version("1") @RegisterFileMethod(parent = "localUI:ui", key = "redirect", side = Side.CLIENT, folder = "icons")
+    @Version("1") @RegisterFileMethod(parent = "localUI:ui", key = "redirect", side = Side.CLIENT)
     public static final class Redirect extends Base {
-        public static final class Layout extends RegistrationPath {
-            public Layout(RegistrationPath parent, String folder) { super(parent, folder); }
-            @Override public String rootPath() { return "design/shared/"; }
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "icons") {
+                    @Override public String rootPath() { return "design/shared/"; }
+                };
+            }
         }
+
         @DataGetter(key = "mark.txt", side = Side.CLIENT)
         DataObject file(FileSource.Snapshot source) { return empty.with("content", new String(source.bytes(), UTF_8)); }
     }
 
-    @Version("1") @RegisterFileMethod(parent = "controlPack", key = "ui", side = Side.COMMON, folder = "drone_selector")
-    public static final class PackUi extends Base {}
+    @Version("1") @RegisterFileMethod(parent = "controlPack", key = "ui", side = Side.COMMON)
+    public static final class PackUi extends Base {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "drone_selector");
+            }
+        }
+    }
 
-    @Version("1") @RegisterFileMethod(parent = "controlPack:ui", key = "folder", side = Side.COMMON, folder = "pages")
-    public static final class Pages extends Base {}
+    @Version("1") @RegisterFileMethod(parent = "controlPack:ui", key = "folder", side = Side.COMMON)
+    public static final class Pages extends Base {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "pages");
+            }
+        }
+    }
 
-    @Version("1") @RegisterFileMethod(parent = "localUI", key = "bad", side = Side.CLIENT, folder = "escape/sub")
-    public static final class Invalid extends Base {}
+    @Version("1") @RegisterFileMethod(parent = "localUI", key = "bad", side = Side.CLIENT)
+    public static final class Invalid extends Base {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "escape/sub");
+            }
+        }
+    }
 
     @Version("1") @RegisterFileMethod(parent = "localUI:unknown", key = "bad", side = Side.CLIENT)
     public static final class Missing extends Base {}
 
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.CLIENT, folder = "custom")
-    public static final class Reserved extends Base {}
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.CLIENT)
+    public static final class Reserved extends Base {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "custom");
+            }
+        }
+    }
 
     @Version("1") @RegisterFileMethod(parent = "localUI:b", key = "a", side = Side.CLIENT)
     public static final class A extends Base {}
@@ -100,20 +171,41 @@ public final class RegistrationPathCheck {
 
     @Version("1") @RegisterFileMethod(parent = "localUI", key = "bad", side = Side.CLIENT)
     public static final class Escape extends Base {
-        public static final class Layout extends RegistrationPath {
-            public Layout(RegistrationPath parent, String folder) { super(parent, folder); }
-            @Override public String rootPath() { return "design/../"; }
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "") {
+                    @Override public String rootPath() { return "design/../"; }
+                };
+            }
         }
     }
 
-    @Version("1") @RegisterDatabase(key = "noFolder", side = Side.CLIENT)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "noFolder", side = Side.CLIENT)
     public static final class NoFolder extends FileDatabase {}
 
-    @Version("1") @RegisterDatabase(key = "case", side = Side.CLIENT, folder = "DESIGN")
-    public static final class Collision extends FileDatabase {}
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "case", side = Side.CLIENT)
+    public static final class Collision extends FileDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "DESIGN");
+            }
+        }
+    }
 
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.CLIENT, folders = {"ok", "escape/sub"})
-    public static final class InvalidExtra extends Base {}
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.CLIENT)
+    public static final class InvalidExtra extends Base {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "") {
+                    @Override public java.util.List<RegistrationPath> directories() {
+                        return java.util.List.of(
+                            new RegistrationPath(this, "ok"),
+                            new RegistrationPath(this, "escape/sub"));
+                    }
+                };
+            }
+        }
+    }
 
     @Version("1") @RegisterFileMethod(key = "bad", parent = "absent", side = Side.CLIENT)
     public static final class MissingRoot extends Base {}
@@ -121,11 +213,14 @@ public final class RegistrationPathCheck {
     @Version("1") @RegisterFileMethod(key = "bad", parent = "localUI:ui:extra", side = Side.CLIENT)
     public static final class Malformed extends Base {}
 
-    @Version("1") @RegisterFileMethod(key = "bad", parent = "localUI", folder = "icons", side = Side.CLIENT)
+    @Version("1") @RegisterFileMethod(key = "bad", parent = "localUI", side = Side.CLIENT)
     public static final class Outside extends Base {
-        public static final class Layout extends RegistrationPath {
-            public Layout(RegistrationPath parent, String folder) { super(parent, folder); }
-            @Override public String rootPath() { return "other/"; }
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "icons") {
+                    @Override public String rootPath() { return "other/"; }
+                };
+            }
         }
     }
 
@@ -180,7 +275,7 @@ public final class RegistrationPathCheck {
                 check(db.read(key, empty).toCompletableFuture().get(10, TimeUnit.SECONDS)
                                 .getString("content").equals("leaf"), "继承目录未用于文件模板");
                 check(calls.equals(List.of("+Ui", "+Skin", "+Entry")), "加载顺序 " + calls);
-                var ui = db.get(LocalFiles.KEY, FileModule.class).orElseThrow();
+                var ui = filesOf(db).get(LocalFiles.KEY, FileModule.class).orElseThrow();
                 var stage = db.read("localUI:wait", empty);
                 check(!ui.release("ui"), "异步读取中不能释放上级");
                 gate.complete(empty);

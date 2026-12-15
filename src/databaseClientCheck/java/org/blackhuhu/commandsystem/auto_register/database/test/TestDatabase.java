@@ -11,6 +11,8 @@ import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.RegisterWebNodeFactory;
@@ -151,25 +153,71 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterDatabase(key = "localProbe", folder = "local_probe", folders = {"templates", "icons"}, side = Side.CLIENT)
-    public static final class LocalFiles extends FileDatabase {}
+    @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "serverStartup", side = Side.SERVER)
+    public static final class ServerStartup extends FileDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "server_startup");
+            }
+        }
+    }
 
     @Version("1")
-    @RegisterDatabase(key = "testFiles", folder = "test", side = Side.CLIENT)
-    public static final class ProbeFiles extends FileDatabase {}
+    @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "localProbe", side = Side.CLIENT)
+    public static final class LocalFiles extends FileDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "local_probe") {
+                    @Override public java.util.List<RegistrationPath> directories() {
+                        return java.util.List.of(
+                            new RegistrationPath(this, "templates"),
+                            new RegistrationPath(this, "icons"));
+                    }
+                };
+            }
+        }
+    }
 
     @Version("1")
-    @RegisterDatabase(key = "htmlProbe", folder = "html_probe", side = Side.CLIENT)
-    public static final class HtmlFiles extends FileDatabase {}
+    @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "testFiles", side = Side.CLIENT)
+    public static final class ProbeFiles extends FileDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "test");
+            }
+        }
+    }
 
     @Version("1")
-    @RegisterDatabase(key = "luaProbe", folder = "lua_probe", side = Side.COMMON)
-    public static final class LuaFiles extends FileDatabase {}
+    @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "htmlProbe", side = Side.CLIENT)
+    public static final class HtmlFiles extends FileDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "html_probe");
+            }
+        }
+    }
+
+    @Version("1")
+    @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "luaProbe", side = Side.COMMON)
+    public static final class LuaFiles extends FileDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "lua_probe");
+            }
+        }
+    }
 
     /** 两个根使用相同的子模块键和路径，分别验证业务参数和文件快照。 */
     @Version("1")
-    @RegisterFileMethod(parent = "localProbe", key = "probe", side = Side.CLIENT, folder = "checks")
+    @RegisterFileMethod(parent = "localProbe", key = "probe", side = Side.CLIENT)
     public static final class ConfigChild extends TestDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "checks");
+            }
+        }
+
         static final AtomicInteger created = new AtomicInteger();
         static final AtomicInteger saved = new AtomicInteger();
         final int instance = created.incrementAndGet();
@@ -181,8 +229,14 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterFileMethod(key = "nested", parent = "localProbe:probe", folder = "inner", side = Side.CLIENT)
+    @RegisterFileMethod(key = "nested", parent = "localProbe:probe", side = Side.CLIENT)
     public static final class Nested extends TestDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "inner");
+            }
+        }
+
         static final AtomicInteger created = new AtomicInteger();
 
         public Nested() {
@@ -195,14 +249,17 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterFileMethod(key = "idle", parent = "localProbe:probe", folder = "override", side = Side.CLIENT)
+    @RegisterFileMethod(key = "idle", parent = "localProbe:probe", side = Side.CLIENT)
     public static final class IdleChild extends TestDatabase {
-        static final AtomicInteger created = new AtomicInteger();
-
-        public static final class Paths extends RegistrationPath {
-            public Paths(RegistrationPath parent, String folder) { super(parent, folder); }
-            @Override public String rootPath() { return "local_probe/relocated/"; }
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "override") {
+                    @Override public String rootPath() { return "local_probe/relocated/"; }
+                };
+            }
         }
+
+        static final AtomicInteger created = new AtomicInteger();
 
         public IdleChild() { created.incrementAndGet(); }
 
@@ -211,8 +268,14 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterFileMethod(parent = "controlPack", key = "probe", side = Side.CLIENT, folder = "chain")
+    @RegisterFileMethod(parent = "controlPack", key = "probe", side = Side.CLIENT)
     public static final class PackChild extends TestDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "chain");
+            }
+        }
+
         static final AtomicInteger created = new AtomicInteger();
         final AtomicInteger calls = new AtomicInteger();
 
@@ -238,7 +301,7 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterDatabase(key = "test", side = Side.CLIENT)
+    @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "test", side = Side.CLIENT)
     public static final class Client extends TestDatabase implements FileSource.Indexed {
         private static final String PREFIX = "testFiles:";
         final Set<String> baked = ConcurrentHashMap.newKeySet();
@@ -292,7 +355,7 @@ public abstract class TestDatabase implements Module {
     }
 
     @Version("1")
-    @RegisterDatabase(key = "test", side = Side.SERVER, folder = "server_startup")
+    @RegisterDatabase(key = "test", side = Side.SERVER)
     public static final class Server extends TestDatabase {
         private final DirtyListeners listeners = new DirtyListeners();
         private volatile int health = 90;

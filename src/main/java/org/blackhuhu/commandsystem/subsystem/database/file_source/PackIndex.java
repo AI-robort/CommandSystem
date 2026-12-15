@@ -13,6 +13,7 @@ import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.Control
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog.Eligibility;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog.Registration;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
+import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 import org.blackhuhu.commandsystem.util.data_object.JsonData;
 import org.slf4j.Logger;
 
@@ -57,9 +58,9 @@ public final class PackIndex {
         }
         eligibility = Map.copyOf(states);
         // 只把玩家能看到的条目发往客户端，不传服务端注册模板、缺项信息或 AI 授权。
-        catalog = codec.builder().put("entries", packs.values().stream().filter(pack -> visible(pack.key)).map(pack ->
+        catalog = DataObjectContents.readOnly(codec.builder().put("entries", packs.values().stream().filter(pack -> visible(pack.key)).map(pack ->
                 codec.builder().put("key", pack.key).put("source", pack.source.name()).put("selectable", selectable(pack.key))
-                        .put("manifest", pack.manifest).build()).toList()).build();
+                        .put("manifest", pack.manifest).build()).toList()).build());
         codec.encode(catalog);
     }
 

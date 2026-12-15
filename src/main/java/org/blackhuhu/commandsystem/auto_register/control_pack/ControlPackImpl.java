@@ -1,7 +1,10 @@
 package org.blackhuhu.commandsystem.auto_register.control_pack;
 
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
-import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
+import org.blackhuhu.commandsystem.api.database.RegistrationPath;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -13,9 +16,20 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 @Version("1.0.0")
-@RegisterDatabase(key = ControlPack.KEY, side = Side.COMMON,
-        folders = {ControlPackCatalog.CUSTOM_ROOT, ControlPackCatalog.BUILTIN_ROOT})
+@RegisterFileMethod(parent = CommandSystemFiles.KEY, key = ControlPack.KEY, side = Side.COMMON)
 public final class ControlPackImpl extends FileDatabase implements ControlPack {
+    public static final class Layout implements FileRegistration {
+        @Override public RegistrationPath directory(RegistrationPath parent) {
+            return new RegistrationPath(parent, "") {
+                @Override public java.util.List<RegistrationPath> directories() {
+                    return java.util.List.of(
+                        new RegistrationPath(this, ControlPackCatalog.CUSTOM_ROOT),
+                        new RegistrationPath(this, ControlPackCatalog.BUILTIN_ROOT));
+                }
+            };
+        }
+    }
+
     public ControlPackImpl() {}
 
     private ControlPackImpl(Supplier<RootFiles> selected, DatabaseRegistry registry, Children children) {

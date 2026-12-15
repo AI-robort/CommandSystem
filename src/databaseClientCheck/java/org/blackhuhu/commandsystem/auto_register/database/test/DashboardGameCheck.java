@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 在独立测试世界使用已注册的按键打开真实 Screen。测试绘制方法只记录最终交付的文字和位置。 */
 public final class DashboardGameCheck {
@@ -139,7 +140,7 @@ public final class DashboardGameCheck {
         this.web = web;
         this.log = log;
         var database = DatabaseNetwork.client();
-        check(database.has(CustomGuiSettingFiles.KEY, FileModule.class)
+        check(filesOf(database).has(CustomGuiSettingFiles.KEY, FileModule.class)
                 && ControlPackScreen.PAGE.entryPath().equals("CustomGuiSetting:main.html"), "选包页面文件根或入口错误");
         // 保留单列首帧对齐、换行和滚动回归检查，双栏选包由 PackGameCheck 验证。
         for (var name : List.of("main.html", "theme.css")) {

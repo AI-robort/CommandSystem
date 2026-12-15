@@ -1,19 +1,28 @@
 package org.blackhuhu.commandsystem.api;
 
+import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLPaths;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.CacheFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+import org.blackhuhu.commandsystem.auto_register.command_system.CacheFilesImpl;
+import org.blackhuhu.commandsystem.auto_register.command_system.CommandSystemImpl;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.util.Side;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -22,6 +31,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -345,11 +355,20 @@ public final class CacheCheck {
         Path directory = game.resolve("config/command_system/cache");
         Path marker = directory.resolve("existing.txt");
         try (var database = new DatabaseRegistryImpl()) {
-            check(Files.notExists(directory), "登记前不创建缓存目录");
+            var bridge = new DatabaseMethodRegister();
+            AutoRegistry.scan(VersionRegistrationCheck.read(CommandSystemImpl.class, CacheFilesImpl.class),
+                    Dist.CLIENT, "commandsystem", Map.of(RegisterDatabase.class.getName(), bridge,
+                            RegisterFileMethod.class.getName(), bridge));
+            bridge.install(Side.CLIENT, database);
+            check(Files.notExists(directory), "登记阶段不能提前创建缓存目录");
             database.init(empty);
             check(Files.isDirectory(directory) && Files.isDirectory(directory.resolve("local"))
                     && Files.isDirectory(directory.resolve("client")) && Files.isDirectory(directory.resolve("server")),
                     "初始化应补齐缺失的父目录及固定缓存目录");
+            var files = database.get(CommandSystemFiles.KEY, CommandSystemFiles.class).orElseThrow();
+            check(!files.has(CacheFiles.KEY, CacheFiles.class), "普通调用者不能取得私有持久化模块");
+            check(database.readFile("cache:local/test.bake", null).toCompletableFuture().isCompletedExceptionally(),
+                    "cache 不能提供文件前缀");
             Files.delete(directory.resolve("client"));
             Files.writeString(marker, "keep");
             database.init(empty);

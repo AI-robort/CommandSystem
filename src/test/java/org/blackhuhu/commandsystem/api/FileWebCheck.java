@@ -3,12 +3,12 @@ package org.blackhuhu.commandsystem.api;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWebReader;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.ImportWebNode;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNode;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
-import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.auto_register.file_web.FileWebImpl;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
@@ -34,6 +34,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 用真实数据库和文件网检查调用方按根刷新。内存来源只交付文件快照和变更通知。 */
 public final class FileWebCheck {
@@ -166,13 +167,13 @@ public final class FileWebCheck {
 
     private FileWebCheck() {
         register(database);
-        files = (Source) database.get("raw", FileSource.class).orElseThrow();
+        files = (Source) filesOf(database).get("raw", FileSource.class).orElseThrow();
         web = database.get(FileWeb.KEY, FileWebReader.class).orElseThrow();
     }
 
     private void register(DatabaseRegistryImpl database) {
         database.registerDatabaseMethod(FileWeb.KEY, () -> FileWebImpl.class);
-        database.registerDatabaseMethod("raw", () -> Source.class);
+        database.registerFileSource("raw", () -> Source.class);
         database.attachFileWeb(new FileWebRuntime(suffix -> switch (suffix) {
             case "list" -> links;
             case "bin" -> binary;
@@ -550,7 +551,7 @@ public final class FileWebCheck {
             server.putAccount(a, data.with("playerId", player).with("accountId", a));
             server.putAccount(b, data.with("playerId", player).with("accountId", b));
             var original = server.forPlayer(player);
-            var source = (Source) original.get("raw", FileSource.class).orElseThrow();
+            var source = (Source) filesOf(original).get("raw", FileSource.class).orElseThrow();
             var old = original.get(FileWeb.KEY, FileWebReader.class).orElseThrow();
             var mark = new DirtyMarkTransfer();
             source.put("account.list", "old");

@@ -56,7 +56,7 @@ public final class AccountSavedDataCheck {
             second.forPlayer(player).fileRoot(ControlPack.KEY);
             throw new AssertionError("未注册的来源不应提供文件根");
         } catch (IllegalArgumentException expected) {}
-        second.registerDatabaseMethod(ControlPack.KEY, () -> ControlPackImpl.class);
+        second.registerFileSource(ControlPack.KEY, () -> ControlPackImpl.class);
         check(!loaded.isDirty());
         check(second.accountByPlayer(player).orElseThrow() == second.account(b).orElseThrow());
         check(second.forPlayer(player).account().getInt("level") == 21);

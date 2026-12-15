@@ -9,7 +9,7 @@ import java.util.OptionalInt;
 
 /**
  * 逻辑服务端的内存地形存储。通过 {@link RegisterDatabase} 声明
- * {@code key = TerrainView.KEY, side = Side.SERVER}，保留空的 {@code folder} 和 {@code folders}。
+ * {@code key = TerrainView.KEY, side = Side.SERVER}，按账号隔离。
  * 不创建地形目录，不写入账号存档或磁盘缓存，不提供文件来源、跨端读取或客户端实例。
  *
  * <p>在玩家当前绑定的账号库中调用 {@code database.get(TerrainView.KEY, TerrainView.class)}

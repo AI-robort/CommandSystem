@@ -15,6 +15,7 @@ import org.blackhuhu.commandsystem.api.sub_system.lua.lua_instance.UpdateResult;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_notification.NotificationToken;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_runtime.LuaRuntime;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_value.*;
+import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.squiddev.cobalt.LuaError;
 
 import java.util.*;
@@ -27,7 +28,10 @@ public final class EmbeddedLua implements AutoCloseable {
     private final LuaFileNode version;
     private final AtomicInteger owners;
     private volatile boolean closed;
-    private Map<String, DataValue> bound = Map.of();
+    private record Bound(DataValue field, Stamp version) {
+        boolean matches(DataValue next) { return version.same(field.stamp()) && field.equals(next); }
+    }
+    private Map<String, Bound> bound = Map.of();
 
     public static LuaRuntime runtime(LuaSession session) { return session.module.files(session); }
 
@@ -125,16 +129,17 @@ public final class EmbeddedLua implements AutoCloseable {
     /** 只允许显式开放的业务键从宿主写入，未改变的参数不会覆盖脚本自己的修改。 */
     public DataObject snapshot(DataObject data, Set<String> parameters) {
         if (!ref.runtime.executor().atBoundary(ref.runtime)) throw new IllegalStateException("读取需要 Lua 调度边界");
-        var fields = new HashMap<String, DataValue>();
+        var fields = new HashMap<String, Bound>();
         for (String key : parameters) {
             if (!version.image.valueKeys().contains(key)) throw new IllegalArgumentException("脚本未声明参数 " + key);
             var value = data.get(key).or(() -> data.get(key.toLowerCase(Locale.ROOT))).orElse(null);
-            if (value != null) fields.put(key, value);
+            if (value != null) fields.put(key, new Bound(value, value.stamp()));
         }
         try {
             for (var entry : fields.entrySet()) {
-                if (!entry.getValue().equals(bound.get(entry.getKey()))) {
-                    writes.put(entry.getKey(), HostValues.toLua(entry.getValue()));
+                var prior = bound.get(entry.getKey());
+                if (prior == null || !prior.matches(entry.getValue().field())) {
+                    writes.put(entry.getKey(), HostValues.toLua(entry.getValue().field()));
                 }
             }
             bound = Map.copyOf(fields);

@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.api.database.cache;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
+import org.blackhuhu.commandsystem.api.database.command_system.CacheFiles;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 
 import java.io.IOException;
@@ -10,8 +11,9 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * 数据库内建缓存，通过 {@link DatabaseRegistry#cache()} 取得，无须注册或按键查找。
- * 内存缓存随数据库释放。可持久化的烘焙成品保存在 {@code config/command_system/cache/}
- * 下对应范围的子目录中，可跨启动复用。该目录由数据库管理，不对普通文件读取开放。
+ * 内存缓存随数据库释放。只向文件系统中同名的 {@link CacheFiles} 委托持久化成品读写。
+ * 文件模块管理 {@code config/command_system/cache/} 下各范围的目录，不对普通文件读取开放。
+ * 内存复用、指纹、版本复核、在途任务与调度仍由本缓存负责。磁盘不可用时仍可使用内存缓存。
  * {@link Bake} 方法和普通读取共享同一缓存及同版的在途任务。
  *
  * <p>运行期按来源对象身份区分原始数据，按来源与烘焙器的对象身份组合区分产物。

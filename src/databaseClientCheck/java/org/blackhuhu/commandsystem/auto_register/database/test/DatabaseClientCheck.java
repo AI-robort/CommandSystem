@@ -49,6 +49,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 在专用单人世界验证真实登录、数据库载荷和文件通知。每个阶段在后续客户端 tick 检查异步结果。 */
 @EventBusSubscriber(modid = Commandsystem.MODID, value = Dist.CLIENT)
@@ -156,16 +157,17 @@ public final class DatabaseClientCheck {
                         "注册目录未继承上级、重写未生效或误建包内目录");
                 check(Files.isDirectory(project.resolve("local_probe/templates"))
                         && Files.isDirectory(project.resolve("local_probe/icons")) && Files.isDirectory(project.resolve("test")),
-                        "folders 或独立文件根未创建");
-                check(!client.has("command_system", Module.class) && client.has("CustomGuiSetting", FileModule.class)
-                        && client.has("shared", FileModule.class) && client.has("components", FileModule.class)
-                        && client.has("common", FileModule.class), "旧模块仍可用或独立根缺失");
+                        "附属目录或独立文件根未创建");
+                check(client.has("command_system", Module.class) && !client.has("CustomGuiSetting", FileModule.class)
+                        && filesOf(client).has("CustomGuiSetting", FileModule.class)
+                        && filesOf(client).has("shared", FileModule.class) && filesOf(client).has("components", FileModule.class)
+                        && filesOf(client).has("common", FileModule.class), "文件来源未归属 command_system");
                 check(TestDatabase.ConfigChild.created.get() == 0 && TestDatabase.Nested.created.get() == 0
                         && TestDatabase.IdleChild.created.get() == 0 && TestDatabase.PackChild.created.get() == 0,
                         "创建目录提前实例化了业务模块");
                 Files.writeString(project.resolve("local_probe/checks/inner/leaf.txt"), "nested", UTF_8);
                 log("DIRECTORY_TREE title=true inherited=local_probe/checks/inner override=local_probe/relocated/override extras=true oldRoot=false server=true lazy=true virtualPack=true");
-                check(client.has("test", FileSource.Indexed.class), "FML did not register test");
+                check(filesOf(client).has("test", FileSource.Indexed.class), "FML did not register test");
                 empty = AutoRegistryHandler.createDataObjects().builder().build();
                 root = DatabasePaths.root().resolve("test");
                 for (String path : EXPECTED) write(path, path);
@@ -231,12 +233,12 @@ public final class DatabaseClientCheck {
             case BIND -> {
                 if (client.accountTag() == null || !ACCOUNT.equals(client.accountTag().account())) return;
                 web = client.get(FileWeb.KEY, FileWebReader.class).orElseThrow();
-                check(client.get(ControlPack.KEY, ControlPack.class).orElseThrow().currentKey().isEmpty(),
+                check(filesOf(client).get(ControlPack.KEY, ControlPack.class).orElseThrow().currentKey().isEmpty(),
                         "unexpected control pack in fresh world");
                 check(client.get(ConstructionView.KEY, ConstructionView.class).orElseThrow().visible(null).isEmpty(),
                         "unexpected construction in fresh world");
                 // 在 test: 文件代理取得监听前，直接从业务路径触发父子链，再释放整个配置模块。
-                check(TestDatabase.ConfigChild.created.get() == 0 && !client.release("localProbe"),
+                check(TestDatabase.ConfigChild.created.get() == 0 && !filesOf(client).release("localProbe"),
                         "configuration loaded before first read");
                 pending = childRead = client.read("localProbe:checks/inner/leaf.txt", empty).toCompletableFuture();
                 advance(Step.NESTED, "BOUND account=true fileWeb=true controlPack=true construction=true");
@@ -250,7 +252,7 @@ public final class DatabaseClientCheck {
             }
             case CHAIN -> {
                 verifyConfigChild(1);
-                check(client.release("localProbe") && TestDatabase.ConfigChild.saved.get() == 1,
+                check(filesOf(client).release("localProbe") && TestDatabase.ConfigChild.saved.get() == 1,
                         "releasing parent did not save its child");
                 pending = childRead = client.read("localProbe:" + CHILD_PATH, empty).toCompletableFuture();
                 advance(Step.REBUILD, "CHAIN firstRead=1 sameInstance=true siblingLazy=true parentReleased=true");
@@ -267,7 +269,7 @@ public final class DatabaseClientCheck {
                 advance(Step.PACK_READ, "CHAIN_PACK selected=custom:probe");
             }
             case PACK_READ -> {
-                var pack = client.get(ControlPack.KEY, ControlPack.class).orElseThrow();
+                var pack = filesOf(client).get(ControlPack.KEY, ControlPack.class).orElseThrow();
                 var child = (TestDatabase.PackChild) pack.get("probe", Module.class).orElseThrow();
                 check(childRead.join().getString("body").equals("pack child")
                         && TestDatabase.PackChild.created.get() == 1 && child.calls.get() == 1,
@@ -277,10 +279,10 @@ public final class DatabaseClientCheck {
             }
             case UNPACK -> {
                 if (client.fileRoot(ControlPack.KEY).available()) return;
-                var config = client.get("localProbe", FileModule.class).orElseThrow();
+                var config = filesOf(client).get("localProbe", FileModule.class).orElseThrow();
                 check(((TestDatabase.ConfigChild) config.get("probe", Module.class).orElseThrow()).instance == 2
                         && TestDatabase.IdleChild.created.get() == 0, "pack selection affected config children");
-                source = (TestDatabase.Client) client.get("test", FileSource.Indexed.class).orElseThrow();
+                source = (TestDatabase.Client) filesOf(client).get("test", FileSource.Indexed.class).orElseThrow();
                 advance(Step.PRELOAD, "CHAIN_ISOLATED packCleared=true configInstance=2 siblingLazy=true");
             }
             case PRELOAD -> {
@@ -532,9 +534,9 @@ public final class DatabaseClientCheck {
     private static void verifyConfigChild(int expected) {
         var client = DatabaseNetwork.client();
         var result = childRead.join();
-        var config = client.get("localProbe", FileModule.class).orElseThrow();
+        var config = filesOf(client).get("localProbe", FileModule.class).orElseThrow();
         var child = (TestDatabase.ConfigChild) config.get("probe", Module.class).orElseThrow();
-        var again = client.get("localProbe", FileModule.class).orElseThrow();
+        var again = filesOf(client).get("localProbe", FileModule.class).orElseThrow();
         check(result.getString("id").equals("0042") && result.getInt("instance") == expected
                 && child.instance == expected && TestDatabase.ConfigChild.created.get() == expected
                 && again.get("probe", Module.class).orElseThrow() == child, "configuration child identity");

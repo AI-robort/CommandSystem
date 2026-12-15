@@ -3,8 +3,11 @@ package org.blackhuhu.commandsystem.auto_register.custom_gui_setting;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.FileSource;
-import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
+import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
@@ -18,8 +21,14 @@ import java.nio.file.Path;
 
 /** 选包入口和同一目录树中的资源共用一个文件来源。 */
 @Version("1.0.0")
-@RegisterDatabase(key = CustomGuiSettingFiles.KEY, folder = CustomGuiSettingFiles.DIRECTORY, side = Side.CLIENT)
+@RegisterFileMethod(parent = CommandSystemFiles.KEY, key = CustomGuiSettingFiles.KEY, side = Side.CLIENT)
 public final class CustomGuiSettingFiles extends FileDatabase {
+    public static final class Layout implements FileRegistration {
+        @Override public RegistrationPath directory(RegistrationPath parent) {
+            return new RegistrationPath(parent, CustomGuiSettingFiles.DIRECTORY);
+        }
+    }
+
     public static final String KEY = "CustomGuiSetting";
     public static final String DIRECTORY = "custom_gui_setting";
     public static final String ENTRY = "main.html";

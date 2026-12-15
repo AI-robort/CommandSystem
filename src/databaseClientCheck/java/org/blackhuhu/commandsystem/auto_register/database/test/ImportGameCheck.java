@@ -29,6 +29,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 import static org.blackhuhu.commandsystem.network.database.DatabaseNetwork.client;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 真实客户端的选包、跨根文件监听、资源覆盖与原件读取。所有写入均位于隔离开发世界。 */
 final class ImportGameCheck implements AutoCloseable {
@@ -107,7 +108,7 @@ final class ImportGameCheck implements AutoCloseable {
         return server.submit(() -> DatabaseNetwork.server(server).forPlayer(player).selectControlPack(key));
     }
     private static boolean selected(String key) {
-        return client().get(ControlPack.KEY, ControlPack.class).orElseThrow().currentKey().filter(key::equals).isPresent();
+        return filesOf(client()).get(ControlPack.KEY, ControlPack.class).orElseThrow().currentKey().filter(key::equals).isPresent();
     }
     private void open(String path) {
         var gui = DatabaseNetwork.ClientEvents.gui();

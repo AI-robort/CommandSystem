@@ -4,6 +4,8 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
+import org.blackhuhu.commandsystem.api.database.RegistrationPath;
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -18,9 +20,15 @@ import java.util.Optional;
 /** 两端的入口与普通下属方法走同一棵路径树。扫描只匹配模板，正文按需解码。 */
 public abstract class ControlPackEntries implements Module {
     @Version("1.0.0")
-    @RegisterFileMethod(parent = ControlPack.KEY, key = "dronePage", folder = "drone_selector",
+    @RegisterFileMethod(parent = ControlPack.KEY, key = "dronePage",
             side = Side.CLIENT, required = true)
     public static final class DronePage extends ControlPackEntries {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "drone_selector");
+            }
+        }
+
         @DataGetter(key = "pages/main.html", side = Side.CLIENT)
         private DataObject page(FileSource.Snapshot file) { return text(file); }
     }

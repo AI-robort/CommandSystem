@@ -2,15 +2,19 @@ package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLPaths;
-import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.database.FileRoot;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
+import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWeb;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWebReader;
@@ -27,6 +31,7 @@ import org.blackhuhu.commandsystem.auto_register.shared.SharedFiles;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
@@ -46,6 +51,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 注册真实文件来源，在临时游戏目录检查授权范围、文件通知和选包代次。 */
 public final class FileRootCheck {
@@ -53,8 +59,14 @@ public final class FileRootCheck {
     private static final String PAGE = "controlPack:pages/main.html";
     private static final String SHARED = "controlPack:shared.txt";
 
-    @Version("1") @RegisterDatabase(key = LocalFiles.KEY, folder = "panel_files", side = Side.COMMON)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = LocalFiles.KEY, side = Side.COMMON)
     public static final class LocalFiles extends FileDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "panel_files");
+            }
+        }
+
         static final String KEY = "testUI";
     }
 
@@ -66,7 +78,7 @@ public final class FileRootCheck {
             AutoRegistry.scan(VersionRegistrationCheck.read(LocalFiles.class, ControlPackImpl.class,
                             SharedFiles.class, CommonFiles.class, ComponentsFiles.class,
                             ResourceImpl.class, BuiltinImpl.class),
-                    Dist.CLIENT, "test", Map.of(RegisterDatabase.class.getName(), bridge));
+                    Dist.CLIENT, "test", Map.of(RegisterDatabase.class.getName(), bridge, RegisterFileMethod.class.getName(), bridge));
             try (var local = new DatabaseRegistryImpl(); var server = new ServerDatabaseRegistryImpl()) {
                 bridge.install(Side.CLIENT, local);
                 bridge.install(Side.SERVER, server);
@@ -106,7 +118,7 @@ public final class FileRootCheck {
             db.fileRoot(PAGE);
             throw new AssertionError("根视图只接受来源注册键");
         } catch (IllegalArgumentException expected) {
-            check(!db.release(LocalFiles.KEY), "查询和枚举文件根不应创建存储");
+            check(!filesOf(db).release(LocalFiles.KEY), "查询和枚举文件根不应创建存储");
         }
         Path file = root.resolve("panel_files/ui/main.txt");
         for (String path : new String[]{"cache/private.txt", "controlpacks/A/pages/main.html",
@@ -116,7 +128,7 @@ public final class FileRootCheck {
         for (String invalid : List.of("command_system:panel_files/ui/main.txt", "panel_files:ui/main.txt",
                 "ui/main.txt", "testUI:../cache/private.txt", "testUI:panel_files/ui/main.txt", "testUI:../shared/x.txt"))
             reject(() -> db.readFile(invalid, null));
-        check(!db.has("command_system", FileSource.class), "旧项目根不能提供文件来源");
+        check(db.has(CommandSystemFiles.KEY, CommandSystemFiles.class) && !db.has(LocalFiles.KEY, FileModule.class) && filesOf(db).has(LocalFiles.KEY, FileModule.class), "文件根必须隶属文件系统");
         try {
             db.fileRoot("command_system");
             throw new AssertionError("不能枚举整个项目");
@@ -153,7 +165,7 @@ public final class FileRootCheck {
         var right = new DirtyMarkTransfer();
         var a = get(db.readFile("shared:" + path, left));
         var b = get(db.readFile("common:" + path, right));
-        var components = db.get(ComponentsFiles.KEY, FileSource.class).orElseThrow();
+        var components = filesOf(db).get(ComponentsFiles.KEY, FileSource.class).orElseThrow();
         var c = get(components.readFile(path, null));
         check(text(a).equals("shared") && text(b).equals("common") && text(c).equals("components")
                 && a.identity() != b.identity() && b.identity() != c.identity()
@@ -171,7 +183,7 @@ public final class FileRootCheck {
                 "一个目录变更污染同名文件监听");
         confirm(db, left);
         db.unwatchFile("shared:" + path, left);
-        check(db.release("shared"), "退订后应该能释放对应来源");
+        check(filesOf(db).release("shared"), "退订后应该能释放对应来源");
         Files.writeString(project.resolve("common").resolve(path), "new common");
         awaitChange(db, right);
         check(!left.isDirty() && text(get(db.readFile("common:" + path, right))).equals("new common"),
@@ -194,7 +206,7 @@ public final class FileRootCheck {
         server.putAccount(account, EMPTY.with("playerId", player).with("accountId", account)
                 .with(ControlPack.ACCOUNT_FIELD, "custom:A"));
         var db = server.forPlayer(player);
-        db.get(ControlPack.KEY, ControlPack.class).orElseThrow();
+        filesOf(db).get(ControlPack.KEY, ControlPack.class).orElseThrow();
         check(get(warmed).equals("A"), "内建文件来源首次就绪时应从当前授权包预热");
         check(get(db.read(PAGE, EMPTY)).getString("body").equals("A") && calls.get() == 1,
                 "具体路径与目录预热共用同一份结果");
@@ -405,7 +417,7 @@ public final class FileRootCheck {
         awaitChange(server, mark);
         check(text(get(next.readFile(PAGE, mark))).equals("B changed"), "主表轮询应转发至当前账号");
         confirm(next, mark);
-        var pack = next.get(ControlPack.KEY, ControlPack.class).orElseThrow();
+        var pack = filesOf(next).get(ControlPack.KEY, ControlPack.class).orElseThrow();
         next.selectControlPack("custom:B");
         check(!mark.isDirty() && pack.currentKey().orElseThrow().equals("custom:B"), "重复选包不中断已有监听");
         next.selectControlPack(null);

@@ -4,6 +4,7 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.sub_system.html.register.HtmlRegister;
 import org.blackhuhu.commandsystem.subsystem.gui_vm.html.css.SimpleCssParser;
+import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 
 import java.util.*;
@@ -21,6 +22,13 @@ final class HtmlBindings {
 
     private HtmlBindings() {}
 
+    private static <T> T as(DataValue value, Class<T> type) {
+        return DataObjectContents.codecOf(value).orElseThrow().registry().toJava(value, type);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<DataValue> list(DataValue value) { return as(value, List.class); }
+
     static DataValue read(DataObject source, String expr) {
         String path = expr.trim();
         if (!PATH.matcher(path).matches()) throw new IllegalArgumentException("绑定需要字段路径 " + path);
@@ -30,14 +38,14 @@ final class HtmlBindings {
         for (String part : path.replace("[", ".").replace("]", "").split("\\.")) {
             if (Character.isDigit(part.charAt(0))) {
                 if (value == null || !DataTypes.LIST.equals(value.type())) return null;
-                List<DataValue> array = source.with("_list", value).getList("_list");
+                List<DataValue> array = list(value);
                 int index = Integer.parseInt(part) - 1;
                 if (index >= array.size()) return null;
                 value = array.get(index);
             } else {
                 if (value != null) {
                     if (!DataTypes.OBJECT.equals(value.type())) return null;
-                    source = source.with("_object", value).getObject("_object");
+                    source = as(value, DataObject.class);
                 }
                 value = source.values().get(part);
             }
@@ -49,11 +57,11 @@ final class HtmlBindings {
     private static String string(DataObject source, String path) {
         DataValue value = read(source, path);
         if (value == null || value.isNull()) return "";
-        var field = source.with("_value", value);
-        if (DataTypes.STRING.equals(value.type())) return field.getString("_value");
-        if (DataTypes.BOOLEAN.equals(value.type())) return Boolean.toString(field.getBoolean("_value"));
-        if (DataTypes.LONG.equals(value.type())) return Long.toString(field.getLong("_value"));
-        if (DataTypes.DOUBLE.equals(value.type())) return Double.toString(field.getDouble("_value"));
+        var type = value.type();
+        if (DataTypes.STRING.equals(type)) return as(value, String.class);
+        if (DataTypes.BOOLEAN.equals(type)) return as(value, Boolean.class).toString();
+        if (DataTypes.LONG.equals(type)) return Long.toString(as(value, Number.class).longValue());
+        if (DataTypes.DOUBLE.equals(type)) return Double.toString(as(value, Number.class).doubleValue());
         return "";
     }
 
@@ -126,7 +134,7 @@ final class HtmlBindings {
             default -> {
                 var value = read(source, test);
                 yield value != null && !value.isNull() && (!value.type().equals(DataTypes.BOOLEAN)
-                        || source.with("_if", value).getBoolean("_if"));
+                        || as(value, Boolean.class));
             }
         };
         return negate != result;
@@ -140,12 +148,11 @@ final class HtmlBindings {
         }
         DataValue collection = read(data, loop.group(3));
         if (collection == null || collection.isNull()) return Map.of();
-        var input = data.with("_collection", collection);
         var entries = new LinkedHashMap<Object, DataValue>();
         if (collection.type().equals(DataTypes.LIST)) {
-            for (var item : input.getList("_collection")) entries.put(entries.size() + 1, item);
+            for (var item : list(collection)) entries.put(entries.size() + 1, item);
         } else if (collection.type().equals(DataTypes.OBJECT)) {
-            entries.putAll(input.getObject("_collection").values());
+            entries.putAll(as(collection, DataObject.class).values());
         } else throw new IllegalArgumentException("for 来源需要数组或表");
         if (entries.size() > MAX_ROWS) throw new IllegalArgumentException("for 超过实例上限 " + MAX_ROWS);
         String trackBy = host.values().getOrDefault("track-by", "");

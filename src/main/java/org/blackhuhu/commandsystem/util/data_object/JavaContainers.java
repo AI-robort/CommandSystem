@@ -35,10 +35,9 @@ final class JavaContainers {
                 traversal.embedded(field, depth);
                 return field;
             }
-            DataType type = registry.inferJavaType(value).orElseThrow(() ->
-                    new IllegalArgumentException("无唯一 Java 类型映射 " + value.getClass().getName()));
-            if (DataTypes.OBJECT.equals(type) || DataTypes.LIST.equals(type)) return wrap(type, value, depth);
-            return registry.fromJava(type, value);
+            if (value instanceof List) return wrap(DataTypes.LIST, value, depth);
+            if (value instanceof Map || value instanceof DataObject) return wrap(DataTypes.OBJECT, value, depth);
+            return registry.fromJava(value);
         } catch (IllegalArgumentException error) {
             throw new IllegalArgumentException(location + " -> " + error.getMessage(), error);
         }
@@ -50,11 +49,13 @@ final class JavaContainers {
         try {
             if (DataTypes.OBJECT.equals(type)) {
                 if (input instanceof DataObject object) {
-                    if (!(object instanceof ObjectSnapshot snapshot && snapshot.codec == codec)) {
-                        object = codec.decode(codec.encode(object));
+                    // 同一进程直接嵌套时保留字段归属。跨端隔离由发送和解包边界负责。
+                    if (!(object instanceof ObjectSnapshot)) {
+                        codec.validate(object.values());
+                        object = new ObjectSnapshot(codec, java.util.Objects.requireNonNull(object.revision()), object.values());
                     }
                     DataValue field = registry.container(type, null, object);
-                    if (depth > 1) traversal.embedded(field, depth);
+                    if (depth > 1 || ((ObjectSnapshot) object).codec != codec) traversal.embedded(field, depth);
                     return field;
                 }
                 if (!(input instanceof Map<?, ?> map)) throw new IllegalArgumentException("需要 Map 或 DataObject");

@@ -1,17 +1,15 @@
 package org.blackhuhu.commandsystem.api.database;
 
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
+
 import java.util.List;
 import java.util.Objects;
 
 /**
- * 一项注册的目录声明。注册表在选版后建立父子关系，不构造业务实例。
- * 普通类只需在注册注解上填写本层 folder。需要定制根的类可声明一个直接继承本类的
- * public static 内部类，提供公开的 (RegistrationPath parent, String folder) 构造器。
- * 注册桥只加载胜出项的目录声明。目录声明在本轮注册期间必须保持稳定。
- *
- * <p>目录声明用于定位本层和下属目录。对外读取前缀由所属系统的 {@link RegisterDatabase#key()}
- * 决定。顶层从空相对路径开始，目录不含来源前缀。动态包根在访问时解析，
- * 目录声明不保存账号、包名或物理路径。
+ * {@link FileRegistration} 返回的目录树节点。构造参数依次为已解析的上级与本层单段名称。
+ * 空名称继承上级目录。注册桥按胜出声明逐层解析，目录只用于定位文件和派生相对模板。
+ * 直属文件来源的 {@link RegisterFileMethod#key()} 决定读取前缀。
+ * 顶层从空相对路径开始，动态来源在访问时绑定。目录声明不保存账号、包名或物理路径。
  */
 public class RegistrationPath {
     private final RegistrationPath parent;

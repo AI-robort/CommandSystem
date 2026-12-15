@@ -7,19 +7,22 @@ import net.neoforged.neoforgespi.language.ModFileScanData;
 import org.blackhuhu.commandsystem.api.AutoRegistry;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
-import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.CacheFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog.Registration;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.FileSystemModule;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.GameResources;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
@@ -61,7 +64,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     private static final MethodType FILE_TYPE = MethodType.methodType(DataObject.class, FileSource.Snapshot.class);
     private static final Type CHILD = Type.getType(RegisterFileMethod.class);
 
-    private record Declaration(Side side, String parent, String folder, List<String> folders, boolean required) {}
+    private record Declaration(Side side, String parent, boolean fileRoot, boolean required) {}
 
     private static final class Declarations {
         final Map<String, VersionManager.Entry<Declaration>> entries = new LinkedHashMap<>();
@@ -74,7 +77,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
 
     /** 同一端的父存储和各个文件根下的子项分别选版，扫描时无需父模块先出现。 */
     private static final class Tables {
-        final Declarations stores;
+        final Declarations stores, sources;
         final Map<String, Declarations> children = new LinkedHashMap<>();
         Map<String, List<Plan>> plans;
         final String path;
@@ -82,10 +85,11 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
         Tables(String path) {
             this.path = path;
             stores = new Declarations(path);
+            sources = new Declarations(path + "/" + CommandSystemFiles.KEY);
         }
 
         void register(String root, String key, VersionManager.Entry<Declaration> entry) {
-            var table = root == null ? stores
+            var table = root == null ? (entry.declaration().fileRoot ? sources : stores)
                     : children.computeIfAbsent(root, name -> new Declarations(path + "/" + name));
             table.versions.register(key, entry);
             plans = null;
@@ -115,10 +119,13 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
                     throw new IllegalArgumentException("上级应为根键或根键:子项键 " + owner);
             }
         }
-        List<String> folders = ((List<?>) values.getOrDefault("folders", List.of())).stream()
-                .map(String.class::cast).toList();
-        var declaration = new Declaration(side, parent, (String) values.getOrDefault("folder", ""), folders,
-                Boolean.TRUE.equals(values.get("required")));
+        boolean source = CommandSystemFiles.KEY.equals(root);
+        if (source) {
+            if (!parent.isEmpty() || CommandSystemFiles.KEY.equals(key))
+                throw new IllegalArgumentException("非法文件系统直属键 " + key);
+            root = null;
+        }
+        var declaration = new Declaration(side, parent, source, Boolean.TRUE.equals(values.get("required")));
         var entry = new VersionManager.Entry<>(version, modId, data.clazz().getClassName(), declaration);
         if (side != Side.SERVER) {
             if (dist == Dist.CLIENT) client.register(root, key, entry);
@@ -130,7 +137,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     /** 使用与本地读取相同的选版、父路径、签名和冲突检查。仅导出元数据，不解析模块类型。 */
     public List<Registration> controlPackRegistrations() {
         var result = new ArrayList<Registration>();
-        collectControlPack(clientMetadata.stores.entries.isEmpty() && clientMetadata.children.isEmpty()
+        collectControlPack(clientMetadata.sources.entries.isEmpty() && clientMetadata.children.isEmpty()
                 ? client : clientMetadata, Side.CLIENT, result);
         collectControlPack(server, Side.SERVER, result);
         return List.copyOf(result);
@@ -155,7 +162,12 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
         if (Objects.requireNonNull(side) == Side.COMMON) throw new IllegalArgumentException("需要具体的运行端");
         var occupied = new HashMap<String, Map<List<String>, String>>();
         install(registry, side == Side.CLIENT ? client : server, side, occupied);
-        if (side == Side.CLIENT) install(registry, server, Side.COMMON, occupied);
+        if (side == Side.CLIENT) {
+            install(registry, server, Side.COMMON, occupied);
+            // 客户端在标题页也要准备集成服务端的固定目录。不会装配它的业务实例。
+            for (var group : plans(server).values()) for (var plan : group)
+                plan.physical.forEach(registry::registerDirectory);
+        }
     }
 
     /** 只从选版结果生成目录，注册顺序不决定层级。两端共享的物理路径由 DatabasePaths 去重。 */
@@ -181,12 +193,17 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
     /** 按父到子的顺序生成同一份目录和文件模板，供启动建目录和后续装配共用。 */
     private synchronized Map<String, List<Plan>> plans(Tables tables) {
         if (tables.plans != null) return tables.plans;
+        var entries = new LinkedHashMap<>(tables.stores.entries);
+        tables.sources.entries.forEach((key, entry) -> {
+            if (entries.putIfAbsent(key, entry) != null)
+                throw new IllegalArgumentException("数据库和文件来源前缀冲突 " + key);
+        });
         for (String root : tables.children.keySet()) {
-            if (!tables.stores.entries.containsKey(root)) throw new IllegalArgumentException("未登记的文件根 " + root);
+            if (!tables.sources.entries.containsKey(root)) throw new IllegalArgumentException("未登记的文件根 " + root);
         }
         var result = new LinkedHashMap<String, List<Plan>>();
         ClassLoader loader = Thread.currentThread().getContextClassLoader();
-        tables.stores.entries.forEach((root, entry) -> {
+        entries.forEach((root, entry) -> {
             var children = tables.children.get(root);
             var group = new ArrayList<Plan>();
             Plan first = scan(loader, tables == server, root, null, entry, children == null ? null : FileDatabase.class, null, "");
@@ -260,13 +277,27 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             var node = new ClassNode();
             new ClassReader(stream).accept(node, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
             var declaration = entry.declaration();
-            var directory = directory(loader, node, parent, declaration.folder);
+            var directory = child != null || declaration.fileRoot
+                    ? directory(loader, node, parent == null ? new RegistrationPath(null, "") : parent)
+                    : new RegistrationPath(null, "");
             boolean virtual = ControlPack.KEY.equals(root) || GameResources.source(root);
             boolean fileDatabase = child == null && implementsType(loader, Type.getInternalName(FileDatabase.class),
                     node.superName, new HashSet<>());
+            if (child == null && CommandSystemFiles.KEY.equals(root)) {
+                required = FileSystemModule.class;
+            } else if (child == null && !declaration.fileRoot &&
+                    implementsType(loader, Type.getInternalName(FileSource.class), node.interfaces, node.superName, new HashSet<>())) {
+                throw new IllegalArgumentException("文件来源须使用 RegisterFileMethod " + root);
+            }
+            boolean cache = declaration.fileRoot && CacheFiles.KEY.equals(root);
+            if (declaration.fileRoot && !fileDatabase) required = cache ? CacheFiles.class : FileSource.class;
+            if (cache && implementsType(loader, Type.getInternalName(FileSource.class),
+                    node.interfaces, node.superName, new HashSet<>())) {
+                throw new IllegalArgumentException("缓存不能作为文件来源");
+            }
             boolean diskRoot = fileDatabase && !virtual;
             String location = DatabasePaths.relative(directory);
-            if (diskRoot && (declaration.folder.isEmpty() || location.isEmpty()))
+            if (diskRoot && location.isEmpty())
                 throw new IllegalArgumentException("磁盘文件来源必须声明独立目录 " + root);
             if (child == null && virtual && !location.isEmpty())
                 throw new IllegalArgumentException("动态文件根不接受固定目录 " + root);
@@ -275,8 +306,9 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             }
             // 磁盘根自身的目录只参与定位。子项的文件模板只需要根内相对路径。
             String relative = child == null ? "" : location.substring(base.length());
-            var physical = physicalDirectories(root, child, declaration, directory, location, virtual);
+            var physical = physicalDirectories(root, child, directory, location, virtual, cache);
             var getters = declarations(node, root, declaration.side, relative, serverTable);
+            if (cache && !getters.isEmpty()) throw new IllegalArgumentException("私有缓存不能导出读取入口");
             // 子模块只接收快照，文件能力由父根提供。独立存储仍需自行实现 FileSource。
             if (required == null && getters.values().stream().anyMatch(getter -> FILE_TYPE.equals(getter.type))) {
                 required = FileSource.class;
@@ -291,46 +323,50 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
         }
     }
 
-    /** 虚拟来源只有根类声明的 folders 可以落盘。下属 folder 只参与路径匹配。 */
-    private static List<RegistrationPath> physicalDirectories(String root, String child, Declaration declaration,
-                                                               RegistrationPath directory, String location, boolean virtual) {
-        var physical = new ArrayList<RegistrationPath>();
-        if (!virtual && !location.isEmpty()) physical.add(directory);
-        if (virtual && child != null && !declaration.folders.isEmpty())
+    private static List<RegistrationPath> physicalDirectories(String root, String child, RegistrationPath directory,
+                                                               String location, boolean virtual, boolean cache) {
+        if (virtual && child != null && !directory.directories().isEmpty())
             throw new IllegalArgumentException("动态文件根的子项不能创建目录 " + root + ":" + child);
-        for (String extra : declaration.folders) {
-            if (!RootFiles.validFolder(extra)) throw new IllegalArgumentException("非法额外目录 " + extra);
-            physical.add(new RegistrationPath(directory, extra));
-        }
-        for (RegistrationPath disk : physical) {
+        if (cache && !location.equals(CacheFiles.KEY + "/")) throw new IllegalArgumentException("缓存目录无效");
+        var pending = new java.util.ArrayDeque<RegistrationPath>();
+        if (!virtual && !location.isEmpty()) pending.add(directory);
+        else pending.addAll(directory.directories());
+        var physical = new ArrayList<RegistrationPath>();
+        var visited = new HashSet<RegistrationPath>();
+        while (!pending.isEmpty()) {
+            var disk = pending.removeFirst();
+            if (!visited.add(disk)) throw new IllegalArgumentException("目录声明重复或成环 " + root);
             String path = DatabasePaths.relative(disk);
+            if (path.isEmpty() || !path.startsWith(location)) throw new IllegalArgumentException("附属目录越界 " + root);
             String first = path.substring(0, path.indexOf('/'));
             boolean packFolder = ControlPack.KEY.equals(root) &&
                     (first.equals(ControlPackCatalog.CUSTOM_ROOT) || first.equals(ControlPackCatalog.BUILTIN_ROOT));
-            if (first.equalsIgnoreCase(DatabaseRegistry.PROJECT_FOLDER) || RootFiles.reservedFolder(first) && !packFolder)
+            if (first.equalsIgnoreCase(CommandSystemFiles.KEY) || RootFiles.reservedFolder(first) && !packFolder && !cache)
                 throw new IllegalArgumentException("模块目录与项目根或保留目录冲突 " + path);
+            physical.add(disk);
+            for (var nested : disk.directories()) {
+                String sub = DatabasePaths.relative(nested);
+                if (!sub.startsWith(path) || sub.equals(path))
+                    throw new IllegalArgumentException("附属目录越出父级 " + path);
+                pending.add(nested);
+            }
         }
         return List.copyOf(physical);
     }
 
-    /** 只加载直接继承 RegistrationPath 的目录描述类，注册业务类连静态初始化都不触发。 */
-    private static RegistrationPath directory(ClassLoader loader, ClassNode owner, RegistrationPath parent, String folder)
+    /** 只加载独立的目录声明。独立服核对包结构时无需解析客户端业务类。 */
+    private static RegistrationPath directory(ClassLoader loader, ClassNode owner, RegistrationPath parent)
             throws IOException, ReflectiveOperationException {
-        if (!folder.isEmpty() && !RootFiles.validFolder(folder))
-            throw new IllegalArgumentException("folder 只能是单段目录名 " + folder);
         String provider = null;
         for (var inner : owner.innerClasses) {
             if (!owner.name.equals(inner.outerName) || (inner.access & ACC_STATIC) == 0) continue;
-            try (var stream = loader.getResourceAsStream(inner.name + ".class")) {
-                if (stream == null || !Type.getInternalName(RegistrationPath.class)
-                        .equals(new ClassReader(stream).getSuperName())) continue;
-            }
+            if (!implementsType(loader, Type.getInternalName(FileRegistration.class), inner.name, new HashSet<>())) continue;
             if (provider != null) throw new IllegalArgumentException("一个注册类只能有一份目录声明");
             provider = inner.name.replace('/', '.');
         }
-        if (provider == null) return new RegistrationPath(parent, folder);
-        return Class.forName(provider, false, loader).asSubclass(RegistrationPath.class)
-                .getConstructor(RegistrationPath.class, String.class).newInstance(parent, folder);
+        if (provider == null) return new RegistrationPath(parent, "");
+        return Objects.requireNonNull(Class.forName(provider, false, loader).asSubclass(FileRegistration.class)
+                .getConstructor().newInstance().directory(parent), "目录声明为空");
     }
 
     private record Plan(String child, VersionManager.Entry<Declaration> entry, RegistrationPath directory,
@@ -357,7 +393,8 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             physical.forEach(registry::registerDirectory);
             Lazy<Class<? extends Module>> type = Lazy.of(() -> resolve(member, loader));
             if (child == null) {
-                registry.registerDatabaseMethod(root, type::get);
+                if (entry.declaration().fileRoot) registry.registerFileSource(root, type::get);
+                else registry.registerDatabaseMethod(root, type::get);
                 if (diskRoot) registry.registerFileRoot(root, directory);
             } else {
                 registry.registerFileModule(root, child, entry.declaration().parent, type::get,

@@ -16,6 +16,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
 
+import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 import static org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.TIMEOUT;
 
 /** 本连接的目录和一次在途选择。只有服务端绑定消息能改变 currentKey。 */
@@ -54,7 +55,7 @@ public final class ClientPacks {
         synchronized (this) {
             boolean changed = !Objects.equals(tag, next);
             if (!changed && version > packVersion) return;
-            var data = packet.get("packs").isPresent() ? packet.getObject("packs") : null;
+            var data = packet.get("packs").isPresent() ? DataObjectContents.readOnly(packet.getObject("packs")) : null;
             if (!changed && catalog != null && data != null && catalog.revision().equals(data.revision())
                     && snapshot.currentKey().equals(Optional.ofNullable(key)) && version == packVersion) return;
             List<Entry> entries = new ArrayList<>();

@@ -7,7 +7,6 @@ import net.minecraft.client.Minecraft;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.settings.KeyConflictContext;
@@ -63,8 +62,7 @@ public final class GuiOpenHandler {
     }
 
     /** 首次启动放入可编辑示例。已有入口视作用户页面，保留整套文件。 */
-    @SubscribeEvent
-    private static void setup(FMLClientSetupEvent event) {
+    public static void installDefaults() {
         Path root = DatabasePaths.root();
         Path directory = CustomGuiSettingFiles.directory();
         try {

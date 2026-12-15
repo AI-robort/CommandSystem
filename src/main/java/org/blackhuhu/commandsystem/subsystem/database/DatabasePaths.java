@@ -2,9 +2,9 @@ package org.blackhuhu.commandsystem.subsystem.database;
 
 import com.google.common.hash.Hashing;
 import net.neoforged.fml.loading.FMLPaths;
-import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.database.RegistrationPath;
-import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
+import org.blackhuhu.commandsystem.auto_register.command_system.CacheFilesImpl;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
 
 import java.io.IOException;
@@ -26,23 +26,23 @@ public final class DatabasePaths {
     public static Path root() {
         // 独立 Java 检查没有启动 FML，沿用加载器定义的相对配置路径。
         Path config = Objects.requireNonNullElse(FMLPaths.CONFIGDIR.get(), FMLPaths.CONFIGDIR.relative());
-        return config.resolve(DatabaseRegistry.PROJECT_FOLDER).toAbsolutePath().normalize();
+        return config.resolve(CommandSystemFiles.KEY).toAbsolutePath().normalize();
     }
 
     public static Path cache() {
-        return configDirectory(CacheImpl.Directories.INSTANCE);
+        return configDirectory(CacheFilesImpl.ROOT);
     }
 
     public static Path localCache() {
-        return configDirectory(CacheImpl.Directories.INSTANCE.local);
+        return configDirectory(CacheFilesImpl.LOCAL);
     }
 
     public static Path serverCache() {
-        return configDirectory(CacheImpl.Directories.INSTANCE.server);
+        return configDirectory(CacheFilesImpl.SERVER);
     }
 
     public static Path clientCache() {
-        return configDirectory(CacheImpl.Directories.INSTANCE.client);
+        return configDirectory(CacheFilesImpl.CLIENT);
     }
 
     public static Path configDirectory(RegistrationPath directory) {
@@ -68,7 +68,6 @@ public final class DatabasePaths {
     /** 先校验整批声明，再由父到子去重创建。注册桥只传入需要落盘的声明。 */
     public static synchronized void initialize(Collection<RegistrationPath> declarations) {
         var pending = new ArrayDeque<>(declarations);
-        pending.add(CacheImpl.Directories.INSTANCE);
         Path root = root();
         Set<Path> directories = new LinkedHashSet<>();
         var expanded = new HashSet<RegistrationPath>();

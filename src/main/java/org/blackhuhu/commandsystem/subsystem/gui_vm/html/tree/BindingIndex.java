@@ -149,18 +149,18 @@ final class BindingIndex {
     }
 
     /** 数据库按整份快照通知，Lua 按作用域通知。先缩到变化字段，再比较已登记的完整路径。 */
-    void data(SimpleRenderRoot owner, DataObject before, DataObject after,
+    void data(SimpleRenderRoot owner, DataObject before, DataObject after, Set<String> committed,
               BiConsumer<SimpleRenderNode,ReloadLevel> mark) {
-        if (before == after) return;
         var keys = new HashSet<>(before.values().keySet());
         keys.addAll(after.values().keySet());
-        keys.removeIf(k -> Objects.equals(before.values().get(k), after.values().get(k)));
+        keys.removeIf(k -> !committed.contains(k) && Objects.equals(before.values().get(k), after.values().get(k)));
         if (keys.isEmpty()) return;
         for (String key : keys) {
             for (var node : fields.getOrDefault(new Field(owner.identity(), key), Set.of())) {
                 if (!inherits(node.root, owner, key)) continue;
                 node.dependencies.forEach((path, level) -> {
-                    if (field(path).equals(key) && !Objects.equals(HtmlBindings.read(before, path), HtmlBindings.read(after, path)))
+                    if (field(path).equals(key) && (committed.contains(key)
+                            || !Objects.equals(HtmlBindings.read(before, path), HtmlBindings.read(after, path))))
                         mark.accept(node, level);
                 });
             }

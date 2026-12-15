@@ -5,8 +5,6 @@ import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
-import org.blackhuhu.commandsystem.auto_register.lua.LuaRefIndex;
-import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.*;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_code_library.*;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_file.LuaFileDetail.Source;
@@ -14,12 +12,16 @@ import org.blackhuhu.commandsystem.api.sub_system.lua.lua_instance.LuaInstance;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_instance.LuaRef;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_runtime.LuaRuntime;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_share.LuaMailbox;
+import org.blackhuhu.commandsystem.auto_register.lua.LuaRefIndex;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.squiddev.cobalt.LuaError;
 import org.squiddev.cobalt.Prototype;
 
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
+
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 每个客户端或服务端账号一份运行期库。文件网负责读盘、相对路径、订阅和文件身份。 */
 final class LuaFileRuntime implements LuaRuntime, LuaCodeLibrary {
@@ -71,7 +73,7 @@ final class LuaFileRuntime implements LuaRuntime, LuaCodeLibrary {
 
     private LuaRefIndex.Entry location(String path) {
         String pack = path.startsWith(ControlPack.KEY + ":")
-                ? database.get(ControlPack.KEY, ControlPack.class).orElseThrow().currentKey().orElseThrow()
+                ? filesOf(database).get(ControlPack.KEY, ControlPack.class).orElseThrow().currentKey().orElseThrow()
                 : "";
         return new LuaRefIndex.Entry(path, pack);
     }

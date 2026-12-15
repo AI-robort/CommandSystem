@@ -9,7 +9,7 @@ import java.util.function.Consumer;
 /**
  * 一个系统变量的已发布快照来源，供各个私有 Lua 业务状态按需订阅。
  *
- * <p>数据须使用不可变 DataValue；无值使用 {@link DataValue#isNull()} 为真的显式空值，不传 Java null。
+ * <p>每次发布独立的 DataValue，发布后不再修改其内容。无值使用 {@link DataValue#isNull()} 为真的显式空值，不传 Java null。
  * 来源负责世界线程读取、权限检查及必要的网络同步，不向 Lua 暴露世界活对象。
  * subscribe 和返回 token 的 get 须允许 Lua 线程调用；get 读取最新已发布快照，
  * 不同步等待 Minecraft 线程。来源回调可以来自其他线程，接收方仅安排 Lua 更新任务。

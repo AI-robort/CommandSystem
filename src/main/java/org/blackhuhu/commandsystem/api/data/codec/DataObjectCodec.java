@@ -8,7 +8,9 @@ import java.util.Map;
 /**
  * 对象级协议。实例绑定读写限额与本端已发布的类型索引，可跨线程使用。
  * 对象格式版本、快照修订标识、字段类型版本彼此独立。协议读写保留未知字段的原始字节。
- * 写出延迟值时可能调用其 Java 编码器。解包不调用业务类型的解码器。
+ * 写出时只转换缺失或过期的字节。解包不调用业务类型的解码器。
+ * 整次输出使用同一已提交版本。遇到并发提交时重试或明确失败，不能交付混合版本。
+ * 生产戳、消费戳、Java 类名和 Lua 表身份均不进入协议。
  */
 public interface DataObjectCodec {
     /**
@@ -19,6 +21,9 @@ public interface DataObjectCodec {
     record Limits(int objectBytes, int fields, int keyBytes, int valueBytes, int depth, int elements) {}
 
     Limits limits();
+
+    /** 当前逻辑端的转换表。所有字段和调用桥共享这份已发布的类型声明。 */
+    DataCodecRegistry registry();
 
     /** 创建使用当前 Java 类型索引的独立构建器。 */
     DataObject.Builder builder();
@@ -46,11 +51,14 @@ public interface DataObjectCodec {
      */
     Codec<DataObject> structured();
 
-    /** 按顺序写入对象协议版本、修订标识、字段数及各字段的键、类型、版本、长度和原始字节。 */
+    /**
+     * 按顺序写入对象协议版本、修订标识、字段数及各字段的键、类型、版本、长度和原始字节。
+     * 本地字段无法转换时，错误含字段路径、来源类型和目标形态，不交付部分结果。
+     */
     byte[] encode(DataObject object);
 
     /**
-     * 恢复独立的不可变快照。分配内存前检查长度与剩余字节，防止加法溢出。
+     * 恢复独立的字段表，已有的二进制表示按当前版本复用。分配内存前检查长度与剩余字节，防止加法溢出。
      * 未注册的字段类型仍保留类型标识和原始字节。业务入口另行校验允许的字段及类型。
      * 两个方向均拒绝超限、重复字段及非法类型标识。解码还应拒绝未知对象格式、
      * 非法 UTF-8、截断和多余字节。失败抛出 IllegalArgumentException，不返回部分对象。

@@ -54,7 +54,7 @@ final class LuaFileRuntimeCheck {
                  var module = new LuaModuleImpl(List.of(), null)) {
                 var codec = DataObjectTypeRegister.builtins().create();
                 var empty = codec.builder().build();
-                server.registerDatabaseMethod(ControlPack.KEY, () -> ControlPackImpl.class);
+                server.registerFileSource(ControlPack.KEY, () -> ControlPackImpl.class);
                 server.registerDatabaseMethod(FileWeb.KEY, () -> FileWebImpl.class);
                 server.registerDatabaseMethod(LuaRefIndex.KEY, () -> LuaRefIndex.class);
                 var factory = new LuaFileNodeFactory();

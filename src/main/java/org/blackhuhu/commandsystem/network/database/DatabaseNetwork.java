@@ -11,7 +11,6 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
-import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
@@ -31,6 +30,7 @@ import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry;
 import org.blackhuhu.commandsystem.api.sub_system.lua.LuaModule;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_instance.LuaRef;
+import org.blackhuhu.commandsystem.dashboard.GuiOpenHandler;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaExecutorImpl;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaSession;
@@ -64,12 +64,6 @@ public final class DatabaseNetwork {
     private static volatile ClientRuntime client;
 
     private DatabaseNetwork() {}
-
-    /** 先准备项目目录，客户端安装页面和独立服务端装载世界都在此之后。 */
-    @SubscribeEvent
-    public static void setup(FMLCommonSetupEvent event) {
-        DatabasePaths.initialize(AutoRegistryHandler.databaseDirectories());
-    }
 
     /** 宿主按当前服务器取得主表。玩家身份必须由本次调用的真实来源确定。 */
     public static ServerDatabaseRegistryImpl server(MinecraftServer server) {
@@ -213,11 +207,11 @@ public final class DatabaseNetwork {
             AutoRegistryHandler.installDatabase(Side.SERVER, database);
             try {
                 database.reloadResources(server.getResourceManager());
-                reloadPacks();
                 database.attachFileWeb(new FileWebRuntime(AutoRegistryHandler.createWebNodeFactories(Side.SERVER)));
                 construction = new ConstructionServer(database, objects);
                 DataObject initial = objects.builder().build();
                 database.init(initial);
+                reloadPacks();
                 backend = AutoRegistryHandler.createBackend(Side.SERVER, objects, () -> Side.SERVER,
                         () -> { throw new SecurityException("服务端指令需要原调用账号"); });
                 backend.init(initial);
@@ -315,6 +309,7 @@ public final class DatabaseNetwork {
                 construction = new ConstructionClient(database::accountTag);
                 database.attachConstruction(construction);
                 database.init(objects.builder().build());
+                GuiOpenHandler.installDefaults();
                 backend = AutoRegistryHandler.createBackend(Side.CLIENT, objects, () -> Side.CLIENT,
                         () -> { throw new SecurityException("客户端不能注入服务端数据库"); });
                 try {

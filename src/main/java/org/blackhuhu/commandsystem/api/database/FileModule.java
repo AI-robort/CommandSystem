@@ -1,6 +1,8 @@
 package org.blackhuhu.commandsystem.api.database;
 
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.util.Side;
@@ -8,17 +10,18 @@ import org.blackhuhu.commandsystem.util.Side;
 import java.util.function.Supplier;
 
 /**
- * 每个文件数据库独立维护下属注册表和读取路径树。根类使用 {@link RegisterDatabase}，
+ * 每个文件根独立维护下属注册表和读取路径树。根类通过 {@link RegisterFileMethod}
+ * 直属 {@link CommandSystemFiles}，目录由 {@link FileRegistration} 声明。
  * 普通本地目录可以直接继承通用基类 {@code FileDatabase}，无需实现读盘、枚举、监听和烘焙。
  * 下属类用 {@link RegisterFileMethod#parent()} 指定文件根或根内的直接上级。
  * 下属类须实现 {@link Module}，直接标注 {@link Version}，并提供可访问的无参构造器。
  *
  * <p>子模块键用于按根、逻辑端和键选择版本，以及通过 {@link Module#has}、
  * {@link Module#get} 和 {@link Module#release} 访问子项。文件方法使用相对于本根的下属目录
- * 加上 {@link DataGetter#key()}。根本身的 {@link RegisterDatabase#folder()} 只定位磁盘目录。
- * 例如子项 {@code ui} 声明 folder 为 {@code pages}，方法模板为 {@code <name>.html}，
+ * 加上 {@link DataGetter#key()}。根本身的目录只用于磁盘定位。
+ * 例如子项 {@code ui} 声明目录 {@code pages}，方法模板为 {@code <name>.html}，
  * 可匹配 {@code components:pages/main.html}。注册键 ui 不加入文件路径。
- * 未声明 folder 时继承上级目录，普通业务键不附加目录。
+ * 未声明目录时继承上级目录，普通业务键不附加目录。
  * 不同根可以使用相同的子模块键和路径。每个根在同一端合并自身及所有胜出子项的声明，
  * 按 {@link DataGetter} 的规则检查冲突。读取、预热、监听和退订共用同一根内相对键。
  * 父模块首次就绪时按这棵树筛选要预热的文件，

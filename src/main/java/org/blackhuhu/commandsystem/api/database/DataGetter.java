@@ -13,8 +13,8 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * {@link RegisterDatabase} 存储或 {@link RegisterFileMethod} 下属模块的公开数据获取方法，随所属类选择版本。
- * 子模块沿用父存储的前缀，方法在胜出的子模块实例上执行。
- * 注册桥以存储注册键为树根，按 {@link #key()} 的路径段登记方法。每个终点只对应一个方法。
+ * 文件根以直属文件来源的键为前缀，根内子模块沿用该前缀。普通业务以前缀对应的存储为根。
+ * 方法在胜出的实例上执行，按 {@link #key()} 的路径段登记。每个终点只对应一个方法。
  * 本地调用、请求桩和网络接收端都使用具体的完整读取键，例如 {@code role:10086/health}。
  * 需要 Java 实例的逻辑留在模块内部，
  * 通过 {@link Module#get} 取用，不使用此注解导出实例。
@@ -24,7 +24,7 @@ import java.util.concurrent.CompletionStage;
  * 返回 {@link DataObject} 或 {@code CompletionStage<DataObject>}。扫描时检查完整参数列表
  * 和泛型返回类型，静态方法、额外参数、原始 {@link CompletionStage} 等不匹配的声明拒绝登记。
  *
- * <p>注册桥为实现 {@link FileSource} 的存储按注册键登记一个 {@link File} 入口。
+ * <p>注册桥为文件系统直属的 {@link FileSource} 按来源键登记一个 {@link File} 入口。
  * 内部键是相对于该来源的文件路径。原文读取覆盖下级文件，无需逐个声明处理方法。
  * 文件快照对象不作为 COMMON 业务结果导出。
  *
@@ -32,7 +32,7 @@ import java.util.concurrent.CompletionStage;
  * 在上述调用中得到 {@code id = "10086"}。与调用方传入的字段重名时拒绝读取。
  *
  * <p>本地文件处理方法由签名识别，声明为
- * {@code DataObject html(FileSource.Snapshot file)}，放在实现 {@link FileSource} 的存储
+ * {@code DataObject html(FileSource.Snapshot file)}，放在实现 {@link FileSource} 的文件根
  * 或 {@link FileModule} 的下属模块上。子模块由所属文件根提供文件快照。
  * 例如 {@code @DataGetter(key = "pages/<name>.html", side = Side.CLIENT)}。
  * 调用 {@code database.read("CustomGuiSetting:pages/main.html", empty, dirty)} 时传空参数对象，

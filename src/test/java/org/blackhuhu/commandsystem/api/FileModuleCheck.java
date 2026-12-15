@@ -2,7 +2,6 @@ package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLPaths;
-import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
@@ -10,7 +9,10 @@ import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
+import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
@@ -19,6 +21,7 @@ import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackImpl;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.subsystem.database.server.DatabaseSession;
@@ -41,6 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 用实际扫描结果和两个独立文件根验证从数据库到父、子模块的整条调用链。 */
 final class FileModuleCheck {
@@ -49,8 +53,14 @@ final class FileModuleCheck {
     private static final AtomicInteger CREATED = new AtomicInteger();
     private static final CompletableFuture<PackUi> WARMED = new CompletableFuture<>();
 
-    @Version("1") @RegisterDatabase(key = LocalFiles.KEY, folder = "local_files", side = Side.COMMON)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = LocalFiles.KEY, side = Side.COMMON)
     public static final class LocalFiles extends FileDatabase {
+        public static final class Layout implements FileRegistration {
+            @Override public RegistrationPath directory(RegistrationPath parent) {
+                return new RegistrationPath(parent, "local_files");
+            }
+        }
+
         static final String KEY = "localUI";
     }
 
@@ -148,8 +158,8 @@ final class FileModuleCheck {
                 packs(db);
                 network(bridge, server, db);
                 var other = account(server);
-                check(other.get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow()
-                        != db.get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow(),
+                check(filesOf(other).get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow()
+                        != filesOf(db).get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow(),
                         "不同账号的同名子项不能共用实例");
             }
         } finally {
@@ -170,18 +180,18 @@ final class FileModuleCheck {
     private static void lifecycle(ServerDatabaseRegistry db) throws Exception {
         reject(db.read("localUI:removed", EMPTY));
         reject(db.read("localUI:ui/state/main", EMPTY));
-        check(!db.has("ui", Module.class) && !db.release(LocalFiles.KEY), "子项不占用数据库前缀，无效读取不构造父项");
-        var root = db.get(LocalFiles.KEY, FileModule.class).orElseThrow();
+        check(!db.has("ui", Module.class) && !filesOf(db).release(LocalFiles.KEY), "子项不占用数据库前缀，无效读取不构造父项");
+        var root = filesOf(db).get(LocalFiles.KEY, FileModule.class).orElseThrow();
         check(root.has("ui", Module.class) && root.get("ui", FileSource.class).isEmpty()
                 && !root.release("ui") && CREATED.get() == 0, "类型筛选、未命中及释放检查不构造子项");
         var data = get(db.read("localUI:state/main", EMPTY));
         var ui = (ConfigUi) root.get("ui", Module.class).orElseThrow();
         check(data.getString("name").equals("main") && data.getInt("instance") == ui.id && ui.initialized == 1
-                && db.get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow() == ui,
+                && filesOf(db).get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow() == ui,
                 "读取和不同父视图的直接查询共享已初始化的胜出子项");
         var pending = db.read("localUI:pending", EMPTY);
         try {
-            check(!pending.toCompletableFuture().isDone() && !root.release("ui") && !db.release(LocalFiles.KEY)
+            check(!pending.toCompletableFuture().isDone() && !root.release("ui") && !filesOf(db).release(LocalFiles.KEY)
                     && ui.saved == 0, "挂起的子项调用必须同时占用父子句柄");
         } finally {
             ui.pending.complete(EMPTY);
@@ -191,15 +201,15 @@ final class FileModuleCheck {
         var next = (ConfigUi) root.get("ui", Module.class).orElseThrow();
         check(next != ui && get(db.read("localUI:state/main", EMPTY)).getInt("instance") == next.id,
                 "直接查询重建后，路径必须调用新实例");
-        check(db.release(LocalFiles.KEY) && next.saved == 1, "释放父项应同时保存下属实例");
+        check(filesOf(db).release(LocalFiles.KEY) && next.saved == 1, "释放父项应同时保存下属实例");
         check(get(db.read("localUI:state/main", EMPTY)).getInt("instance") != next.id,
                 "从读取路径重建父项后不能复用已释放的子项");
     }
 
     private static void packs(ServerDatabaseRegistry db) throws Exception {
-        var config = db.get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow();
+        var config = filesOf(db).get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow();
         int before = CREATED.get();
-        var root = db.get(ControlPack.KEY, ControlPack.class).orElseThrow();
+        var root = filesOf(db).get(ControlPack.KEY, ControlPack.class).orElseThrow();
         var a = get(WARMED);
         String path = "controlPack:pages/main.html";
         check(get(db.read(path, EMPTY)).getString("body").equals("custom/A/server/pages")
@@ -216,14 +226,14 @@ final class FileModuleCheck {
             var b = (PackUi) root.get("ui", Module.class).orElseThrow();
             check(get(refreshed.get()).getInt("instance") == b.id && b != a, "回调立即发起的读取应复用新包子项");
             check(get(db.read(path, EMPTY)).getString("body").equals("custom/B/server/pages")
-                    && db.get(ControlPack.KEY, ControlPack.class).orElseThrow().get("ui", Module.class).orElseThrow() != a,
+                    && filesOf(db).get(ControlPack.KEY, ControlPack.class).orElseThrow().get("ui", Module.class).orElseThrow() != a,
                     "换包后同名文件和子项应来自新包");
         } finally {
             a.pending.complete(EMPTY);
         }
         reject(pending);
         check(get(db.read("localUI:pages/main.html", EMPTY)).getString("body").equals("local_files/pages")
-                && db.get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow() == config,
+                && filesOf(db).get(LocalFiles.KEY, FileModule.class).orElseThrow().get("ui", Module.class).orElseThrow() == config,
                 "选包不改变普通配置根的同名路径和子项实例");
     }
 
@@ -240,7 +250,7 @@ final class FileModuleCheck {
                     && !server.isCommon("controlPack:pages/main.html") && !client.supportsWatch("controlPack:pages/main.html"),
                     "只有公开的业务路径能生成跨端代理");
             session.tick();
-            var old = (PackUi) db.get(ControlPack.KEY, ControlPack.class).orElseThrow().get("ui", Module.class).orElseThrow();
+            var old = (PackUi) filesOf(db).get(ControlPack.KEY, ControlPack.class).orElseThrow().get("ui", Module.class).orElseThrow();
             var status = client.read("controlPack:status", EMPTY);
             var config = client.read("localUI:state/main", EMPTY);
             while (!requests.isEmpty()) session.receive(CODEC.decode(requests.remove()));

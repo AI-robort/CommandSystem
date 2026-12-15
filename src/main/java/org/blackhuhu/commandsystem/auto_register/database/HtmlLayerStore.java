@@ -8,12 +8,33 @@ import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.*;
+import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 /** 编号用于定位，原始上下文用于校验归属。通知在锁外发送。 */
 @Version("1.0.0")
 @RegisterDatabase(key = HtmlRegistry.KEY, side = Side.CLIENT)
 public final class HtmlLayerStore implements RenderLayerStore {
-    private record Entry(RenderContext owner, DataObject data, Set<DirtyMarkTransfer> listeners) {}
+    private final class Entry implements Runnable {
+        final RenderContext owner;
+        final DataObject data;
+        final Set<DirtyMarkTransfer> listeners;
+
+        Entry(RenderContext owner, DataObject data, Set<DirtyMarkTransfer> listeners) {
+            this.owner = owner;
+            this.data = data;
+            this.listeners = listeners;
+            DataObjectContents.observe(data, this);
+        }
+
+        @Override public void run() {
+            List<DirtyMarkTransfer> targets;
+            synchronized (HtmlLayerStore.this) {
+                if (records.get(owner.guiVmId()) != this) return;
+                targets = List.copyOf(listeners);
+            }
+            targets.forEach(DirtyMarkTransfer::markDirty);
+        }
+    }
     private final Map<Integer,Entry> records = new HashMap<>();
 
     @Override public synchronized void attach(RenderContext context, DataObject initial) {
@@ -36,6 +57,7 @@ public final class HtmlLayerStore implements RenderLayerStore {
         synchronized (this) {
             var entry = current(context);
             if (entry == null) return false;
+            if (entry.data == data) return true;
             records.put(context.guiVmId(), new Entry(context, Objects.requireNonNull(data), entry.listeners));
             if (entry.data.values().equals(data.values())) return true;
             listeners = List.copyOf(entry.listeners);

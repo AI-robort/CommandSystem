@@ -1,10 +1,11 @@
 package org.blackhuhu.commandsystem.api.sub_system.control_pack;
 
 import org.blackhuhu.commandsystem.api.database.FileModule;
-import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
@@ -14,7 +15,7 @@ import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlP
 import java.util.Optional;
 
 /**
- * 通过 {@link RegisterDatabase} 独立登记的数据库直属控制包来源。
+ * 通过 {@link RegisterFileMethod} 挂在 {@link CommandSystemFiles} 下的控制包来源。
  * 服务端从 {@link ServerDatabaseRegistry#account()} 取得选包，客户端只采用服务端确认的
  * 当前账号快照。模块保存该绑定的包键，账号快照更新时同步更新，切号或断连时清除旧绑定。
  * 后端通过 {@link ControlPackCatalog} 查询目录。HTML 页面自行决定何时调用后端注册的
@@ -25,7 +26,7 @@ import java.util.Optional;
  * 服务端按各端胜出注册项的 {@link RegisterFileMethod#side()} 和 {@link RegisterFileMethod#required()}
  * 检查资格。玩家使用需双端完整，指定 AI 仅需服务端完整且获得单独授权。
  * 检查入口见 {@link ServerControlPackCatalog}。失去玩家资格时停用已有的正式包访问。
- * 安装目录和展示副本由本根的 {@link RegisterDatabase#folders()} 声明，不参与包内文件匹配。
+ * 安装目录和展示副本由本根的 {@link FileRegistration} 声明，不参与包内文件匹配。
  * 查找子模块时只传子模块键，
  * 读取其数据时使用 {@code controlPack:} 加上方法声明的包内相对路径，路径中不含包键。
  *
@@ -60,7 +61,7 @@ import java.util.Optional;
  * 先切走再切回同一个包也不能恢复旧请求。
  */
 public interface ControlPack extends FileModule {
-    /** 数据库注册键，也是控制包文件读取键的前缀。 */
+    /** 文件系统直属注册键，也是控制包文件读取键的前缀。 */
     String KEY = "controlPack";
 
     /** 账号快照中的非空白字符串字段。缺失表示尚未选择控制包。 */

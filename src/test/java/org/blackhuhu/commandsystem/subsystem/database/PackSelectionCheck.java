@@ -143,7 +143,7 @@ public final class PackSelectionCheck {
             }
             var empty = codec.builder().build();
             for (var database : List.of(server, client)) {
-                database.registerDatabaseMethod(ControlPack.KEY, () -> ControlPackImpl.class);
+                database.registerFileSource(ControlPack.KEY, () -> ControlPackImpl.class);
                 database.init(empty);
             }
             client.attachFileWeb(new FileWebRuntime(suffix -> switch (suffix) {

@@ -134,7 +134,11 @@ public final class HtmlCheck {
         var dirty = new DirtyMarkTransfer();
         check(store.read(a, dirty).isPresent() && !store.submit(b, data), "同编号不同身份");
         check(store.submit(a, data) && !dirty.isDirty(), "重复写入触发监听");
-        check(store.submit(a, data.with("label", "next")) && dirty.isDirty(), "未通知页面");
+        data.get("label").orElseThrow().commitJava("published");
+        check(dirty.markClean(), "原地提交未通知页面");
+        check(store.submit(a, data.with("label", "next")) && dirty.markClean(), "未通知页面");
+        data.get("label").orElseThrow().commitJava("retired");
+        check(!dirty.isDirty(), "旧数据提交污染新页面");
         var requests = new DisplayRequests(a);
         var first = requests.openSource();
         var second = requests.openSource();

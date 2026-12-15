@@ -11,7 +11,7 @@ import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
-import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
+import org.blackhuhu.commandsystem.api.database.command_system.CacheFiles;
 import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 
 import java.io.FileNotFoundException;
@@ -183,7 +183,7 @@ final class FileSources {
 
     /** 这里只保留项目的直属目录名。各文件根内部允许自定义同名子目录。 */
     static boolean reserved(String first) {
-        return first.equalsIgnoreCase(CacheImpl.Directories.ROOT)
+        return first.equalsIgnoreCase(CacheFiles.KEY)
                 || first.equalsIgnoreCase("controlpacks")
                 || first.equalsIgnoreCase(ControlPackCatalog.CUSTOM_ROOT) || first.equalsIgnoreCase(ControlPackCatalog.BUILTIN_ROOT);
     }

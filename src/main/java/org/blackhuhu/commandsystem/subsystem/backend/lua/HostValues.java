@@ -4,65 +4,58 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_value.LuaValues;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
-import org.blackhuhu.commandsystem.util.data_object.DataCodecRegistryImpl;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectCodecImpl;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 import org.squiddev.cobalt.Constants;
 import org.squiddev.cobalt.LuaError;
-import org.squiddev.cobalt.LuaString;
 import org.squiddev.cobalt.LuaTable;
 import org.squiddev.cobalt.LuaValue;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 /** 宿主边界只交换数据快照。回调函数由调用桥单独绑定，不进入业务参数。 */
 final class HostValues {
     private HostValues() {}
 
-    /** 独立 DataValue 没有携带所属索引，只能按内置协议解码。 */
+    /** 仅在宿主没有提供绑定索引时使用内置协议。 */
     private static final class Builtins {
         static final DataObjectCodecImpl OBJECTS = DataObjectTypeRegister.builtins().create();
-        static final DataValue NIL = OBJECTS.builder().putNull("value").build().get("value").orElseThrow();
     }
 
     static DataValue freeze(Object value) {
-        return value == null ? Builtins.NIL : Builtins.OBJECTS.registry().fromJava(value);
+        return value == null ? Builtins.OBJECTS.registry().fromLua(DataTypes.NULL, Constants.NIL)
+                : Builtins.OBJECTS.registry().fromJava(value);
     }
 
     static DataObject.Builder builder() { return Builtins.OBJECTS.builder(); }
 
     static LuaValue toLua(Object value) {
-        return toLua(value, null, 0);
+        return toLua(value, 0);
     }
 
-    private static LuaValue toLua(Object value, DataCodecRegistryImpl codecs, int depth) {
+    private static LuaValue toLua(Object value, int depth) {
         if (value instanceof DataValue field) {
             if (field.isNull()) return Constants.NIL;
-            if (codecs == null) codecs = Builtins.OBJECTS.registry();
-            value = codecs.toJava(field, Object.class);
-            if (value instanceof byte[] bytes) return LuaString.valueOf(bytes);
-            if (value instanceof UUID id) return LuaValues.toValue(id.toString());
+            return DataObjectContents.codecOf(field).orElse(Builtins.OBJECTS).registry().toLua(field);
         }
-        if (value instanceof DataObject object) {
-            if (DataObjectContents.codecOf(object).orElse(null) instanceof DataObjectCodecImpl owner) {
-                codecs = owner.registry();
-            }
-            value = object.values();
-        }
+        if (value instanceof DataObject object) value = object.values();
         if (!(value instanceof Map || value instanceof List)) return LuaValues.toValue(value);
         if (depth >= 32) throw new IllegalArgumentException("宿主返回的表嵌套超过 32 层或含循环引用");
         LuaTable table = new LuaTable();
         if (value instanceof List<?> items) {
             int index = 1;
-            for (Object item : items) table.rawset(index++, toLua(item, codecs, depth + 1));
+            for (Object item : items) table.rawset(index++, toLua(item, depth + 1));
         } else {
             try {
                 for (var entry : ((Map<?, ?>) value).entrySet()) {
-                    table.rawset(toLua(entry.getKey(), codecs, depth + 1), toLua(entry.getValue(), codecs, depth + 1));
+                    try {
+                        table.rawset(toLua(entry.getKey(), depth + 1), toLua(entry.getValue(), depth + 1));
+                    } catch (IllegalArgumentException failure) {
+                        throw new IllegalArgumentException(entry.getKey() + " → Lua " + failure.getMessage(), failure);
+                    }
                 }
             } catch (LuaError invalidKey) {
                 throw new IllegalArgumentException("宿主返回的表键无效", invalidKey);

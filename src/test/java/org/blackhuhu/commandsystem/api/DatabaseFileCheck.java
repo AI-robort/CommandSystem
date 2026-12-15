@@ -6,7 +6,9 @@ import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -26,6 +28,8 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
 
 /** 只模拟文件变化和异步交付，实际路由、存储释放及整组确认由数据库处理。 */
 public final class DatabaseFileCheck {
@@ -52,7 +56,7 @@ public final class DatabaseFileCheck {
         @Override public byte[] bytes() { return new byte[]{1, 2, (byte) stamp.value()}; }
     }
 
-    @Version("1") @RegisterDatabase(key = "raw", side = Side.COMMON)
+    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "raw", side = Side.COMMON)
     private static final class Source extends Plain implements FileSource {
         private final Map<String, Map<DirtyMarkTransfer, Boolean>> listeners = new HashMap<>();
         private final Map<String, Frame> frames = new HashMap<>();
@@ -103,13 +107,13 @@ public final class DatabaseFileCheck {
     public static void main(String[] args) throws Exception {
         var bridge = new DatabaseMethodRegister();
         AutoRegistry.scan(VersionRegistrationCheck.read(Source.class), Dist.CLIENT, "test",
-                Map.of(RegisterDatabase.class.getName(), bridge));
+                Map.of(RegisterDatabase.class.getName(), bridge, RegisterFileMethod.class.getName(), bridge));
         var empty = DataObjectTypeRegister.builtins().create().builder().build();
         try (var db = new DatabaseRegistryImpl(); var server = new DatabaseRegistryImpl()) {
             bridge.install(Side.CLIENT, db);
             bridge.install(Side.SERVER, server);
             db.registerDatabaseMethod("plain", () -> Plain.class);
-            db.registerDatabaseMethod("other", () -> Source.class);
+            db.registerFileSource("other", () -> Source.class);
             db.init(empty);
             server.init(empty);
             var callbacks = new AtomicInteger();
@@ -132,7 +136,7 @@ public final class DatabaseFileCheck {
 
             var first = result(db.readFile(FIRST, mark));
             check(created == 1, "首次读取只加载实际来源");
-            Source raw = (Source) db.get("raw", FileSource.class).orElseThrow();
+            Source raw = (Source) filesOf(db).get("raw", FileSource.class).orElseThrow();
             var actual = raw.frame("demo:asset.bin");
             check(first.identity() == actual.identity() && first.stamp().same(actual.stamp())
                     && Arrays.equals(first.bytes(), actual.bytes()), "读取应保留实际来源的身份、版本和原文");
@@ -141,9 +145,9 @@ public final class DatabaseFileCheck {
             check(result(db.readFile("raw:demo:another.bin", null)).identity() != first.identity(),
                     "不同文件即使版本戳相等也有独立身份");
             check(result(db.bakeFile(SECOND, LENGTH, mark)) == 3, "应返回调用方指定的烘焙结果");
-            Source other = (Source) db.get("other", FileSource.class).orElseThrow();
+            Source other = (Source) filesOf(db).get("other", FileSource.class).orElseThrow();
             check(other != raw && "asset.bin".equals(other.lastKey) && other.lastMark == mark, "烘焙应分派给第二个来源");
-            check(!mark.isDirty() && !db.release("raw") && !db.release("other"), "初次登记不置脏且阻止释放");
+            check(!mark.isDirty() && !filesOf(db).release("raw") && !filesOf(db).release("other"), "初次登记不置脏且阻止释放");
 
             raw.change("demo:asset.bin");
             other.change("asset.bin");
@@ -156,7 +160,7 @@ public final class DatabaseFileCheck {
             db.unwatchFile(SECOND, mark);
             check("asset.bin".equals(other.lastKey) && other.lastMark == mark, "解除须使用内部键和原标记");
             other.change("asset.bin");
-            check(!mark.isDirty() && db.release("other"), "单独解除后停止通知并允许释放");
+            check(!mark.isDirty() && filesOf(db).release("other"), "单独解除后停止通知并允许释放");
             independentMarks(db, raw, mark);
             failedAndStale(db, raw, mark, callbacks);
             cancelledRead(db, raw, mark);
@@ -241,11 +245,11 @@ public final class DatabaseFileCheck {
         var pending = db.bakeFile(FIRST, LENGTH, mark);
         db.unwatchFile(FIRST, mark);
         check("demo:asset.bin".equals(raw.lastKey) && raw.lastMark == mark, "解除不得改变内部键和标记");
-        check(!db.release("raw"), "解除监听不能提前释放仍在处理的请求");
+        check(!filesOf(db).release("raw"), "解除监听不能提前释放仍在处理的请求");
         gate.complete(null);
         result(pending.handle((value, error) -> null));
         raw.change("demo:asset.bin");
-        check(!mark.isDirty() && db.release("raw"), "迟到的结果不能恢复监听");
+        check(!mark.isDirty() && filesOf(db).release("raw"), "迟到的结果不能恢复监听");
         int before = created;
         db.unwatchFile(FIRST, mark);
         check(created == before, "重复解除不重建已释放的存储");
