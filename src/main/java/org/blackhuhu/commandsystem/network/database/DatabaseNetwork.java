@@ -32,6 +32,8 @@ import org.blackhuhu.commandsystem.api.sub_system.lua.LuaModule;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_instance.LuaRef;
 import org.blackhuhu.commandsystem.dashboard.GuiOpenHandler;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
+import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.backend.command.ServerBackend;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaExecutorImpl;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaSession;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
@@ -98,8 +100,8 @@ public final class DatabaseNetwork {
         var runtime = SERVERS.get(player.server);
         var connection = player.connection;
         if (runtime == null || connection == null) throw new IllegalStateException("服务端或连接不可用");
-        return LuaSession.forAccount(runtime.backend, ref, runtime.database.forPlayer(player.getUUID()),
-                () -> connection.isAcceptingMessages() && player.connection == connection);
+        java.util.function.BooleanSupplier live = () -> connection.isAcceptingMessages() && player.connection == connection;
+        return LuaSession.forAccount(runtime.backend, ref, runtime.database.forConnection(player.getUUID(), live), live);
     }
 
     @SubscribeEvent
@@ -214,6 +216,7 @@ public final class DatabaseNetwork {
                 reloadPacks();
                 backend = AutoRegistryHandler.createBackend(Side.SERVER, objects, () -> Side.SERVER,
                         () -> { throw new SecurityException("服务端指令需要原调用账号"); });
+                ((ServerBackend) backend).attach(server, database);
                 backend.init(initial);
                 lua = backend.get(LuaModule.KEY, LuaModule.class).orElseThrow();
             } catch (RuntimeException failure) {
@@ -247,6 +250,7 @@ public final class DatabaseNetwork {
                 catch (RuntimeException failure) { LOGGER.error("无法载入控制包清单", failure); }
                 scanning = null;
             }
+            ((ServerBackend) backend).tick();
             lua.executor().beat(new Object());
             database.pollFileChanges();
             var iterator = peers.values().iterator();
@@ -313,6 +317,7 @@ public final class DatabaseNetwork {
                 backend = AutoRegistryHandler.createBackend(Side.CLIENT, objects, () -> Side.CLIENT,
                         () -> { throw new SecurityException("客户端不能注入服务端数据库"); });
                 try {
+                    ((BackendRegistryImpl) backend).attachLocal(database, net.minecraft.client.Minecraft.getInstance());
                     backend.init(objects.builder().build());
                     lua = backend.get(LuaModule.KEY, LuaModule.class).orElseThrow();
                     gui = AutoRegistryHandler.createGui(backend);

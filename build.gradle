@@ -67,6 +67,7 @@ def previousDatabaseCheck = backendCommandCheck
     guiVMCheck: 'subsystem.gui_vm.GuiVMCheck',
     htmlCheck: 'subsystem.gui_vm.html.tree.HtmlCheck',
     databaseBridgeCheck: 'api.DatabaseBridgeCheck',
+    dataHandleCheck: 'api.DataHandleCheck',
     databaseCheck: 'api.DatabaseCheck',
     packSelectionCheck: 'subsystem.database.PackSelectionCheck',
     databaseBakeCheck: 'api.DatabaseBakeCheck',

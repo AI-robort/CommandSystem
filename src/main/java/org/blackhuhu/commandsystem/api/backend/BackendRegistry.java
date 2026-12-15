@@ -1,6 +1,8 @@
 package org.blackhuhu.commandsystem.api.backend;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.backend.command.CommandDispatcher;
+import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 
@@ -15,6 +17,15 @@ import java.util.concurrent.CompletionStage;
  * 由宿主绑定调用来源。GuiVM 发出的本地指令自动携带来源实例身份，跨端请求在接收端重新鉴权。
  */
 public interface BackendRegistry extends Module {
+    /**
+     * 逻辑服务端宿主持有此扩展，客户端和普通业务模块不持有分发权限。
+     * 同一服务端的真实玩家、虚拟玩家和系统共用该分发器。
+     */
+    interface Server extends BackendRegistry {
+        /** 取得当前逻辑服务端的指令分发器，宿主负责随本服生命周期关闭。 */
+        CommandDispatcher dispatcher();
+    }
+
     /** 指令结果的 code 字段使用枚举名称字符串。调用方按 code 判断结果，message 只供展示。 */
     enum Code {
         /** 指令执行成功。 */
@@ -61,6 +72,10 @@ public interface BackendRegistry extends Module {
      * 本地方法返回业务快照，由执行端统一组装结果。转发方法返回执行端的完整结果，
      * 调用端直接传递，避免重复包装或将远端错误当作成功。
      *
+     * <p>指令帧契约要求手工登记和注解登记执行相同的签名及权限检查。
+     * {@link CommandFrame} 由执行端创建。转发入口不能提供帧或指定授权结果。
+     * 数据访问权限在数据库签发句柄时按桥筛选。替换指令后，旧订阅不得改投新方法。
+     *
      * @param template 注解声明的完整模板，例如 {@code unit move [targets] {options} <speed:double>}
      * @param moduleKey 所属模块的 {@link BackendMethod#key()}，调用端和执行端使用同一个键
      * @param method 本端的指令入口，执行端登记未绑定的实例方法，跨端调用方登记转发方法
@@ -88,8 +103,10 @@ public interface BackendRegistry extends Module {
      * 不绑定参数也不加载模块。没有匹配路径时返回 {@link Code#UNKNOWN_COMMAND}。
      * 命中有效入口后，按登记时确定的类型转换并校验各参数，按参数名组装 {@link DataObject}。
      * 参数转换失败时返回 {@link Code#INVALID_ARGUMENT}，不触发模块加载。
-     * 所属模块尚未加载时，先构造并初始化实例，再执行本次指令。
+     * 每次匹配成功都由宿主创建带来源的帧，核验来源、发起端和入口后才加载业务模块。
      * 账户写入须在提交时复核当前绑定和目标归属。异步切换线程时保留原调用身份。
+     * 服务端指令帧的授权、提交和失败处理见 {@link CommandDispatcher#execute}。
+     * 缺少宿主绑定时不能从文本推断来源或自动取得系统身份。
      *
      * <p>成功与失败都以 {@link DataObject} 正常完成。结果固定包含三个字段。
      * <ul>

@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.backend.command;
 
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
@@ -22,6 +23,8 @@ final class CommandSubscription {
     final DirtyMarkTransfer.Link link;
     private final List<WeakReference<Runnable>> callbacks = new ArrayList<>();
     private final CompletableFuture<DataObject> cancelled = new CompletableFuture<>();
+    // 查询成功后保留本轮新签发的句柄，让弱监听存活到替换或退订。
+    private List<DataHandle> handles = List.of();
     private volatile boolean closed;
     private volatile boolean active;
 
@@ -46,6 +49,12 @@ final class CommandSubscription {
         }
         close();
         return false;
+    }
+
+    synchronized void replaceHandles(List<DataHandle> next) {
+        handles.forEach(DataHandle::close);
+        if (closed) next.forEach(DataHandle::close);
+        handles = closed ? List.of() : next;
     }
 
     void activate() {
@@ -76,6 +85,7 @@ final class CommandSubscription {
         synchronized (this) {
             if (closed) return;
             closed = true;
+            replaceHandles(List.of());
         }
         for (var ref : callbacks) {
             Runnable callback = ref.get();

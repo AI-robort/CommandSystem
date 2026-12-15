@@ -4,6 +4,9 @@ import net.minecraft.server.packs.resources.ResourceManager;
 import net.neoforged.neoforge.common.util.Lazy;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
+import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
+import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
+import org.blackhuhu.commandsystem.subsystem.database.bridge.BridgeFrames;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileRoot;
@@ -49,12 +52,13 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** 本端只登记一份类型和未绑定的读取函数。每个实际存储范围独立持有已访问的句柄。 */
-public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
+public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoCloseable {
     record Getter(String key, boolean watch, DataGetter.Watch<Module, CompletionStage<DataObject>> call,
                   FileProcessor processor) {}
 
     private static final class Catalog {
         final Map<String, Lazy<Class<? extends Module>>> types = new ConcurrentHashMap<>();
+        final Map<String, RegisterDataHandle.Factory<Module>> handles = new ConcurrentHashMap<>();
         final Map<String, PathTree<Getter>> trees = new ConcurrentHashMap<>();
         final FileSystemModule.Registry files = new FileSystemModule.Registry();
 
@@ -197,7 +201,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     }
 
     final Supplier<RootFiles> selectedRoot(Storage store, String key) {
-        BooleanSupplier valid = fileBinding(store);
+        BooleanSupplier valid = storageBinding(store);
         return () -> {
             if (!valid.getAsBoolean()) throw new SecurityException("文件根绑定已失效");
             RootFiles current = store.root(key);
@@ -210,7 +214,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     @Override
     public FileRoot fileRoot(String source) { return files().fileRoot(source); }
 
-    private BooleanSupplier fileBinding(Storage store) {
+    private BooleanSupplier storageBinding(Storage store) {
         CacheImpl cache = store.cache;
         return () -> valid() && store.cache == cache && !cache.isClosed();
     }
@@ -222,14 +226,14 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
                 () -> new IllegalStateException("未登记 Lua Ref 索引"));
         synchronized (store) {
             checkAccess();
-            return index.bound(store.directory, fileBinding(store));
+            return index.bound(store.directory, storageBinding(store));
         }
     }
 
     /** 文件网在图锁外一次捕获账号存储。每个入口再单独固定文件根，换包不撤销普通配置的图。 */
     private final class FileSession implements FileWebRuntime.Session {
         private final Storage store = storage(true);
-        private final BooleanSupplier valid = fileBinding(store);
+        private final BooleanSupplier valid = storageBinding(store);
         private final Object scope = store.fileScope(valid);
 
         @Override public boolean valid() { return valid.getAsBoolean(); }
@@ -262,7 +266,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     protected final ControlPackPreview preview(ControlPackCatalog.Entry entry, ControlPackTransfer transfer,
                                                BooleanSupplier active) {
         var store = storage(true);
-        var bound = fileBinding(store);
+        var bound = storageBinding(store);
         var source = new TransferredFiles(entry.key(), transfer, store.cache);
         class Preview implements ControlPackPreview, FileWebRuntime.Session {
             final String prefix = KEY + ":" + entry.key() + "/";
@@ -361,6 +365,36 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
                 || catalog.files.sources.putIfAbsent(key, Lazy.of(type::get)) != null) {
             throw new IllegalArgumentException("文件来源键无效或重复 " + key);
         }
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T extends Module> void registerDataHandle(String key, RegisterDataHandle.Factory<T> factory) {
+        checkOwner();
+        String module = prefix(key);
+        Objects.requireNonNull(factory);
+        if (key.lastIndexOf(':') != module.length() || !catalog.types.containsKey(module))
+            throw new IllegalArgumentException("无效的业务存储或签发键 " + key);
+        if (catalog.handles.putIfAbsent(key, (storage, frame, request) ->
+                factory.open((T) storage, frame, request)) != null)
+            throw new IllegalArgumentException("句柄签发键重复 " + key);
+    }
+
+    @Override
+    public DataHandle open(String key, DataObject request) {
+        var view = BridgeFrames.current(this);
+        checkAccess();
+        var factory = catalog.handles.get(key);
+        if (factory == null) throw new IllegalArgumentException("未知句柄键 " + key);
+        var store = storage(true);
+        var slot = slot(store, prefix(key));
+        var instance = slot.get(store.cache, this::valid);
+        var bound = storageBinding(store);
+        var pack = store.control;
+        var handle = view.issue(request, (frame, data) -> factory.open(instance, frame, data),
+                () -> bound.getAsBoolean() && store.control == pack && slot.loaded(instance));
+        slot.track(handle, instance);
+        return handle;
     }
 
     @Override
@@ -674,6 +708,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
                 notify = control.retire();
                 control = next;
             }
+            snapshot().forEach(StorageSlot::closeHandles);
             notify.run();
             cache.monitor().invalidate();
             retireChildren(ControlPack.KEY);
@@ -698,6 +733,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
             }
             notifications.values().forEach(Runnable::run);
             notifications.keySet().forEach(this::retireChildren);
+            snapshot().forEach(StorageSlot::closeHandles);
             previous.close();
         }
 

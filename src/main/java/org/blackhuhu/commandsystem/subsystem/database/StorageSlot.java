@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.database;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
@@ -57,6 +58,22 @@ final class StorageSlot extends ModuleChain {
     private volatile BakeBatch batch;
     private final Map<DirtyMarkTransfer, Map<Query, Watch>> watches = new WeakHashMap<>();
     private volatile Module loaded;
+    private final Set<DataHandle> handles = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
+    boolean loaded(Module instance) { return loaded == instance; }
+
+    synchronized void track(DataHandle handle, Module owner) {
+        if (loaded != owner) {
+            handle.close();
+            throw new IllegalStateException("签发期间存储已释放");
+        }
+        handles.add(handle);
+    }
+
+    synchronized void closeHandles() {
+        handles.forEach(DataHandle::close);
+        handles.clear();
+    }
 
     StorageSlot(String key, ModuleHandle<?> handle, FileSubscriptions files,
                 PathTree<DatabaseRegistryImpl.Getter> tree, Supplier<DataObject> initial, Supplier<RootFiles> root,
@@ -303,6 +320,7 @@ final class StorageSlot extends ModuleChain {
 
     @Override protected void released() {
         loaded = null;
+        closeHandles();
         batch = null;
         generation = null;
         children.clear();

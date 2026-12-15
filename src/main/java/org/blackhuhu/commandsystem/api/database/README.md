@@ -1,5 +1,7 @@
 # Database 与文件系统
 
+**业务句柄**　[数据句柄与桥协议](bridge/README.md) 使用数据库键和请求申请句柄，宿主自动传入当前帧。桥接收和返回 `DataObject`。HTML 页面数据使用 `html:page` 句柄。文件、缓存及已有快照读取继续使用下文的独立入口。
+
 [RegisterDatabase](RegisterDatabase.java) 只声明 `key`、`side`。地形、无人机状态、HTML 数据和 Lua 引用索引仍是普通数据库存储。地形只驻留服务端内存。文件系统 [CommandSystemFiles](command_system/CommandSystemFiles.java) 是 Database 的直属模块，注册键为 `command_system`。
 
 ## 启动与作用域

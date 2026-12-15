@@ -386,6 +386,10 @@ public final class DatabaseClientCheck {
                             + " privateDenied=true clientLuaReplies=" + 2 * (round + 1) + " serverLuaReplies=" + 2 * (round + 1));
                     return;
                 }
+                var issued = TestDatabase.ServerHealthQuery.issued;
+                check(issued.size() == 6 && issued.stream().allMatch(handle -> handle.isClosed()),
+                        "server handles leaked after stop");
+                log("DATA_HANDLES serverThread=true playerBound=true filtered=true watched=6 closed=6");
                 log("LUA_CALLBACKS listenersPerSide=2 rounds=3 parallel=true tickResume=true mainThread=true");
                 log("VERIFIED health=45 callbacks=3 luaHealth=" + LUA_HEALTH
                         + " clientLuaReads=" + clientLua.calls.get() + " serverLuaReads=" + serverLua.calls.get()

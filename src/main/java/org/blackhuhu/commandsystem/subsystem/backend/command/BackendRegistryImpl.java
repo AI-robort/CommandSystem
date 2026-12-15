@@ -1,7 +1,12 @@
 package org.blackhuhu.commandsystem.subsystem.backend.command;
 
+import net.minecraft.util.thread.BlockableEventLoop;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
+import org.blackhuhu.commandsystem.api.backend.command.CommandSource;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.database.bridge.BridgeFrames;
+import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
@@ -29,7 +34,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /** 一个逻辑端、一次运行时的后端模块表和指令森林。宿主按调用上下文提供来源端和数据库绑定。 */
-public final class BackendRegistryImpl implements BackendRegistry, CommandWatch {
+public class BackendRegistryImpl implements BackendRegistry, CommandWatch {
     // 输入分词时跳过空词，空串可唯一表示参数分支。
     private static final String PARAMETER = "";
     private static final Pattern PLACEHOLDER = Pattern.compile("<([^<>:]+)(?::([^<>:]+))?>");
@@ -86,6 +91,10 @@ public final class BackendRegistryImpl implements BackendRegistry, CommandWatch 
     private volatile DataObject initData;
     private final DataObjectCodec objects;
     final CommandResults results;
+    final BridgeFrames frames = new BridgeFrames();
+    private DatabaseRegistryImpl local;
+    private BlockableEventLoop<?> clientThread;
+    private volatile boolean failed;
     private final Side side;
     private final Supplier<Side> source;
     private final Supplier<ServerDatabaseRegistry> database;
@@ -101,6 +110,19 @@ public final class BackendRegistryImpl implements BackendRegistry, CommandWatch 
         this.results = new CommandResults(objects);
         this.source = Objects.requireNonNull(source);
         this.database = Objects.requireNonNull(database);
+    }
+
+    /** 客户端宿主在初始化时指定本端存储，不允许按业务参数选择实例。 */
+    public void attachLocal(DatabaseRegistryImpl database, BlockableEventLoop<?> clientThread) {
+        if (side != Side.CLIENT || local != null || initData != null)
+            throw new IllegalStateException("只能在客户端初始化前绑定一次");
+        local = Objects.requireNonNull(database);
+        this.clientThread = Objects.requireNonNull(clientThread);
+    }
+
+    void storageFailure(Exception cause) {
+        failed = true;
+        results.failure(Code.INTERNAL, "指令存储", cause);
     }
 
     @Override
@@ -123,7 +145,7 @@ public final class BackendRegistryImpl implements BackendRegistry, CommandWatch 
     public void registerCommand(String template, String moduleKey, MethodHandle method) {
         checkKey(moduleKey);
         Template parsed = Template.parse(template);
-        var target = CommandTarget.resolve(moduleKey, parsed.parameters(), method, side);
+        var target = CommandTarget.resolve(template, moduleKey, parsed.parameters(), method, side);
         synchronized (root) {
             Node node = root;
             for (String word : parsed.path()) {
@@ -172,6 +194,12 @@ public final class BackendRegistryImpl implements BackendRegistry, CommandWatch 
 
     @Override
     public CompletionStage<DataObject> execute(String input, DirtyMarkTransfer dirty) {
+        if (clientThread != null && !clientThread.isSameThread()) {
+            var binding = local.cache();
+            return clientThread.submit(() -> binding == local.cache()
+                    ? execute(input, source, null, null, dirty) : results.reject(Code.UNAVAILABLE))
+                    .thenCompose(receipt -> receipt);
+        }
         return execute(input, source, null, null, dirty);
     }
 
@@ -190,7 +218,7 @@ public final class BackendRegistryImpl implements BackendRegistry, CommandWatch 
         });
     }
 
-    private static boolean valid(ServerDatabaseRegistry account) {
+    static boolean valid(ServerDatabaseRegistry account) {
         try {
             return account.account() != null;
         } catch (SecurityException | IllegalStateException expired) {
@@ -219,7 +247,7 @@ public final class BackendRegistryImpl implements BackendRegistry, CommandWatch 
                     return results.reject(Code.UNAVAILABLE);
                 }
             }
-            return dispatch(input, caller, binding, context, dirty);
+            return dispatch(input, caller, binding, context, dirty, null, null);
         } catch (SecurityException denied) {
             invalidateExisting(dirty);
             return results.reject(Code.FORBIDDEN);
@@ -231,8 +259,8 @@ public final class BackendRegistryImpl implements BackendRegistry, CommandWatch 
 
     private CompletionStage<DataObject> dispatch(String input, Supplier<Side> caller,
                                                  ServerDatabaseRegistry binding, RenderContext context,
-                                                 DirtyMarkTransfer dirty) {
-        if (initData == null) return results.reject(Code.UNAVAILABLE);
+                                                 DirtyMarkTransfer dirty, CommandFrameImpl parent, CallOrigin issued) {
+        if (initData == null || failed) return results.reject(Code.UNAVAILABLE);
         if (input == null || input.isBlank()) return results.reject(Code.SYNTAX);
         var parser = new CommandInput(objects);
         List<String> words;
@@ -258,15 +286,18 @@ public final class BackendRegistryImpl implements BackendRegistry, CommandWatch 
         } catch (IllegalArgumentException invalid) {
             return results.reject(Code.INVALID_ARGUMENT);
         }
-        Side origin = target.caller() == null && dirty == null ? null : caller.get();
+        Side origin = caller.get();
         if (target.caller() != null && target.caller() != origin) {
             invalidateExisting(dirty);
             return results.reject(Code.FORBIDDEN);
         }
         if (context != null && target.needsDatabase()) return results.reject(Code.FORBIDDEN);
-        var account = binding == null && target.needsDatabase()
-                ? Objects.requireNonNull(database.get(), "缺少服务端数据库绑定") : binding;
-        if (dirty == null) return target.invoke(this, owner, bound, account, context, null);
+        var account = binding;
+        if (issued == null && binding == null && (target.needsDatabase() || target.needsFrame() && side == Side.SERVER))
+            account = Objects.requireNonNull(database.get(), "缺少服务端数据库绑定");
+        if (target.needsDatabase() && account == null) return results.reject(Code.FORBIDDEN);
+        CallOrigin identity = issued == null ? identify(origin, account, context) : issued;
+        if (dirty == null) return invoke(identity, parent, input, target, owner, bound, null);
 
         CommandSubscription watch;
         synchronized (root) {
@@ -286,21 +317,21 @@ public final class BackendRegistryImpl implements BackendRegistry, CommandWatch 
             }
         }
         if (watch == null) {
-            var receipt = target.invoke(this, owner, bound, account, context, null);
+            var receipt = invoke(identity, parent, input, target, owner, bound, null);
             return context == null ? receipt : receipt.thenApply(reply ->
                     context.isOpen() ? reply : results.error(Code.UNAVAILABLE));
         }
-        return query(watch, owner, bound, account);
+        return query(watch, owner, bound, account, identity, input);
     }
 
     private CompletionStage<DataObject> query(CommandSubscription watch, ModuleHandle<?> owner, DataObject args,
-                                              ServerDatabaseRegistry account) {
+                                              ServerDatabaseRegistry account, CallOrigin identity, String input) {
         if (!watch.live() || account != null && !watch.database.account().get(ServerDatabaseRegistry.ACCOUNT_ID, UUID.class)
                 .equals(account.account().get(ServerDatabaseRegistry.ACCOUNT_ID, UUID.class))) {
             watch.close();
             return results.reject(watch.context != null ? Code.UNAVAILABLE : Code.FORBIDDEN);
         }
-        var pending = watch.target.invoke(this, owner, args, watch.database, watch.context, watch.link.source());
+        var pending = invoke(identity, null, input, watch.target, owner, args, watch);
         return watch.untilClosed(pending)
                 .thenApply(reply -> {
                     if (reply == null || !watch.live()) return results.error(Code.UNAVAILABLE);
@@ -308,6 +339,37 @@ public final class BackendRegistryImpl implements BackendRegistry, CommandWatch 
                     if (Code.SUCCESS.name().equals(reply.getString("code"))) watch.activate();
                     return reply;
                 });
+    }
+
+    private CallOrigin identify(Side origin, ServerDatabaseRegistry account, RenderContext gui) {
+        if (account != null) {
+            DataObject record = account.account();
+            return new CallOrigin(this, origin, CommandSource.Kind.PLAYER,
+                    record.get(ServerDatabaseRegistry.PLAYER_ID, UUID.class),
+                    record.get(ServerDatabaseRegistry.ACCOUNT_ID, UUID.class),
+                    account instanceof DatabaseRegistryImpl registry ? registry : null, account, gui,
+                    null, () -> null, () -> valid(account));
+        }
+        var client = local instanceof ClientDatabaseRegistryImpl db ? db : null;
+        var tag = client == null ? null : client.accountTag();
+        return new CallOrigin(this, origin, CommandSource.Kind.LOCAL, null, tag == null ? null : tag.account(),
+                local, null, gui, null, () -> null, () -> client == null || client.accountTag() == tag);
+    }
+
+    private CompletionStage<DataObject> invoke(CallOrigin identity, CommandFrameImpl parent, String input,
+                                                CommandTarget target, ModuleHandle<?> owner, DataObject args,
+                                                CommandSubscription subscription) {
+        return new CommandFrameImpl(identity, parent, input, target, args).run(target, owner, subscription);
+    }
+
+    DataObject nested(CommandFrameImpl parent, String input) {
+        var issuer = parent.origin();
+        return dispatch(input, issuer::side, issuer.account, issuer.gui, null, parent, issuer).toCompletableFuture().join();
+    }
+
+    CompletionStage<DataObject> dispatchIssued(CallOrigin issuer, String input, DirtyMarkTransfer dirty) {
+        if (issuer.host != this || !issuer.live()) return results.reject(Code.FORBIDDEN);
+        return dispatch(input, issuer::side, issuer.account, issuer.gui, dirty, null, issuer);
     }
 
     @Override

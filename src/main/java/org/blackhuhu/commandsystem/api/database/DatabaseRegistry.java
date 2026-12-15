@@ -1,6 +1,8 @@
 package org.blackhuhu.commandsystem.api.database;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
+import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
@@ -67,6 +69,25 @@ import java.util.function.Supplier;
  * 释放未加载的实例返回 false。进行中的异步调用持有句柄直至实际工作结束。
  */
 public interface DatabaseRegistry extends Module, FileSource {
+    /**
+     * 业务句柄注册扩展。宿主统一收集方法，向调用者只提供 {@link DataHandle.Access}。
+     * {@link DataHandle.Access#open} 只返回句柄。现有文件读取、烘焙和快照接口保持独立，
+     * 不得用 read 或 readFile 调用句柄入口，也不得用 open 直接取得存储实例。
+     */
+    interface WithHandles extends DatabaseRegistry, DataHandle.Access {
+        /**
+         * 按完整键登记未绑定的句柄签发方法。与 {@link RegisterDataHandle} 共用键表，
+         * 登记不创建模块或句柄。调用时由宿主确定当前帧、端与存储范围。
+         * 不因登记而向远端发布访问权。
+         *
+         * @param key 存储键和签发方法键组成的完整键
+         * @param factory 未绑定实例方法
+         * @param <T> 已注册的存储类型
+         * @throws IllegalArgumentException 所属存储未登记、签名无效、键非法或重复
+         */
+        <T extends Module> void registerDataHandle(String key, RegisterDataHandle.Factory<T> factory);
+    }
+
     /**
      * 当前数据库范围的内建缓存。实例烘焙和日常读取取得同一缓存，不能独立注册或释放。
      * 缓存及其来源不得跨绑定使用。切号或断连后旧任务不能向新的绑定交付结果。

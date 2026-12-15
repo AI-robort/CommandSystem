@@ -4,7 +4,7 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.Command;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.gui_vm.*;
+import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.html.HtmlRegistry;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -17,19 +17,20 @@ import java.util.Optional;
 @Version("1.0.0")
 @BackendMethod(key = HtmlRegistry.KEY, side = Side.CLIENT)
 public final class HtmlCommands implements Module {
-    private RenderLayerStore store() {
-        return DatabaseNetwork.client().get(HtmlRegistry.KEY, RenderLayerStore.class).orElseThrow();
-    }
+    private static final String PAGE = HtmlRegistry.KEY + ":page";
 
     @Command(template = "html data {fields}", side = Side.CLIENT)
     public DataObject submit(RenderContext context, DataObject args) {
-        var data = args.getObject("fields");
-        if (!store().submit(context, data)) throw new IllegalStateException("界面未装入 HTML 层");
-        return data;
+        try (var page = DatabaseNetwork.client().open(PAGE, args.without("fields"))) {
+            return page.call("submit", args.getObject("fields"));
+        }
     }
     @Command(template = "html data", side = Side.CLIENT)
     public DataObject read(RenderContext context, DataObject args, DirtyMarkTransfer dirty) {
-        return store().read(context, dirty).orElseThrow(() -> new IllegalStateException("界面未装入 HTML 层"));
+        var page = DatabaseNetwork.client().open(PAGE, args);
+        // 监听时句柄由后端订阅持有，刷新或退订时统一释放。
+        if (dirty != null) return page.call("data", args, dirty);
+        try (page) { return page.call("data", args); }
     }
 
     @Override public void init(DataObject initial) {}

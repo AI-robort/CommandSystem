@@ -11,6 +11,7 @@ import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseR
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.backend.command.ServerBackend;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.version.VersionManager;
 
@@ -49,7 +50,8 @@ public final class BackendMethodRegister implements AutoRegistry.VersionedRegist
                                   Supplier<ServerDatabaseRegistry> database) {
         if (Objects.requireNonNull(side) == Side.COMMON) throw new IllegalArgumentException("需要具体的运行端");
         var declarations = side == Side.CLIENT ? client : server;
-        var registry = new BackendRegistryImpl(side, objects, source, database);
+        BackendRegistryImpl registry = side == Side.SERVER ? new ServerBackend(objects, source, database)
+                : new BackendRegistryImpl(side, objects, source, database);
         declarations.entries.forEach((key, entry) -> {
             try {
                 Class<? extends Module> type = Class.forName(entry.member(), false,

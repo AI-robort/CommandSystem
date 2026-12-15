@@ -6,6 +6,9 @@ import net.neoforged.neoforge.common.util.Lazy;
 import net.neoforged.neoforgespi.language.ModFileScanData;
 import org.blackhuhu.commandsystem.api.AutoRegistry;
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
+import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
+import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
@@ -58,6 +61,8 @@ import static org.objectweb.asm.Opcodes.ACC_SYNTHETIC;
 
 /** 按端选择版本，只检查胜出类的字节码。存储类型和读取函数在首次使用时解析。 */
 public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegistryHandler {
+    private static final String HANDLE = Type.getDescriptor(RegisterDataHandle.class);
+    private static final MethodType HANDLE_TYPE = MethodType.methodType(DataHandle.class, CommandFrame.class, DataObject.class);
     private static final String GETTER = Type.getDescriptor(DataGetter.class);
     private static final String BAKE = Type.getDescriptor(Bake.class);
     private static final MethodType BAKE_TYPE = MethodType.methodType(CompletionStage.class, Cache.class);
@@ -317,7 +322,12 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
                     node.interfaces, node.superName, new HashSet<>())) {
                 throw new IllegalArgumentException("注册类须实现 " + required.getSimpleName());
             }
-            return new Plan(child, entry, directory, physical, diskRoot, getters);
+            var handles = handleMethods(node);
+            if (!handles.isEmpty() && (child != null || declaration.fileRoot || CommandSystemFiles.KEY.equals(root)
+                    || !implementsType(loader, Type.getInternalName(Module.class), node.interfaces, node.superName, new HashSet<>()))) {
+                throw new IllegalArgumentException("句柄签发方法需要普通数据库存储 " + root);
+            }
+            return new Plan(child, entry, directory, physical, diskRoot, getters, handles);
         } catch (IOException | ReflectiveOperationException | RuntimeException failure) {
             throw new IllegalArgumentException("装配数据库模块失败 " + root + " / " + entry.member(), failure);
         }
@@ -369,8 +379,47 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
                 .getConstructor().newInstance().directory(parent), "目录声明为空");
     }
 
+    private static Map<String, String> handleMethods(ClassNode node) {
+        Map<String, String> methods = new LinkedHashMap<>();
+        for (var method : node.methods) {
+            if (method.visibleAnnotations == null || (method.access & (ACC_SYNTHETIC | ACC_BRIDGE)) != 0) continue;
+            for (var annotation : method.visibleAnnotations) {
+                if (!HANDLE.equals(annotation.desc)) continue;
+                if (!matches(method, HANDLE_TYPE, DataHandle.class) || annotation.values == null
+                        || annotation.values.size() != 2 || !"key".equals(annotation.values.getFirst())
+                        || !(annotation.values.getLast() instanceof String key) || key.isBlank() || key.contains(":")
+                        || methods.putIfAbsent(key, method.name) != null) {
+                    throw new IllegalArgumentException("句柄键重复或签发方法无效 " + node.name + "." + method.name);
+                }
+            }
+        }
+        return methods;
+    }
+
+    private static void bindHandle(DatabaseRegistryImpl registry, Lazy<Class<? extends Module>> owner,
+                                   String key, String name) {
+        var method = Lazy.of(() -> {
+            var type = owner.get();
+            try {
+                return MethodHandles.privateLookupIn(type, MethodHandles.lookup()).findVirtual(type, name, HANDLE_TYPE);
+            } catch (ReflectiveOperationException failure) {
+                throw new IllegalStateException("无法解析句柄签发方法 " + key, failure);
+            }
+        });
+        registry.registerDataHandle(key, (storage, frame, request) -> {
+            try {
+                return (DataHandle) method.get().invoke(storage, frame, request);
+            } catch (RuntimeException | Error failure) {
+                throw failure;
+            } catch (Throwable failure) {
+                throw new CompletionException(failure);
+            }
+        });
+    }
+
     private record Plan(String child, VersionManager.Entry<Declaration> entry, RegistrationPath directory,
-                        List<RegistrationPath> physical, boolean diskRoot, Map<List<String>, Getter> getters) {
+                        List<RegistrationPath> physical, boolean diskRoot, Map<List<String>, Getter> getters,
+                        Map<String, String> handles) {
         Plan select(Side target, Map<List<String>, String> paths) {
             var selected = new LinkedHashMap<List<String>, Getter>();
             getters.forEach((shape, getter) -> {
@@ -380,7 +429,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
                 if (previous != null) throw new IllegalArgumentException("读取路径冲突 " + previous + " / " + owner);
                 selected.put(shape, getter);
             });
-            return new Plan(child, entry, directory, physical, diskRoot, selected);
+            return new Plan(child, entry, directory, physical, diskRoot, selected, handles);
         }
 
         void publish(DatabaseRegistryImpl registry, ClassLoader loader, String root, Side target) {
@@ -400,6 +449,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
                 registry.registerFileModule(root, child, entry.declaration().parent, type::get,
                         getters.values().stream().map(Getter::key).toList());
             }
+            handles.forEach((key, name) -> bindHandle(registry, type, root + ":" + key, name));
             String provider = entry.provider() + "@" + entry.implementationVersion() + "/" + member;
             for (Getter getter : getters.values()) {
                 getter.bind(registry, type, provider);

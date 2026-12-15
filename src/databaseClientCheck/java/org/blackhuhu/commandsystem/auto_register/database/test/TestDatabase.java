@@ -13,7 +13,9 @@ import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
-import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
+import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
+import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.RegisterWebNodeFactory;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
@@ -139,16 +141,22 @@ public abstract class TestDatabase implements Module {
     @BackendMethod(key = "healthProbe", side = Side.SERVER)
     public static final class ServerHealthQuery extends TestDatabase {
         static final UUID ACCOUNT = UUID.randomUUID();
+        static final List<DataHandle> issued = new java.util.concurrent.CopyOnWriteArrayList<>();
         static final AtomicInteger calls = new AtomicInteger();
 
         @Command(template = "probe health", side = Side.SERVER)
-        private CompletionStage<DataObject> health(ServerDatabaseRegistry database, DataObject args, DirtyMarkTransfer dirty) {
+        private DataObject health(CommandFrame frame, DataObject args, DirtyMarkTransfer dirty) {
             if (dirty == null) throw new IllegalArgumentException("missing server Lua watch mark");
-            if (!ACCOUNT.equals(database.account().get(ServerDatabaseRegistry.ACCOUNT_ID, UUID.class))) {
+            if (!ACCOUNT.equals(frame.source().accountId().orElseThrow()) || !frame.server().orElseThrow().isSameThread()
+                    || !frame.player().orElseThrow().getUUID().equals(frame.source().id())) {
                 throw new SecurityException("wrong server Lua account");
             }
             calls.incrementAndGet();
-            return database.read(HealthQuery.PATH, args.with("extra", true), dirty);
+            var handle = frame.database().open("test:selection", args.with("entities", List.of("0042", "hidden")));
+            if (!handle.scope("health").getList("entities").equals(args.with("ids", List.of("0042")).getList("ids")))
+                throw new AssertionError("wrong handle scope");
+            issued.add(handle);
+            return handle.call("health", args.with("extra", true), dirty);
         }
     }
 
@@ -359,6 +367,14 @@ public abstract class TestDatabase implements Module {
     public static final class Server extends TestDatabase {
         private final DirtyListeners listeners = new DirtyListeners();
         private volatile int health = 90;
+
+        @RegisterDataHandle(key = "selection")
+        private DataHandle selection(CommandFrame frame, DataObject request) {
+            if (!frame.source().accountId().orElseThrow().equals(ServerHealthQuery.ACCOUNT)
+                    || request.getList("entities").size() != 2) throw new SecurityException();
+            return frame.database().handle().bind("health", empty.with("entities", List.of("0042")),
+                    (data, dirty) -> health(data.with("id", "0042"), dirty)).build();
+        }
 
         @DataGetter(key = "<id>/health", side = Side.COMMON)
         private DataObject health(DataObject args, DirtyMarkTransfer dirty) {

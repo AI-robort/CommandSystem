@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.api.database;
 
+import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.module.Module;
@@ -19,6 +20,7 @@ import java.lang.annotation.Target;
  * <p>例如代码页库可以提供接收文件名、直接返回代码页对象的 load 方法。
  * 对外提供快照的下属方法标注 {@link DataGetter}，可按需接收 {@link DirtyMarkTransfer}。
  * 需要预热的存储可标注 {@link Bake}。仅提供业务接口的存储无需声明读取方法。
+ * 使用 {@link RegisterDataHandle} 标注签发方法，完整键由存储键和方法键组成。
  * {@link CommandSystemFiles} 负责文件系统，文件来源及其下属方法使用 {@link RegisterFileMethod}。
  * 数据库普通注册项无需目录，也不自动暴露文件读取能力。
  *

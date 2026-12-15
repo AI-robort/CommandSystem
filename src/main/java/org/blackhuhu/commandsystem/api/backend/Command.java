@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.api.backend;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.util.Side;
 
@@ -11,7 +12,7 @@ import java.lang.annotation.Target;
 import java.util.concurrent.CompletionStage;
 
 /**
- * {@link BackendMethod} 的公开指令，版本跟随所属类。调用端与执行端不同时生成转发桩。
+ * {@link BackendMethod} 的公开指令，版本跟随所属类。调用端与执行端不同时需要转发桩。
  * 指令方法接收 DataObject，返回业务快照 DataObject 或 CompletionStage&lt;DataObject&gt;。
  * {@link BackendRegistry#execute(String)} 将业务快照放在结果的 {@code data} 字段中，
  * 统一填写 {@code code} 和 {@code message}。无需业务数据时返回空快照。
@@ -29,11 +30,11 @@ import java.util.concurrent.CompletionStage;
  * 存储按原界面实例键定位记录并校验归属。缺层或来源失效时停止投递，不能选择其他界面。
  * 同名业务字段不能覆盖 guiVmId，跨端请求也不传递客户端界面身份。
  *
- * <p>服务端方法可在业务参数前声明由宿主绑定的 ServerDatabaseRegistry。
- * 切换控制包时，后端调用
- * {@link org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry#selectControlPack}，
- * 只传入包键。切换已有账号时由后端调用 bindAccount。
- * 注入参数及目标账户由服务端确定，不能从网络或业务字段反序列化。
+ * <p>宿主为每次调用创建带来源的 {@link CommandFrame}。
+ * 指令可在 DataObject 前声明帧参数，同步操作可使用 {@link CommandFrame#database()} 申请句柄。
+ * 数据库自动将当前帧交给签发方法，按请求分别筛选每条桥的授权范围。指令无需列出数据库路径。
+ * 帧参数不占模板参数，不与其他注入上下文混用。现有客户端指令签名保留。
+ * 使用帧的异步业务须通过 {@link CommandFrame#afterCommit} 交付后续结果。
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)

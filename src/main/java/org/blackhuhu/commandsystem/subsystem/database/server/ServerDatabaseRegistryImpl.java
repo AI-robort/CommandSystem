@@ -131,6 +131,19 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         return new ServerDatabaseRegistryImpl(this, current(playerId), false, () -> true);
     }
 
+    /** 指令来源捕获原连接，切号或断开后旧视图不可续用。 */
+    public ServerDatabaseRegistryImpl forConnection(UUID playerId, BooleanSupplier connected) {
+        return new ServerDatabaseRegistryImpl(this, current(playerId), false, Objects.requireNonNull(connected));
+    }
+
+    public boolean boundTo(ServerDatabaseRegistryImpl master) {
+        return binding != null && !storageOnly && accounts == master.accounts;
+    }
+
+    public UUID boundPlayerId() { return binding.player; }
+    public UUID boundAccountId() { return binding.account; }
+    public boolean bindingLive() { return binding != null && valid(); }
+
     @Override public ServerControlPackCatalog controlPacks() {
         checkOwner();
         return accounts;
