@@ -25,6 +25,7 @@ allprojects {
             gameDirectory = serverDir
             systemProperty 'commandsystem.dronePair', pair.toString()
             systemProperty 'commandsystem.droneNetworkCheck', output.absolutePath
+            systemProperty 'commandsystem.commandCheck', 'true'
             logLevel = org.slf4j.event.Level.INFO
         }
         neoForge.runs.register('droneNetworkCheck') {
@@ -36,6 +37,7 @@ allprojects {
                 systemProperty 'commandsystem.droneRole', 'EAST'
             }
             systemProperty 'commandsystem.droneNetworkCheck', output.absolutePath
+            systemProperty 'commandsystem.commandCheck', 'true'
             logLevel = org.slf4j.event.Level.INFO
         }
 
@@ -47,6 +49,7 @@ allprojects {
                 programArguments.addAll '--username', 'DroneWest'
                 systemProperty 'commandsystem.droneRole', 'WEST'
                 systemProperty 'commandsystem.droneNetworkCheck', output.absolutePath
+                systemProperty 'commandsystem.commandCheck', 'true'
                 logLevel = org.slf4j.event.Level.INFO
             }
         }
@@ -140,6 +143,16 @@ spawn-protection=0
                 }
                 def serverLines = serverReport.readLines('UTF-8')
                 def clientLines = clientReport.readLines('UTF-8')
+                def checks = { lines, direction ->
+                    lines.findAll { it.startsWith("COMMAND " + direction + " account=") && it.endsWith("afterStop=3 reads=3 writes=3 closed=true") }
+                            .collect { it.split("account=")[1].split(" ")[0] }
+                }
+                def atClient = checks(serverLines, 'toClient')
+                def atServer = checks(clientLines, 'toServer')
+                if (pair) atServer.addAll(checks(peerReport.readLines('UTF-8'), 'toServer'))
+                if (atClient.size() != clients || atClient.toSet().size() != clients || atServer.sort() != atClient.sort())
+                    throw new GradleException("缺少同一账号的双向指令及监听记录 " + output)
+                logger.lifecycle("Command TCP check passed, verified in both directions for " + clients + " player(s)")
                 if (pair) {
                     def byRole = [EAST: clientLines, WEST: peerReport.readLines('UTF-8')]
                     def spawns = serverLines.findAll { it.startsWith('SPAWN ') }

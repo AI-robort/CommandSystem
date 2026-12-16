@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.api.backend;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandRoute;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.util.Side;
 
@@ -35,6 +36,10 @@ import java.util.concurrent.CompletionStage;
  * 数据库自动将当前帧交给签发方法，按请求分别筛选每条桥的授权范围。指令无需列出数据库路径。
  * 帧参数不占模板参数，不与其他注入上下文混用。现有客户端指令签名保留。
  * 使用帧的异步业务须通过 {@link CommandFrame#afterCommit} 交付后续结果。
+ *
+ * <p>跨端声明见 {@link CommandRoute}。仍从同一个 execute 入口发起，不增加业务网络注解。
+ * 执行端只接受明确允许对端发起的本地方法。RenderContext 只能用于客户端本地调用，
+ * ServerDatabaseRegistry 只能由服务端根据原始连接绑定。两个方向都禁止从网络恢复宿主对象。
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)
@@ -46,7 +51,8 @@ public @interface Command {
          * 以原始来源执行一次指令，回执、权限与 {@link BackendRegistry#execute(String)} 一致。
          * 非空标记仅对声明了监听参数的查询生效，普通指令只执行一次。
          * 每次刷新都复核原绑定和原查询入口，禁止改投替换后的指令或其他界面。
-         * 跨端只转发订阅编号和变更信号，标记与回调留在调用端。
+         * 跨端刷新通知只传订阅编号和变更序号。两端分别持有自己的标记，回调留在调用端。
+         * 首次查询和每次实际刷新分别接收一次完整回执，通知本身不调用业务回调。
          *
          * @param input 完整指令文本
          * @param dirty 调用方持有的标记，null 表示只取本次结果
@@ -73,6 +79,9 @@ public @interface Command {
      */
     String template();
 
-    /** 允许发起调用的逻辑端，只接受 {@link Side#CLIENT} 或 {@link Side#SERVER}。 */
+    /**
+     * 允许发起调用的逻辑端，只接受 {@link Side#CLIENT} 或 {@link Side#SERVER}。
+     * 与 {@link BackendMethod#side()} 共同决定方向。不能用请求内的字段改变任一端。
+     */
     Side side();
 }

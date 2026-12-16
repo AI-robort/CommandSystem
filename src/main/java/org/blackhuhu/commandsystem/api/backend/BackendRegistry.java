@@ -3,6 +3,8 @@ package org.blackhuhu.commandsystem.api.backend;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.command.CommandDispatcher;
 import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandChannel;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 
@@ -17,6 +19,25 @@ import java.util.concurrent.CompletionStage;
  * 由宿主绑定调用来源。GuiVM 发出的本地指令自动携带来源实例身份，跨端请求在接收端重新鉴权。
  */
 public interface BackendRegistry extends Module {
+    /**
+     * 跨端指令宿主扩展。由逻辑端宿主接入真实连接，不向脚本或业务参数开放。
+     * 客户端和集成服务端使用独立通道，调用方式与独立服务器一致。
+     */
+    interface Networked extends BackendRegistry {
+        /**
+         * 连接协商成功后建立本代通道。服务端分配 Open 并先发给客户端，客户端只接受
+         * 当前服务端连接的 Open。双方都从本端选版结果生成清单，核对后安装转发入口。
+         * 同连接、同代次的重复建立返回原通道，更换绑定先关闭旧通道。不同玩家相互独立。
+         *
+         * @param binding 由服务端确定并经本端核对的会话和绑定版本
+         * @param peer 固定在原连接及其监听器上的网络适配器
+         * @return 仅服务于此连接与绑定的指令通道
+         * @throws IllegalStateException 后端尚未初始化或已关闭
+         * @throws SecurityException 连接已失效、会话倒退或绑定不匹配
+         */
+        CommandChannel connect(CommandMessage.Open binding, CommandChannel.Peer peer);
+    }
+
     /**
      * 逻辑服务端宿主持有此扩展，客户端和普通业务模块不持有分发权限。
      * 同一服务端的真实玩家、虚拟玩家和系统共用该分发器。
@@ -40,7 +61,7 @@ public interface BackendRegistry extends Module {
         INVALID_ARGUMENT,
         /** 当前来源无权调用该指令。 */
         FORBIDDEN,
-        /** 后端尚未就绪或模块加载、初始化失败。 */
+        /** 后端或通道不可用、模块初始化失败，或等待超时。跨端超时不能证明业务尚未提交。 */
         UNAVAILABLE,
         /** 指令方法抛出异常、异步执行失败或未返回有效的业务快照。 */
         EXECUTION_FAILED,
@@ -75,6 +96,10 @@ public interface BackendRegistry extends Module {
      * <p>指令帧契约要求手工登记和注解登记执行相同的签名及权限检查。
      * {@link CommandFrame} 由执行端创建。转发入口不能提供帧或指定授权结果。
      * 数据访问权限在数据库签发句柄时按桥筛选。替换指令后，旧订阅不得改投新方法。
+     *
+     * <p>只有两端声明一致且调用端与执行端不同的公开方法才生成转发入口。
+     * 手工登记本地方法或方法句柄不会自动开放网络调用。转发桩从原调用上下文取得完整输入，
+     * 只向本次绑定的 {@link CommandChannel#send} 提交，禁止将未知指令广播到对端尝试。
      *
      * @param template 注解声明的完整模板，例如 {@code unit move [targets] {options} <speed:double>}
      * @param moduleKey 所属模块的 {@link BackendMethod#key()}，调用端和执行端使用同一个键

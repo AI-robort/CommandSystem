@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.api.backend.command;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.command.CommandFrameStore;
 
@@ -13,6 +14,25 @@ import java.util.concurrent.CompletionStage;
  * 不占用指令帧等待脚本恢复或异步结果。
  */
 public interface CommandDispatcher extends AutoCloseable {
+    /** 服务端网络入站扩展。跨端请求与本服请求共用原有队列和执行预算。 */
+    interface Remote extends CommandDispatcher {
+        /**
+         * 只接受当前通道已核对且首次受理的客户端请求。来源由本服从真实连接签发，
+         * 必须是从 CLIENT 发起的在线玩家。收包和出队时均核对原连接、会话与入口标识。
+         * 按原文重新匹配并校验参数，禁止命中本地私有入口、同名替换项或转发桩。
+         *
+         * <p>授权由正常指令帧和数据库句柄完成。对需要回传的同步结果，在根帧提交前
+         * 确认整个回执符合传输限制。提交后动作返回的最终结果单独校验，失败不能重放指令。
+         *
+         * @param source 本服绑定的玩家来源，不能由网络消息反序列化
+         * @param request 原会话、入口、指令文本及关联编号
+         * @param dirty 执行端为本次订阅持有的独立本地标记，单次调用传 null
+         * @return 本次调用的完整统一回执，交给原通道关联请求编号并发送
+         */
+        CompletionStage<DataObject> executeRemote(CommandSource source, CommandMessage.Request request,
+                                                 DirtyMarkTransfer dirty);
+    }
+
     enum State {
         /** 接收请求。 */
         OPEN,

@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.database.client;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Versions;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
@@ -36,6 +37,10 @@ public final class ClientPacks {
     ClientPacks(DataObjectCodec objects, Consumer<DataObject> send) {
         this.objects = objects;
         this.send = send;
+    }
+
+    public synchronized Versions commandBinding() {
+        return tag == null ? null : new Versions(tag.epoch(), version);
     }
 
     public synchronized Snapshot snapshot(DirtyMarkTransfer dirty) {

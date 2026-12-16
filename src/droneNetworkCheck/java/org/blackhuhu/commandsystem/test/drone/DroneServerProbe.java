@@ -34,6 +34,7 @@ public final class DroneServerProbe {
     private static final Path DIR = Path.of(System.getProperty("commandsystem.droneNetworkCheck"));
     private static final ChunkPos REMOTE = new ChunkPos(40, 0);
     private static final DronePairServer PAIR = Boolean.getBoolean("commandsystem.dronePair") ? new DronePairServer() : null;
+    private static final java.util.Map<UUID, RemoteGameProbe> commands = new java.util.HashMap<>();
     private static Vec3 body;
     private static UUID cowId;
     private static int spawned, entered;
@@ -93,6 +94,14 @@ public final class DroneServerProbe {
                 log("ELIGIBILITY clientMetadata=true playerFull=true playerAiOnly=false aiAllowed=true otherAi=false");
                 checkedPacks = true;
             }
+            boolean finished = true;
+            for (var player : server.getPlayerList().getPlayers()) {
+                var tag = DatabaseNetwork.server(server).accountTag(player.getUUID());
+                if (tag == null) { finished = false; continue; }
+                var probe = commands.computeIfAbsent(player.getUUID(), id -> new RemoteGameProbe(player, tag.account()));
+                if (!probe.poll()) finished = false;
+            }
+            if (!finished) return;
             if (PAIR != null) done = PAIR.tick(server);
             else inspect(server, server.getPlayerList().getPlayers().getFirst());
         } catch (Throwable failure) {

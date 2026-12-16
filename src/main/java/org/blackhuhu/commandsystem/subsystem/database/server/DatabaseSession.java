@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.database.server;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Versions;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
@@ -184,6 +185,13 @@ public final class DatabaseSession implements AutoCloseable {
     }
 
     /** 同一连接的其他数据库投影只能跟随已经发给客户端的绑定。 */
+    public Versions commandBinding() {
+        if (!connected.get() || tag == null) return null;
+        var current = database.projection(player);
+        if (!current.binding().equals(binding) || !current.pack().equals(pack)) return null;
+        return new Versions(tag.epoch(), pack.version());
+    }
+
     public Tag announcedTag() {
         return connected.get() && tag != null && tag.account() != null ? tag : null;
     }

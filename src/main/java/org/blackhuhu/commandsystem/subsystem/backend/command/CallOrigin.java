@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.subsystem.backend.command;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import org.blackhuhu.commandsystem.api.backend.command.CommandSource;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandChannel;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
@@ -26,11 +27,26 @@ final class CallOrigin implements CommandSource {
     private final UUID id;
     private final UUID accountId;
     private final BooleanSupplier valid;
+    final CommandLink outbound;
+    final RemoteCall remote;
+
+    CallOrigin remote(RemoteCall request) {
+        return new CallOrigin(host, side, kind, id, accountId, database, account, gui, server, player,
+                () -> live() && request.channel.state() != CommandChannel.State.CLOSED, request);
+    }
 
     CallOrigin(BackendRegistryImpl host, Side side, Kind kind, UUID id, UUID accountId,
                DatabaseRegistryImpl database, ServerDatabaseRegistry account, RenderContext gui,
                MinecraftServer server, Supplier<ServerPlayer> player, BooleanSupplier valid) {
+        this(host, side, kind, id, accountId, database, account, gui, server, player, valid, null);
+    }
+
+    private CallOrigin(BackendRegistryImpl host, Side side, Kind kind, UUID id, UUID accountId,
+                       DatabaseRegistryImpl database, ServerDatabaseRegistry account, RenderContext gui,
+                       MinecraftServer server, Supplier<ServerPlayer> player, BooleanSupplier valid, RemoteCall remote) {
         this.host = host;
+        this.remote = remote;
+        outbound = host.outbound(id);
         this.side = side;
         this.kind = kind;
         this.id = id;

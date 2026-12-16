@@ -6,7 +6,6 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
 import org.blackhuhu.commandsystem.api.backend.command.CommandSource;
-import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.command.CommandDataFrame;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
@@ -198,7 +197,6 @@ final class CommandFrameImpl implements CommandFrame {
     }
 
     CompletionStage<DataObject> run(CommandTarget target, ModuleHandle<?> owner, CommandSubscription subscription) {
-        DirtyMarkTransfer dirty = subscription == null ? null : subscription.link.source();
         var results = origin.host.results;
         try {
             if (!origin.live()) throw fatal(Code.FORBIDDEN);
@@ -208,7 +206,7 @@ final class CommandFrameImpl implements CommandFrame {
             state = State.OPEN;
             view = store.open(this);
             view.bind(origin.database, origin.gui, origin::live, origin.host);
-            var invoked = view.within(() -> target.invoke(this, origin.host, owner, args, origin.account, origin.gui, dirty));
+            var invoked = view.within(() -> target.invoke(this, origin.host, owner, args, origin.account, origin.gui, subscription));
             var future = invoked.toCompletableFuture();
             if (failure != null) throw new Abort(failure.code());
             if (view.rejected()) {
@@ -225,12 +223,18 @@ final class CommandFrameImpl implements CommandFrame {
                     discard();
                     return invoked;
                 }
+                if (parent == null && origin.remote != null) {
+                    try { invoked = CompletableFuture.completedFuture(origin.remote.prepare(reply)); }
+                    catch (RuntimeException invalid) { throw abort(Code.INTERNAL); }
+                }
                 if (parent != null) {
                     try { invoked = CompletableFuture.completedFuture(DataObjectContents.readOnly(reply)); }
                     catch (RuntimeException invalid) { throw abort(Code.EXECUTION_FAILED); }
                 }
             }
+            if (origin.remote != null) retainPermissions(origin, input, target, args, view);
             if (parent == null) {
+                if (origin.remote != null && !origin.remote.canRun()) throw abort(Code.UNAVAILABLE);
                 state = State.COMMITTING;
                 store.commit(this);
                 state = State.COMMITTED;
@@ -267,6 +271,25 @@ final class CommandFrameImpl implements CommandFrame {
         var reply = results.error(failure.code());
         if (!failure.message().isEmpty()) reply = reply.with("message", failure.message());
         return CompletableFuture.completedFuture(reply);
+    }
+
+    private static void retainPermissions(CallOrigin caller, String input, CommandTarget target,
+                                          DataObject args, BridgeFrames.View executed) {
+        executed.onPublished(checks -> caller.remote.checks.add(() -> {
+            if (!caller.live()) return false;
+            // 重新签发时只运行存储授权逻辑，不调用指令或桥，不保留原来的调用栈。
+            var probe = new CommandFrameImpl(caller, null, input, target, args);
+            probe.state = State.OPEN;
+            probe.view = probe.store.open(probe);
+            probe.view.bind(caller.database, caller.gui, caller::live, caller.host);
+            try {
+                checks.forEach(check -> check.accept(probe.view));
+                return true;
+            } finally {
+                probe.discard();
+                probe.clear();
+            }
+        }));
     }
 
     private void startAction() {

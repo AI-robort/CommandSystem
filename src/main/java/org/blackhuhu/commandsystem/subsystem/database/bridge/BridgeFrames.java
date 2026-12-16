@@ -159,7 +159,19 @@ public final class BridgeFrames implements CommandFrameStore {
             return builder;
         }
 
-        void verify(Runnable action) { checks.add(action); }
+        private final List<Consumer<View>> permissions = new ArrayList<>();
+
+        void verify(Consumer<View> action) {
+            permissions.add(action);
+            checks.add(() -> action.accept(this));
+        }
+
+        /** 只移交成功分支的授权校验，不保留活动帧。 */
+        public void onPublished(Consumer<List<Consumer<View>>> receiver) {
+            if (permissions.isEmpty()) return;
+            var snapshot = List.copyOf(permissions);
+            success.add(() -> receiver.accept(snapshot));
+        }
 
         void onFinish(Runnable activate, Runnable cancel) {
             success.add(activate);

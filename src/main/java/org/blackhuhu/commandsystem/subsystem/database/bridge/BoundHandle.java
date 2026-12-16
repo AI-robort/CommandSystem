@@ -80,9 +80,9 @@ final class BoundHandle implements DataHandle {
             }
         }
 
-        void verify(BridgeFrames.View view, String key, Grant used) {
+        void verify(BridgeFrames.View view, String key, DataObject scope, boolean watchable) {
             var latest = view.within(() -> issue(view)).grants.get(key);
-            if (latest == null || used.watchable != latest.watchable || !contains(latest.scope, used.scope))
+            if (latest == null || watchable != latest.watchable || !contains(latest.scope, scope))
                 throw new SecurityException("提交前授权范围发生变化");
         }
     }
@@ -244,9 +244,11 @@ final class BoundHandle implements DataHandle {
             }
             // 关闭句柄不会使已经暂存的修改绕过提交复核。
             var proof = authority();
-            proof.verify(view, key, grant);
+            DataObject scope = grant.scope;
+            boolean watchable = grant.watchable;
+            proof.verify(view, key, scope, watchable);
             current();
-            view.verify(() -> proof.verify(view, key, grant));
+            view.verify(active -> proof.verify(active, key, scope, watchable));
             if (watch != null) view.onFinish(() -> finish(watch, true), () -> finish(watch, false));
             succeeded = true;
             return result;

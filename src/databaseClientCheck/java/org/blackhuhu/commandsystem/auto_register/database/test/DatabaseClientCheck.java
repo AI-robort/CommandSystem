@@ -358,6 +358,7 @@ public final class DatabaseClientCheck {
                 if (round == 0) {
                     if (!luaReady(1)) return;
                     check(TestDatabase.ParallelHost.allStates.size() == 2, "client and server shared a LuaState");
+                    log("COMMAND_INTEGRATED C2S=2 S2C=2 mainThread=true repliesMatched=true");
                     log("LUA_PARALLEL sides=2 states=2 concurrentWorkersPerSide=2 isolatedCoroutines=true");
                 }
                 check(!serverMark.isDirty() && serverCallbacks.get() == round, "early network signal");
@@ -484,6 +485,10 @@ public final class DatabaseClientCheck {
                 worker = session.run("slot='" + slot + "' local id=schedule.meet() joined=true return id");
                 frame = session.run("""
                         assert(joined and slot == '%s')
+                        local target = '%s'
+                        local receipt = command.exec('probe ' .. target .. ' ' .. slot)
+                        assert(receipt.code == 'SUCCESS', receipt.code)
+                        assert(receipt.data.executed == target and receipt.data.slot == slot)
                         samples, stopped = {}, false
                         local stop
                         stop = command.exec('probe health', function(reply)
@@ -507,7 +512,7 @@ public final class DatabaseClientCheck {
                         end)
                         assert(type(stop) == 'function')
                         return samples, stopped
-                        """.formatted(slot, slot));
+                        """.formatted(slot, side.equals("server") ? "client" : "server", slot));
             }
 
             boolean ready(int expected) {

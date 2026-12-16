@@ -4,6 +4,9 @@ import net.minecraft.util.thread.BlockableEventLoop;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.command.CommandSource;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandChannel;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandRoute;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.bridge.BridgeFrames;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
@@ -34,12 +37,19 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /** 一个逻辑端、一次运行时的后端模块表和指令森林。宿主按调用上下文提供来源端和数据库绑定。 */
-public class BackendRegistryImpl implements BackendRegistry, CommandWatch {
+public class BackendRegistryImpl implements BackendRegistry.Networked, CommandWatch {
     // 输入分词时跳过空词，空串可唯一表示参数分支。
     private static final String PARAMETER = "";
     private static final Pattern PLACEHOLDER = Pattern.compile("<([^<>:]+)(?::([^<>:]+))?>");
 
     private record Template(List<String> path, List<CommandInput.Parameter> parameters) {
+        String canonical() {
+            var tokens = new ArrayList<>(path);
+            for (var p : parameters)
+                tokens.set(p.index(), "<" + p.name() + (p.type().isEmpty() ? "" : ":" + p.type()) + ">");
+            return String.join(" ", tokens);
+        }
+
         static Template parse(String template) {
             if (template.isBlank()) throw new IllegalArgumentException("指令模板不能为空");
             String[] words = template.strip().split("\\p{javaWhitespace}+");
@@ -89,13 +99,17 @@ public class BackendRegistryImpl implements BackendRegistry, CommandWatch {
     // 由 root 锁保护。关闭后仅保留弱键和空值，迟到的刷新不能重新匹配到其他指令。
     private final Map<DirtyMarkTransfer, CommandSubscription> subscriptions = new WeakHashMap<>();
     private volatile DataObject initData;
-    private final DataObjectCodec objects;
+    final DataObjectCodec objects;
+    private final Map<UUID, CommandLink> channels = new ConcurrentHashMap<>();
+    private final Map<UUID, CommandLink> players = new ConcurrentHashMap<>();
+    private volatile CommandLink clientLink;
+    private volatile long routesVersion;
     final CommandResults results;
     final BridgeFrames frames = new BridgeFrames();
     private DatabaseRegistryImpl local;
     private BlockableEventLoop<?> clientThread;
     private volatile boolean failed;
-    private final Side side;
+    final Side side;
     private final Supplier<Side> source;
     private final Supplier<ServerDatabaseRegistry> database;
 
@@ -126,6 +140,104 @@ public class BackendRegistryImpl implements BackendRegistry, CommandWatch {
     }
 
     @Override
+    public CommandChannel connect(CommandMessage.Open binding, CommandChannel.Peer peer) {
+        if (initData == null || failed || side == Side.COMMON) throw new IllegalStateException("后端未就绪");
+        if (!peer.active() || binding.generation() <= 0 || binding.accountEpoch() < 0 || binding.packVersion() < 0)
+            throw new SecurityException("连接或绑定无效");
+        UUID player = side == Side.SERVER ? peer.player().orElseThrow(SecurityException::new).getUUID() : null;
+        var existing = outbound(player);
+        if (existing != null) {
+            if (existing.samePeer(peer)) {
+                if (existing.binding().equals(binding)) return existing;
+                if (binding.generation() <= existing.binding().generation()) throw new SecurityException("会话已过期");
+            } else if (existing.live()) throw new SecurityException("原连接仍有效");
+            existing.close();
+        }
+        var link = new CommandLink(this, binding, peer, player);
+        if (channels.putIfAbsent(binding.sessionId(), link) != null) throw new SecurityException("会话编号冲突");
+        if (side == Side.CLIENT) clientLink = link;
+        else players.put(player, link);
+        try {
+            link.start();
+            return link;
+        } catch (RuntimeException failure) {
+            link.close();
+            throw failure;
+        }
+    }
+
+    CommandLink channel(UUID session) { return channels.get(session); }
+
+    CommandLink outbound(UUID player) {
+        return side == Side.CLIENT ? clientLink : player == null ? null : players.get(player);
+    }
+
+    void disconnected(CommandLink link) {
+        channels.remove(link.binding().sessionId(), link);
+        if (clientLink == link) clientLink = null;
+        if (link.playerId() != null) players.remove(link.playerId(), link);
+    }
+
+    void onMain(Runnable action) {
+        if (clientThread == null || clientThread.isSameThread()) action.run();
+        else clientThread.execute(action);
+    }
+
+    long routesVersion() { return routesVersion; }
+
+    Map<UUID, CommandRoute> exports() {
+        synchronized (root) {
+            Map<UUID, CommandRoute> result = new HashMap<>();
+            for (var nodes : moduleCommands.values()) for (var node : nodes) {
+                var t = node.target;
+                if (t.exportId() != null) result.put(t.exportId(), t.route());
+            }
+            return Map.copyOf(result);
+        }
+    }
+
+    boolean accepts(CommandRoute route) {
+        if (route.caller() != side) return false;
+        synchronized (root) {
+            var node = root;
+            for (var segment : Template.parse(route.template()).path()) {
+                node = node.children.get(segment);
+                if (node == null) return false;
+            }
+            return node.target != null && node.target.proxy() && route.equals(node.target.route());
+        }
+    }
+
+    boolean matches(CommandRoute route, String input) {
+        List<String> words = new CommandInput(objects).split(input);
+        synchronized (root) {
+            var target = root.find(words, 0);
+            return target != null && route.equals(target.route());
+        }
+    }
+
+    CompletionStage<DataObject> forward(CommandFrameImpl frame, CommandRoute route, CommandSubscription watch) {
+        var origin = frame.origin();
+        if (origin.remote != null || frame.depth() != 0) return results.reject(Code.FORBIDDEN);
+        if (side == Side.SERVER && (origin.kind() != CommandSource.Kind.PLAYER || origin.player.get() == null))
+            return results.reject(Code.FORBIDDEN);
+        var link = origin.outbound;
+        if (link == null || !link.live() || link != outbound(origin.id())) return results.reject(Code.UNAVAILABLE);
+        return link.forward(route, frame.input(), watch, origin);
+    }
+
+    CompletionStage<DataObject> inbound(CommandLink channel, RemoteCall remote, DirtyMarkTransfer dirty) {
+        var call = remote.request;
+        if (side == Side.SERVER) {
+            if (!(this instanceof ServerBackend server)) return results.reject(Code.UNAVAILABLE);
+            var player = channel.player();
+            if (player == null) return results.reject(Code.FORBIDDEN);
+            return server.executeRemote(server.player(player, Side.CLIENT), call, dirty);
+        }
+        return dispatchIssued(identify(Side.SERVER, null, null).remote(remote), call.input(), dirty);
+    }
+
+    @Override
     public synchronized void registerBackendMethod(String key, ModuleHandle<?> handle) {
         checkKey(key);
         Objects.requireNonNull(handle, "handle");
@@ -135,6 +247,7 @@ public class BackendRegistryImpl implements BackendRegistry, CommandWatch {
                 Set<Node> previous = moduleCommands.remove(key);
                 if (previous != null) {
                     for (Node node : previous) node.target = node.target.disabled();
+                    routesVersion++;
                 }
             }
         }
@@ -143,18 +256,40 @@ public class BackendRegistryImpl implements BackendRegistry, CommandWatch {
 
     @Override
     public void registerCommand(String template, String moduleKey, MethodHandle method) {
-        checkKey(moduleKey);
-        Template parsed = Template.parse(template);
+        var parsed = Template.parse(template);
+        install(parsed, CommandTarget.resolve(template, moduleKey, parsed.parameters(), method, side));
+    }
+
+    /** 只有从注解扫描胜出的方法可对外发布。 */
+    public void registerDeclared(String template, String moduleKey, MethodHandle method) {
+        var parsed = Template.parse(template);
         var target = CommandTarget.resolve(template, moduleKey, parsed.parameters(), method, side);
+        if (target.caller() != null && target.caller() != side) {
+            target = target.expose(new CommandRoute(moduleKey, parsed.canonical(), target.caller(), side, target.watchable()));
+        }
+        install(parsed, target);
+    }
+
+    public void registerProxy(CommandRoute route) {
+        var parsed = Template.parse(route.template());
+        var fixed = new CommandRoute(route.moduleKey(), parsed.canonical(), route.caller(), route.executor(), route.watchable());
+        install(parsed, new CommandTarget(fixed.template(), fixed.moduleKey(), parsed.parameters(), null,
+                fixed.caller(), fixed.watchable(), fixed, null));
+    }
+
+    private void install(Template parsed, CommandTarget target) {
+        String moduleKey = target.moduleKey();
+        checkKey(moduleKey);
         synchronized (root) {
             Node node = root;
             for (String word : parsed.path()) {
                 node = node.children.computeIfAbsent(word, ignored -> new Node());
             }
             if (node.target != null && node.target.enabled()) {
-                throw new IllegalArgumentException("指令路径冲突 " + template);
+                throw new IllegalArgumentException("指令路径冲突 " + target.template());
             }
             node.target = target;
+            routesVersion++;
             moduleCommands.computeIfAbsent(moduleKey, ignored -> new HashSet<>()).add(node);
         }
         closeReplaced();
@@ -172,6 +307,7 @@ public class BackendRegistryImpl implements BackendRegistry, CommandWatch {
             CommandTarget target = node.target;
             if (target == null || !target.enabled() || !target.parameters().equals(parsed.parameters())) return false;
             node.target = target.disabled();
+            routesVersion++;
             Set<Node> commands = moduleCommands.get(target.moduleKey());
             commands.remove(node);
             if (commands.isEmpty()) moduleCommands.remove(target.moduleKey());
@@ -196,7 +332,8 @@ public class BackendRegistryImpl implements BackendRegistry, CommandWatch {
     public CompletionStage<DataObject> execute(String input, DirtyMarkTransfer dirty) {
         if (clientThread != null && !clientThread.isSameThread()) {
             var binding = local.cache();
-            return clientThread.submit(() -> binding == local.cache()
+            var active = clientLink;
+            return clientThread.submit(() -> binding == local.cache() && active == clientLink
                     ? execute(input, source, null, null, dirty) : results.reject(Code.UNAVAILABLE))
                     .thenCompose(receipt -> receipt);
         }
@@ -276,6 +413,12 @@ public class BackendRegistryImpl implements BackendRegistry, CommandWatch {
             target = root.find(words, 0);
             // 同时取出入口和所属句柄，避免换版后把旧方法绑定到新模块上。
             owner = target == null ? null : modules.get(target.moduleKey());
+        }
+        if (parent == null && issued != null && issued.remote != null) {
+            var remote = issued.remote;
+            if (!remote.canRun() || target == null || !remote.request.routeId().equals(target.exportId()))
+                return results.reject(Code.COMMAND_DISABLED);
+            if (dirty != null && !target.watchable()) return results.reject(Code.FORBIDDEN);
         }
         if (target == null) return results.reject(Code.UNKNOWN_COMMAND);
         if (!target.enabled()) return results.reject(Code.COMMAND_DISABLED);
@@ -489,6 +632,7 @@ public class BackendRegistryImpl implements BackendRegistry, CommandWatch {
 
     @Override
     public void saveOnRelease() {
+        for (var channel : List.copyOf(channels.values())) channel.close();
         closeMatching(watch -> true);
         modules.keySet().forEach(this::release);
     }

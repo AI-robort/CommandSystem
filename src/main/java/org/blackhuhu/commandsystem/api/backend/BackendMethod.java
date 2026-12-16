@@ -18,6 +18,10 @@ public @interface BackendMethod {
     /** 后端模块注册键。 */
     String key();
 
-    /** 实现的执行位置。{@link Side#COMMON} 在两端分别装配，允许发起调用的一端就地执行。 */
+    /**
+     * 实现的执行位置。{@link Side#COMMON} 在两端分别装配，允许发起调用的一端就地执行。
+     * 跨端契约只为具体执行端和 {@link Command#side()} 不同的声明建立转发入口。
+     * 调用端仅需模板等声明信息，独立服务端不得加载客户端实现类。
+     */
     Side side();
 }

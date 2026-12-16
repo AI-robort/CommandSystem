@@ -61,6 +61,7 @@ tasks.named('check') { dependsOn backendCommandCheck }
 
 def previousDatabaseCheck = backendCommandCheck
 [
+    commandTransportCheck: 'subsystem.backend.command.CommandTransportCheck',
     guiRegistrationCheck: 'api.GuiRegistrationCheck',
     guiCommandCheck: 'api.GuiCommandCheck',
     luaWatchCheck: 'subsystem.backend.lua.LuaWatchCheck',

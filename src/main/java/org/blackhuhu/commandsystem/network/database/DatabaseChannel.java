@@ -4,6 +4,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type;
 import net.neoforged.neoforge.common.extensions.ICommonPacketListener;
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.network.ObjectParts;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer;
 import org.blackhuhu.commandsystem.util.data_object.transport.DataObjectTransferImpl;
@@ -30,9 +31,7 @@ final class DatabaseChannel implements AutoCloseable {
     }
 
     static DataObjectTransfer.Limits limits(DataObjectCodec codec) {
-        int size = DatabasePayload.PART_BYTES;
-        int max = codec.limits().objectBytes();
-        return new DataObjectTransfer.Limits(size, Math.ceilDiv(max, size), 16, 2L * max, 30_000);
+        return ObjectParts.limits(codec);
     }
 
     boolean active() {

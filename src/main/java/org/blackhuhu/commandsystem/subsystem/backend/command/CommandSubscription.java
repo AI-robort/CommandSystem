@@ -26,6 +26,13 @@ final class CommandSubscription {
     // 查询成功后保留本轮新签发的句柄，让弱监听存活到替换或退订。
     private List<DataHandle> handles = List.of();
     private volatile boolean closed;
+    private CommandLink remote;
+
+    synchronized boolean attach(CommandLink link) {
+        if (closed || remote != null && remote != link) return false;
+        remote = link;
+        return true;
+    }
     private volatile boolean active;
 
     CommandSubscription(List<String> words, CommandTarget target, RenderContext context, Side caller,
@@ -87,6 +94,7 @@ final class CommandSubscription {
             closed = true;
             replaceHandles(List.of());
         }
+        if (remote != null) remote.unwatch(link.source());
         for (var ref : callbacks) {
             Runnable callback = ref.get();
             if (callback != null) notifyClosed(callback);

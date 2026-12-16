@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.command.CommandDispatcher;
 import org.blackhuhu.commandsystem.api.backend.command.CommandSource;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
@@ -19,7 +20,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** 每服一条有界队列。主线程只处理同步帧，异步动作不占用队首。 */
-public final class ServerBackend extends BackendRegistryImpl implements BackendRegistry.Server, CommandDispatcher {
+public final class ServerBackend extends BackendRegistryImpl implements BackendRegistry.Server, CommandDispatcher.Remote {
     private record Request(CallOrigin source, String input, DirtyMarkTransfer dirty,
                            CompletableFuture<DataObject> result) {}
     private final ArrayDeque<Request> queue = new ArrayDeque<>();
@@ -52,7 +53,7 @@ public final class ServerBackend extends BackendRegistryImpl implements BackendR
         var id = player.getUUID();
         var view = master.forConnection(id, connection::isAcceptingMessages);
         return new CallOrigin(this, caller, CommandSource.Kind.PLAYER, id, view.boundAccountId(),
-                view, view, null, server, () -> server.getPlayerList().getPlayer(id),
+                view, view.boundAccountId() == null ? null : view, null, server, () -> server.getPlayerList().getPlayer(id),
                 () -> view.bindingLive() && connection.isAcceptingMessages());
     }
 
@@ -83,10 +84,29 @@ public final class ServerBackend extends BackendRegistryImpl implements BackendR
         return execute(source, input, dirty);
     }
 
+    @Override void onMain(Runnable action) {
+        if (server == null || server.isSameThread()) action.run();
+        else server.execute(action);
+    }
+
+    @Override public CompletionStage<DataObject> executeRemote(CommandSource source, CommandMessage.Request request,
+                                                               DirtyMarkTransfer dirty) {
+        var link = channel(request.sessionId());
+        if (!(source instanceof CallOrigin issuer) || issuer.host != this || issuer.side() != Side.CLIENT
+                || issuer.kind() != CommandSource.Kind.PLAYER || link == null || !link.live()
+                || !issuer.id().equals(link.playerId()) || issuer.player.get() != link.player())
+            return results.reject(Code.FORBIDDEN);
+        RemoteCall call = link.accepted(request);
+        if (call == null || (request.subscriptionId() != 0) != (dirty != null))
+            return results.reject(Code.FORBIDDEN);
+        return execute(issuer.remote(call), request.input(), dirty);
+    }
+
     @Override public synchronized CompletionStage<DataObject> execute(CommandSource source, String input,
                                                                       DirtyMarkTransfer dirty) {
         if (!(source instanceof CallOrigin issued) || issued.host != this || issued.server != server)
             return results.reject(Code.FORBIDDEN);
+        if (issued.side() == Side.CLIENT && issued.remote == null) return results.reject(Code.FORBIDDEN);
         if (state != State.OPEN || queue.size() + pending.size() >= 1024) return results.reject(Code.UNAVAILABLE);
         var request = new Request(issued, input, dirty, new CompletableFuture<>());
         queue.addLast(request);
@@ -104,18 +124,22 @@ public final class ServerBackend extends BackendRegistryImpl implements BackendR
             }
             try {
                 var origin = next.source;
+                if (origin.remote != null && !origin.remote.canRun()) {
+                    next.result.complete(results.error(Code.UNAVAILABLE));
+                    continue;
+                }
                 if (origin.kind() == CommandSource.Kind.PLAYER && origin.player.get() == null) {
                     next.result.complete(results.error(Code.FORBIDDEN));
                     continue;
                 }
                 var response = dispatchIssued(origin, next.input, next.dirty);
                 synchronized (this) { pending.add(next); }
-                response.whenComplete((result, error) -> {
+                response.whenComplete((result, error) -> onMain(() -> {
                     synchronized (this) { pending.remove(next); }
                     if (!origin.live()) next.result.complete(results.error(Code.FORBIDDEN));
                     else if (error != null) next.result.complete(results.failure(Code.INTERNAL, "指令回执", error));
                     else next.result.complete(result);
-                });
+                }));
             } catch (RuntimeException failure) {
                 next.result.complete(results.failure(Code.INTERNAL, "指令队列", failure));
             } finally {

@@ -54,6 +54,7 @@ public final class DroneClientProbe {
     private static final String FIRST = "resource:commandsystem:frontier", SECOND = "resource:commandsystem:skyline";
 
     private static int step, waited, frames, sections, firstHeight;
+    private static RemoteGameProbe commands;
     private static boolean ortho, done;
     private static Vec3 eye, body, home;
     private static DroneCamera entity;
@@ -183,6 +184,11 @@ public final class DroneClientProbe {
 
     private static boolean advance(Minecraft game) throws IOException {
         var db = DatabaseNetwork.client();
+        if (step == 2) {
+            if (db.accountTag() == null) return false;
+            if (commands == null) commands = new RemoteGameProbe(null, db.accountTag().account());
+            if (!commands.poll()) return false;
+        }
         if (PAIR != null && step >= 2) {
             if (PAIR.advance(game, step, frames, eye, ortho, sections)) {
                 if (PAIR.finished) finish(game);

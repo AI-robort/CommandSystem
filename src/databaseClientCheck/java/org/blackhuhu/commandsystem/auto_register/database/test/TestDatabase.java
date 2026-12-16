@@ -128,6 +128,13 @@ public abstract class TestDatabase implements Module {
         static final String PATH = "test:0042/health";
         static final AtomicInteger calls = new AtomicInteger();
 
+        @Command(template = "probe client <slot:string>", side = Side.SERVER)
+        private DataObject fromServer(CommandFrame frame, DataObject args) {
+            if (frame.source().side() != Side.SERVER || frame.player().isPresent()
+                    || !net.minecraft.client.Minecraft.getInstance().isSameThread()) throw new SecurityException();
+            return args.with("executed", "client");
+        }
+
         @Command(template = "probe health", side = Side.CLIENT)
         private CompletionStage<DataObject> health(DataObject args, DirtyMarkTransfer dirty) {
             if (dirty == null) throw new IllegalArgumentException("missing Lua watch mark");
@@ -143,6 +150,14 @@ public abstract class TestDatabase implements Module {
         static final UUID ACCOUNT = UUID.randomUUID();
         static final List<DataHandle> issued = new java.util.concurrent.CopyOnWriteArrayList<>();
         static final AtomicInteger calls = new AtomicInteger();
+
+        @Command(template = "probe server <slot:string>", side = Side.CLIENT)
+        private DataObject fromClient(CommandFrame frame, DataObject args) {
+            if (frame.source().side() != Side.CLIENT || !frame.server().orElseThrow().isSameThread()
+                    || !frame.player().orElseThrow().getUUID().equals(frame.source().id())
+                    || !ACCOUNT.equals(frame.source().accountId().orElseThrow())) throw new SecurityException();
+            return args.with("executed", "server");
+        }
 
         @Command(template = "probe health", side = Side.SERVER)
         private DataObject health(CommandFrame frame, DataObject args, DirtyMarkTransfer dirty) {

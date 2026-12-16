@@ -4,6 +4,7 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.Command;
 import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandRoute;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
@@ -16,12 +17,13 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 /** 不可变的指令入口。树中替换入口不影响已经匹配的调用，失效入口不再引用旧方法。 */
 record CommandTarget(String template, String moduleKey, List<CommandInput.Parameter> parameters, MethodHandle method, Side caller,
-                     boolean watchable) {
+                     boolean watchable, CommandRoute route, UUID exportId) {
     static CommandTarget resolve(String template, String moduleKey, List<CommandInput.Parameter> parameters, MethodHandle method,
                                  Side execution) {
         var type = method.type();
@@ -35,7 +37,7 @@ record CommandTarget(String template, String moduleKey, List<CommandInput.Parame
         }
         // 统一调用形状。普通方法忽略末尾标记，只有声明了该参数的入口能参与刷新。
         MethodHandle call = watchable ? method : MethodHandles.dropArguments(method, count, DirtyMarkTransfer.class);
-        if (count == 1) return new CommandTarget(template, moduleKey, parameters, call, null, watchable);
+        if (count == 1) return new CommandTarget(template, moduleKey, parameters, call, null, watchable, null, null);
         Method declaration = MethodHandles.reflectAs(Method.class, method);
         if (Modifier.isStatic(declaration.getModifiers())) {
             throw new IllegalArgumentException("本地指令须为未绑定的实例方法 " + declaration);
@@ -53,40 +55,48 @@ record CommandTarget(String template, String moduleKey, List<CommandInput.Parame
                 throw new IllegalArgumentException("无效的指令注入参数 " + declaration);
             }
         }
-        return new CommandTarget(template, moduleKey, parameters, call, caller, watchable);
+        return new CommandTarget(template, moduleKey, parameters, call, caller, watchable, null, null);
     }
 
+    CommandTarget expose(CommandRoute declaration) {
+        return new CommandTarget(template, moduleKey, parameters, method, caller, watchable, declaration, UUID.randomUUID());
+    }
+
+    boolean proxy() { return route != null && method == null; }
+
     boolean enabled() {
-        return method != null;
+        return method != null || proxy();
     }
 
     CommandTarget disabled() {
-        return new CommandTarget(template, moduleKey, parameters, null, null, false);
+        return new CommandTarget(template, moduleKey, parameters, null, null, false, null, null);
     }
 
     // 已失效的路径仍须命中并报错。尚未配齐本地模块的声明则允许回退到参数分支。
     boolean matches(ModuleHandle<?> module) {
-        return !enabled() || method.type().parameterCount() == 2
+        return !enabled() || proxy() || method.type().parameterCount() == 2
                 || module != null && method.type().parameterType(0).isAssignableFrom(module.type());
     }
 
     boolean needsDatabase() {
-        return method.type().parameterCount() == 4 && method.type().parameterType(1) == ServerDatabaseRegistry.class;
+        return !proxy() && method.type().parameterCount() == 4 && method.type().parameterType(1) == ServerDatabaseRegistry.class;
     }
 
     boolean needsFrame() {
-        return method.type().parameterCount() == 4 && method.type().parameterType(1) == CommandFrame.class;
+        return !proxy() && method.type().parameterCount() == 4 && method.type().parameterType(1) == CommandFrame.class;
     }
 
     boolean synchronousChild() {
-        return method.type().parameterCount() > 2 && !needsDatabase()
+        return !proxy() && method.type().parameterCount() > 2 && !needsDatabase()
                 && DataObject.class.isAssignableFrom(method.type().returnType());
     }
 
     CompletionStage<DataObject> invoke(CommandFrameImpl frame, BackendRegistryImpl backend, ModuleHandle<?> owner, DataObject args,
-                                       ServerDatabaseRegistry database, RenderContext context, DirtyMarkTransfer dirty) {
+                                       ServerDatabaseRegistry database, RenderContext context, CommandSubscription watch) {
+        DirtyMarkTransfer dirty = watch == null ? null : watch.link.source();
         CommandResults results = backend.results;
         if (context != null && !context.isOpen()) return results.reject(Code.UNAVAILABLE);
+        if (proxy()) return backend.forward(frame, route, watch);
         if (method.type().parameterCount() == 2) return call(frame, null, null, args, results, dirty);
         Object injected;
         if (method.type().parameterCount() == 3) injected = null;

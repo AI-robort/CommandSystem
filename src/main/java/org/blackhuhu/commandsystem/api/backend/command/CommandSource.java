@@ -18,7 +18,10 @@ import java.util.UUID;
  */
 public interface CommandSource {
     enum Kind {
-        /** 客户端本地调用，由宿主持有原界面或本地会话，不能用于服务端鉴权。 */
+        /**
+         * 客户端范围的来源，由宿主持有原界面或本地会话，不能用于服务端鉴权。
+         * 来自服务端的客户端调用绑定原连接，side 为 SERVER，不继承当前界面。
+         */
         LOCAL,
         /** 由原连接确认的真实玩家。 */
         PLAYER,

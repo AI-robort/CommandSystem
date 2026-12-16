@@ -24,6 +24,9 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.blackhuhu.commandsystem.Commandsystem;
+import org.blackhuhu.commandsystem.network.command.CommandConnection;
+import org.blackhuhu.commandsystem.network.command.CommandPayload;
+import net.minecraft.network.protocol.PacketFlow;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
@@ -107,6 +110,7 @@ public final class DatabaseNetwork {
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar("1").optional();
+        registrar.playBidirectional(CommandPayload.TYPE, CommandPayload.CODEC, DatabaseNetwork::receiveCommand);
         registrar.playToServer(DatabasePayload.TO_SERVER, DatabasePayload.codec(DatabasePayload.TO_SERVER),
                 DatabaseNetwork::receiveServer);
         registrar.playToClient(DatabasePayload.TO_CLIENT, DatabasePayload.codec(DatabasePayload.TO_CLIENT),
@@ -158,6 +162,21 @@ public final class DatabaseNetwork {
     public static void tick(ServerTickEvent.Post event) {
         ServerRuntime runtime = SERVERS.get(event.getServer());
         if (runtime != null) runtime.tick();
+    }
+
+    private static void receiveCommand(CommandPayload payload, IPayloadContext context) {
+        if (context.connection().getPacketListener() != context.listener()) return;
+        if (context.flow() == PacketFlow.SERVERBOUND) {
+            if (!(context.player() instanceof ServerPlayer player) || player.connection != context.listener()) return;
+            var runtime = SERVERS.get(player.server);
+            var peer = runtime == null ? null : runtime.peers.get(context.listener());
+            if (peer != null && peer.player.equals(player.getUUID())) peer.commands.receive(payload);
+        } else {
+            var runtime = client;
+            if (runtime == null || !context.listener().isAcceptingMessages()) return;
+            if (runtime.channel == null) runtime.connect(context.listener());
+            if (runtime.channel.listener == context.listener()) runtime.commands.receive(payload);
+        }
     }
 
     private static void receiveServer(DatabasePayload payload, IPayloadContext context) {
@@ -239,8 +258,10 @@ public final class DatabaseNetwork {
             peers.computeIfAbsent(player.connection, listener -> {
                 var channel = new DatabaseChannel(listener, DatabasePayload.TO_CLIENT, objects);
                 var session = new DatabaseSession(database, player.getUUID(), objects, channel::send);
-                return new ServerPeer(player.getUUID(), channel, session,
-                        construction.connect(player.getUUID(), channel::send));
+                UUID id = player.getUUID();
+                var commands = new CommandConnection(listener, backend, objects, session::commandBinding,
+                        () -> server.getPlayerList().getPlayer(id));
+                return new ServerPeer(id, channel, session, construction.connect(id, channel::send), commands);
             });
         }
 
@@ -264,6 +285,7 @@ public final class DatabaseNetwork {
                 try {
                     peer.channel.expire();
                     peer.session.tick();
+                    peer.commands.tick();
                     var player = server.getPlayerList().getPlayer(peer.player);
                     if (player != null && player.connection == peer.channel.listener) {
                         peer.construction.tick(peer.session.announcedTag(), player.level().dimension(), player.position());
@@ -287,8 +309,9 @@ public final class DatabaseNetwork {
     }
 
     private record ServerPeer(UUID player, DatabaseChannel channel, DatabaseSession session,
-                              ConstructionServer.Peer construction) {
+                              ConstructionServer.Peer construction, CommandConnection commands) {
         void close() {
+            commands.close();
             channel.close();
             session.close();
         }
@@ -302,6 +325,7 @@ public final class DatabaseNetwork {
         final LuaModule lua;
         final GuiRegistryImpl gui;
         volatile DatabaseChannel channel;
+        CommandConnection commands;
         boolean startedBuiltinExport;
 
         ClientRuntime() {
@@ -342,6 +366,7 @@ public final class DatabaseNetwork {
             if (channel != null && channel.listener == listener) return;
             disconnect(null);
             database.connect(cacheDirectory(listener));
+            commands = new CommandConnection(listener, backend, objects, database.packs()::commandBinding, null);
             channel = new DatabaseChannel(listener, DatabasePayload.TO_SERVER, objects);
         }
 
@@ -374,6 +399,8 @@ public final class DatabaseNetwork {
             DatabaseChannel old = channel;
             if (old == null || connection != null && old.listener.getConnection() != connection) return;
             channel = null;
+            commands.close();
+            commands = null;
             old.close();
             closeLuaSessions();
             database.disconnect();
@@ -449,7 +476,10 @@ public final class DatabaseNetwork {
             DatabaseChannel channel = runtime.channel;
             if (channel != null) {
                 if (!channel.active()) runtime.disconnect(channel.listener.getConnection());
-                else channel.expire();
+                else {
+                    channel.expire();
+                    runtime.commands.tick();
+                }
             }
             runtime.database.tick();
             runtime.lua.executor().beat(new Object());

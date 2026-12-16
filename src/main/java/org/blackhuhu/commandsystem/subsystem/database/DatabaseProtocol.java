@@ -14,6 +14,9 @@ public final class DatabaseProtocol {
 
     private DatabaseProtocol() {}
 
+    /** 供其他连接通道判断绑定是否更换，不包含账号资料。 */
+    public record Versions(long epoch, long pack) {}
+
     public record Tag(UUID account, long epoch) {
         public DataObject.Builder message(DataObjectCodec objects, String op) {
             var builder = objects.builder().put("op", op).put("epoch", epoch);
