@@ -7,6 +7,8 @@ import org.blackhuhu.commandsystem.api.backend.command.CommandSource;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandChannel;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandRoute;
+import org.blackhuhu.commandsystem.subsystem.backend.build_config.BuildSession;
+import org.blackhuhu.commandsystem.subsystem.backend.build_config.BuildTable;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.bridge.BridgeFrames;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
@@ -124,6 +126,12 @@ public class BackendRegistryImpl implements BackendRegistry.Networked, CommandWa
         this.results = new CommandResults(objects);
         this.source = Objects.requireNonNull(source);
         this.database = Objects.requireNonNull(database);
+    }
+
+    /** 在 init 锁外按当前胜出句柄调度。无构建能力的模块仍保持懒加载。 */
+    public CompletionStage<Void> build(BuildSession session, BuildTable table) {
+        if (initData == null || failed) throw new IllegalStateException("后端尚未就绪");
+        return session.update(side, table, List.copyOf(modules.values()), this::bind);
     }
 
     /** 客户端宿主在初始化时指定本端存储，不允许按业务参数选择实例。 */

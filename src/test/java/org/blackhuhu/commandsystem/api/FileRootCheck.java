@@ -21,8 +21,10 @@ import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWebReader;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.ImportWebNode;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.WebNodeFactory;
 import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.auto_register.command_system.ProjectBuild;
 import org.blackhuhu.commandsystem.auto_register.common.CommonFiles;
 import org.blackhuhu.commandsystem.auto_register.components.ComponentsFiles;
+import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackBuild;
 import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackImpl;
 import org.blackhuhu.commandsystem.auto_register.file_web.FileWebImpl;
 import org.blackhuhu.commandsystem.auto_register.resource.BuiltinImpl;
@@ -32,6 +34,7 @@ import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.BuildDocumentCheck;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
@@ -75,7 +78,7 @@ public final class FileRootCheck {
         try {
             FMLPaths.loadAbsolutePaths(game);
             var bridge = new DatabaseMethodRegister();
-            AutoRegistry.scan(VersionRegistrationCheck.read(LocalFiles.class, ControlPackImpl.class,
+            AutoRegistry.scan(VersionRegistrationCheck.read(ProjectBuild.class, ControlPackBuild.class, LocalFiles.class, ControlPackImpl.class,
                             SharedFiles.class, CommonFiles.class, ComponentsFiles.class,
                             ResourceImpl.class, BuiltinImpl.class),
                     Dist.CLIENT, "test", Map.of(RegisterDatabase.class.getName(), bridge, RegisterFileMethod.class.getName(), bridge));
@@ -85,6 +88,8 @@ public final class FileRootCheck {
                 local.init(EMPTY);
                 server.init(EMPTY);
                 Path root = game.resolve("config/command_system");
+                BuildDocumentCheck.run(root, local, server, EMPTY);
+                reject(() -> local.readFile("build:build.json", null));
                 Files.writeString(root.resolve("cache/private.txt"), "private");
                 Files.writeString(root.resolve("../outside.txt"), "outside");
                 Files.writeString(Files.createDirectories(root.resolve("panel_files/ui")).resolve("main.txt"), "old");

@@ -42,7 +42,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     record Projection(Binding binding, Pack pack, PackIndex index) {}
     record Index(long revision, Map<UUID, DataObject> accounts, Map<UUID, DataObject> players) {}
 
-    private static final class Accounts implements ServerControlPackCatalog {
+    private static final class Accounts implements ServerControlPackCatalog.WithBuild {
         final Map<UUID, DatabaseSession> connections = new HashMap<>();
         final Map<String, Set<String>> aiGrants = new HashMap<>();
 
@@ -61,6 +61,9 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             this.cacheDirectory = Objects.requireNonNull(cacheDirectory);
         }
 
+        @Override public synchronized List<org.blackhuhu.commandsystem.api.database.command_system.build_config.Build.Registration> buildRegistrations() {
+            return index == null ? List.of() : index.buildRegistrations();
+        }
         @Override public synchronized List<Registration> registrations() {
             return index == null ? List.of() : index.registrations();
         }

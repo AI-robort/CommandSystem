@@ -36,6 +36,8 @@ import org.blackhuhu.commandsystem.api.sub_system.lua.lua_instance.LuaRef;
 import org.blackhuhu.commandsystem.dashboard.GuiOpenHandler;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.backend.build_config.BuildRuntime;
+import org.blackhuhu.commandsystem.subsystem.backend.build_config.PackBuildWatcher;
 import org.blackhuhu.commandsystem.subsystem.backend.command.ServerBackend;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaExecutorImpl;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaSession;
@@ -208,6 +210,8 @@ public final class DatabaseNetwork {
                 var previous = runtime.database.accountTag();
                 runtime.database.receive(message);
                 if (previous != null && !previous.equals(runtime.database.accountTag())) runtime.closeLuaSessions();
+                // Screen.tick 可能先于 ClientTickEvent.Post，换账号后不能再打开上一代的成品。
+                if (belongsTo(message, "binding")) runtime.builds.tick();
             }
         });
     }
@@ -217,10 +221,12 @@ public final class DatabaseNetwork {
         final ServerDatabaseRegistryImpl database;
         final BackendRegistry backend;
         final LuaModule lua;
+        final BuildRuntime builds;
         final ConstructionServer construction;
         final MinecraftServer server;
         final Map<ICommonPacketListener, ServerPeer> peers = new IdentityHashMap<>();
         private CompletableFuture<PackIndex> scanning;
+        private PackBuildWatcher packWatcher;
 
         ServerRuntime(MinecraftServer server) {
             this.server = server;
@@ -238,6 +244,7 @@ public final class DatabaseNetwork {
                 ((ServerBackend) backend).attach(server, database);
                 backend.init(initial);
                 lua = backend.get(LuaModule.KEY, LuaModule.class).orElseThrow();
+                builds = new BuildRuntime(database, (BackendRegistryImpl) backend, Side.SERVER, initial);
             } catch (RuntimeException failure) {
                 database.close();
                 throw failure;
@@ -247,8 +254,10 @@ public final class DatabaseNetwork {
         void reloadPacks() {
             var manager = server.getResourceManager();
             var declarations = AutoRegistryHandler.controlPackRegistrations();
+            var buildType = database.packBuildType();
+            var schema = AutoRegistryHandler.packSchema();
             scanning = CompletableFuture.supplyAsync(() -> {
-                try { return PackIndex.scan(DatabasePaths.root(), manager, objects, declarations); }
+                try { return PackIndex.scan(DatabasePaths.root(), manager, objects, declarations, buildType, schema); }
                 catch (java.io.IOException error) { throw new java.io.UncheckedIOException(error); }
             }, task -> Thread.ofVirtual().name("control-pack-catalog").start(task));
         }
@@ -267,10 +276,19 @@ public final class DatabaseNetwork {
 
         void tick() {
             if (scanning != null && scanning.isDone()) {
-                try { database.installPacks(scanning.join()); }
+                try {
+                    var index = scanning.join();
+                    database.installPacks(index);
+                    if (packWatcher != null) packWatcher.close();
+                    packWatcher = new PackBuildWatcher(index);
+                }
                 catch (RuntimeException failure) { LOGGER.error("无法载入控制包清单", failure); }
                 scanning = null;
             }
+            if (scanning == null && packWatcher != null) packWatcher.tick(() -> {
+                if (scanning == null) reloadPacks();
+            });
+            builds.tick();
             ((ServerBackend) backend).tick();
             lua.executor().beat(new Object());
             database.pollFileChanges();
@@ -285,6 +303,7 @@ public final class DatabaseNetwork {
                 try {
                     peer.channel.expire();
                     peer.session.tick();
+                    peer.session.build((BackendRegistryImpl) backend);
                     peer.commands.tick();
                     var player = server.getPlayerList().getPlayer(peer.player);
                     if (player != null && player.connection == peer.channel.listener) {
@@ -303,6 +322,8 @@ public final class DatabaseNetwork {
         void close() {
             peers.values().forEach(ServerPeer::close);
             peers.clear();
+            if (packWatcher != null) packWatcher.close();
+            builds.close();
             backend.saveOnRelease();
             database.close();
         }
@@ -323,6 +344,7 @@ public final class DatabaseNetwork {
         final ConstructionClient construction;
         final BackendRegistry backend;
         final LuaModule lua;
+        final BuildRuntime builds;
         final GuiRegistryImpl gui;
         volatile DatabaseChannel channel;
         CommandConnection commands;
@@ -336,6 +358,7 @@ public final class DatabaseNetwork {
                 database.attachFileWeb(new FileWebRuntime(AutoRegistryHandler.createWebNodeFactories(Side.CLIENT)));
                 construction = new ConstructionClient(database::accountTag);
                 database.attachConstruction(construction);
+                GuiOpenHandler.installProject();
                 database.init(objects.builder().build());
                 GuiOpenHandler.installDefaults();
                 backend = AutoRegistryHandler.createBackend(Side.CLIENT, objects, () -> Side.CLIENT,
@@ -346,6 +369,7 @@ public final class DatabaseNetwork {
                     lua = backend.get(LuaModule.KEY, LuaModule.class).orElseThrow();
                     gui = AutoRegistryHandler.createGui(backend);
                     gui.init(objects.builder().build());
+                    builds = new BuildRuntime(database, (BackendRegistryImpl) backend, Side.CLIENT, objects.builder().build());
                 } catch (RuntimeException | Error failure) {
                     backend.saveOnRelease();
                     throw failure;
@@ -411,6 +435,7 @@ public final class DatabaseNetwork {
             try {
                 try {
                     gui.close();
+                    builds.close();
                 } finally {
                     backend.saveOnRelease();
                 }
@@ -426,8 +451,16 @@ public final class DatabaseNetwork {
     public static final class ClientEvents {
         private ClientEvents() {}
 
+        public static long packBuildFailures() {
+            return client == null ? 0 : client.builds.failures();
+        }
+
+        public static boolean packBuildReady() {
+            return client != null && client.builds.packReady();
+        }
+
         /** 客户端后端就绪后发布。创建出的界面由调用方绘制、分发输入并关闭。 */
-        public static GuiRegistry gui() {
+        public static GuiRegistry.Configured gui() {
             ClientRuntime runtime = client;
             if (runtime == null) throw new IllegalStateException("客户端界面尚未启动或已关闭");
             return runtime.gui;
@@ -444,7 +477,9 @@ public final class DatabaseNetwork {
                         if (runtime.startedBuiltinExport) return CompletableFuture.completedFuture(null);
                         runtime.startedBuiltinExport = true;
                         return CompletableFuture.supplyAsync(ServerPacksSource::createVanillaTrustedRepository, foreground)
-                                .thenAcceptAsync(packs -> PackIndex.exportBuiltins(DatabasePaths.root(), packs, runtime.objects),
+                                .thenAcceptAsync(packs -> PackIndex.exportBuiltins(DatabasePaths.root(), packs, runtime.objects,
+                                                org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackBuild.class,
+                                                AutoRegistryHandler.packSchema()),
                                         background)
                                 .exceptionally(failure -> {
                                     LOGGER.warn("启动时导出内置控制包失败，选包仍使用服务端数据", failure);
@@ -482,6 +517,8 @@ public final class DatabaseNetwork {
                 }
             }
             runtime.database.tick();
+            runtime.builds.tick();
+            runtime.gui.tick();
             runtime.lua.executor().beat(new Object());
             var level = net.minecraft.client.Minecraft.getInstance().level;
             runtime.construction.tick(level == null ? null : level.dimension());

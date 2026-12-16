@@ -46,6 +46,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
 
     private final String key;
     private final String pack;
+    private final PackIndex packIndex;
     private volatile Stamp stamp;
     private final FileSources files;
     private final TransferredFiles transferred;
@@ -78,6 +79,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     private RootFiles(CacheImpl cache, String key, FileSources files) {
         this.key = key;
         this.pack = null;
+        this.packIndex = null;
         this.transferred = null;
         this.files = files;
         stamp = revision();
@@ -94,6 +96,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
         boolean indexed = index != null && index.selectable(requested);
         // 历史键和本机同名文件都不能代替当前服务端的正式授权。
         pack = indexed || remote != null ? requested : null;
+        packIndex = indexed ? index : null;
         transferred = remote == null ? null : new TransferredFiles(pack, remote, cache);
         if (indexed) files = new FileSources(resources.new Mount(pack));
         else if (GameResources.source(key)) files = new FileSources(resources.new Mount(GameResources.BUILTIN.equals(key)));
@@ -123,6 +126,12 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     public boolean available() { return files != null || transferred != null; }
     public Stamp stamp() { return stamp; }
     public Optional<String> currentKey() { return Optional.ofNullable(pack); }
+
+    /** 仅已授权的服务端包根持有本代配置，客户端不能读取原始内容。 */
+    public Optional<BuildDocument> build() {
+        check();
+        return Optional.ofNullable(packIndex == null ? null : packIndex.build(pack));
+    }
 
     private void check() {
         if (closed) throw new CancellationException("文件根已切换");

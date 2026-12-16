@@ -22,14 +22,14 @@ public interface ControlPackPreview extends AutoCloseable {
     /** 文件键形如 {@code controlPackPreview:resource:example:demo/description.html}。 */
     String KEY = "controlPackPreview";
 
-    /** 与 client/ 和 server/ 平级的独立目录，逻辑键省略此段。 */
+    /** 包根下独立授权的预览目录，不能作为任何正式分区的入口或依赖。 */
     String ROOT = "preview";
 
     /** 本次获准查看的完整包键，保留来源及命名空间。 */
     String key();
 
     /**
-     * 打开详情时的 pack.json 快照，与同版本 {@link ControlPackCatalog.Entry#manifest()} 一致。
+     * 打开详情时 build.json 中 manifest 的快照，与同版本 {@link ControlPackCatalog.Entry#manifest()} 一致。
      * 不增加预览字段，不解析字段用途，也不因读取字段而加载文件。
      */
     DataObject manifest();

@@ -1,0 +1,18 @@
+{
+  "manifest": {
+    "name": "边境前哨",
+    "author": "Command System",
+    "version": "1.0",
+    "description": "从边境的一座前哨站开始，规划补给路线，建立地面指挥网络。"
+  },
+  "client_build": {
+    "gui": {
+      "drone": "drone_selector/gui.json"
+    }
+  },
+  "server_build": {
+    "lua": {
+      "main": "rules.lua"
+    }
+  }
+}

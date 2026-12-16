@@ -12,14 +12,14 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /** 解析文件键并逐条检查 import。文件来源只负责定位和读取本次绑定的文件。 */
-final class FileKey {
+public final class FileKey {
     private static final Pattern ARCHIVE = Pattern.compile("(?i)\\.zip/");
 
     private static final Set<String> SHARED = Set.of(SharedFiles.KEY, CommonFiles.KEY, ComponentsFiles.KEY);
 
     private FileKey() {}
 
-    static String normalize(String key) {
+    public static String normalize(String key) {
         if (preview(key)) {
             int split = key.indexOf('/');
             if (split < 0) throw new IllegalArgumentException("预览键缺少文件");
@@ -74,7 +74,7 @@ final class FileKey {
     }
 
     /** 显式来源从对应根开始，未写前缀时继承当前文件。每一跳都检查归一化后的目标。 */
-    static String resolve(String entry, String parent, String reference, Predicate<String> diskSource) {
+    public static String resolve(String entry, String parent, String reference, Predicate<String> diskSource) {
         if (reference.isBlank() || reference.startsWith("/") || reference.contains("!/")
                 || ARCHIVE.matcher(reference).find()) throw new SecurityException("非法文件引用 " + reference);
         String origin = parent.substring(0, parent.indexOf(':'));

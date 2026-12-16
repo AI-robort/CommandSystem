@@ -49,7 +49,7 @@ public final class KeyBindings {
                 for (String physical : physicalKeys(trigger))
                     byKey.computeIfAbsent(physical, k -> new LinkedHashMap<>()).put(action, binding);
             } catch (RuntimeException invalid) {
-                throw new IllegalArgumentException("keybindings.json " + action + (index < 0 ? "" : "[" + index + "]")
+                throw new IllegalArgumentException("keybindings " + action + (index < 0 ? "" : "[" + index + "]")
                         + " " + invalid.getMessage(), invalid);
             }
         }

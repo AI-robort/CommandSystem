@@ -37,8 +37,8 @@ final class ImportGameCheck implements AutoCloseable {
     private static final Path SHARED = CONFIG.resolve("shared/import_probe");
     private static final String PAGE = "controlPack:ui/main.html";
     private static final String ASSET = "commandsystem:controlpacks/shared/title.html";
-    private static final String ASSET_PACK = "resource:commandsystem:frontier";
-    private static final String FIXED_PACK = "resource:commandsystem:skyline";
+    private static final String ASSET_PACK = "resource:commandsystem:import_asset";
+    private static final String FIXED_PACK = "resource:commandsystem:import_fixed";
     private static final String MAIN = """
             <import path="shared:import_probe/card.html" as="card"/>
             <import path="shared:import_probe/theme.css"/>
@@ -85,7 +85,7 @@ final class ImportGameCheck implements AutoCloseable {
         this.empty = empty;
         this.web = web;
         this.log = log;
-        put(CONFIG, "custom/probe/client/ui/main.html", MAIN);
+        put(CONFIG, "custom/probe/ui/main.html", MAIN);
         put(SHARED, "card.html", card("first"));
         put(SHARED, "nested/card.css", ".child { color: #345678; }");
         put(SHARED, "theme.css", "#counter { color: #ff0000; }");
@@ -181,10 +181,10 @@ final class ImportGameCheck implements AutoCloseable {
             }
             open("controlPack:main.html");
             var serverFile = server.submit(() -> DatabaseNetwork.server(server).forPlayer(player)
-                    .read("controlPack:rules.lua", empty).toCompletableFuture()).thenCompose(f -> f);
-            task = CompletableFuture.allOf(serverFile.thenAccept(file -> check(file.getString("body").contains("return"), "服务端 data 文件未读取")),
+                    .readFile("controlPack:rules.lua", null).toCompletableFuture()).thenCompose(f -> f);
+            task = CompletableFuture.allOf(serverFile.thenAccept(file -> check(body(file).contains("return"), "服务端 data 文件未读取")),
                     client().fileRoot(ControlPack.KEY).files().thenAccept(files -> check(files.contains("main.html")
-                            && files.contains("drone_selector/pages/main.html") && !files.contains("rules.lua") && !files.contains("shared/title.html"), "资源包目录越界 " + files))
+                            && files.contains("gui.json") && !files.contains("rules.lua") && !files.contains("shared/title.html"), "资源包目录越界 " + files))
                             .toCompletableFuture());
         } else if (step == 6) {
             if (game.getOverlay() != null) return false;

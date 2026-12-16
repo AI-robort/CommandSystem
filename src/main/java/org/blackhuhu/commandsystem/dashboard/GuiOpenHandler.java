@@ -28,9 +28,6 @@ public final class GuiOpenHandler {
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_H, "key.categories.commandsystem");
 
     private static boolean waitForRelease;
-    private static String entry = CustomGuiSettingFiles.ENTRY;
-
-    static String page() { return CustomGuiSettingFiles.KEY + ":" + entry; }
 
     private GuiOpenHandler() {}
 
@@ -61,6 +58,19 @@ public final class GuiOpenHandler {
         client.setScreen(new ControlPackScreen());
     }
 
+    /** 新项目先安装默认入口。已有配置包括用户显式写入的空表都不覆盖。 */
+    public static void installProject() {
+        DatabasePaths.initialize(java.util.List.of());
+        try (var in = GuiOpenHandler.class.getResourceAsStream("/defaults/build.json")) {
+            Files.copy(java.util.Objects.requireNonNull(in), DatabasePaths.root().resolve(
+                    org.blackhuhu.commandsystem.api.database.command_system.build_config.Build.FILE_NAME));
+        } catch (FileAlreadyExistsException existing) {
+            // 用户配置优先。
+        } catch (IOException failure) {
+            LogUtils.getLogger().warn("无法安装本地构建入口", failure);
+        }
+    }
+
     /** 首次启动放入可编辑示例。已有入口视作用户页面，保留整套文件。 */
     public static void installDefaults() {
         Path root = DatabasePaths.root();
@@ -69,15 +79,18 @@ public final class GuiOpenHandler {
             DatabasePaths.requireDirectory(root);
             DatabasePaths.requireDirectory(directory);
             Path main = directory.resolve(CustomGuiSettingFiles.ENTRY);
-            if (Files.exists(main, LinkOption.NOFOLLOW_LINKS)) {
-                if (!Files.isRegularFile(main, LinkOption.NOFOLLOW_LINKS) || Files.size(main) > 65536) return;
+            String entry = CustomGuiSettingFiles.ENTRY;
+            boolean existing = Files.exists(main, LinkOption.NOFOLLOW_LINKS);
+            if (existing && Files.isRegularFile(main,LinkOption.NOFOLLOW_LINKS) && Files.size(main) <= 65536) {
                 String previous = Files.readString(main);
-                // 旧版演示页可能已被玩家用于试排版。保留原件，另装选包页。
-                if (!previous.contains("可用的控制包将在这里显示。") || !previous.contains("试着修改 main.html")) return;
-                entry = "packs.html";
+                if (previous.contains("可用的控制包将在这里显示。") && previous.contains("试着修改 main.html"))
+                    entry = "packs.html";
             }
-            install(directory, "packs.css", "packs.css");
-            install(directory, CustomGuiSettingFiles.ENTRY, entry);
+            if (!existing || !entry.equals(CustomGuiSettingFiles.ENTRY)) {
+                install(directory, "packs.css", "packs.css");
+                install(directory, CustomGuiSettingFiles.ENTRY, entry);
+            }
+            install(directory, entry.equals("packs.html") ? "packs.json" : "gui.json", "gui.json");
         } catch (IOException error) {
             LogUtils.getLogger().warn("无法安装控制包选择页示例 {}", directory, error);
         }

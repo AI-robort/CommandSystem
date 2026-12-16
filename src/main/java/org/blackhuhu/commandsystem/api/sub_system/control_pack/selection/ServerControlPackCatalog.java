@@ -1,9 +1,8 @@
 package org.blackhuhu.commandsystem.api.sub_system.control_pack.selection;
 
-import org.blackhuhu.commandsystem.api.database.DataGetter;
-import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.RegisterBuild;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.List;
@@ -16,48 +15,49 @@ import java.util.UUID;
  * 每个逻辑服务端独立维护，不要求已创建玩家账号。资格查询不创建账号、切换包或授予文件读取权。
  * 客户端只接收 {@link ControlPackCatalog} 中面向该玩家的条目。
  *
- * <p>注册桥按逻辑端收集 {@link ControlPack#KEY} 下全部层级的胜出声明。
- * 独立服也保留 CLIENT 声明的键、目录和文件模板，仅用于检查包结构。
- * 不加载客户端业务类，不向服务端运行表装配客户端方法，不采信客户端上报的注册项。
- * 单机的集成服务端遵守同一规则。
+ * <p>接入 Build 后按端收集 {@link RegisterBuild} 胜出声明。独立服从扫描元数据取得
+ * 客户端必需键和后缀，不加载客户端类，不执行客户端解析或采信客户端上报的资格。
+ * 建目录索引只解析包根 {@link Build#FILE_NAME}，按本端专属分区与公共分区的有效入口
+ * 检查包根相对路径。不读取业务文件正文，不打开预览。正式授权前还须核验完整依赖图，
+ * 拒绝非公共文件跨端引用，失败不能建号或替换当前选包。
+ * 目录、ZIP 和资源包采用同一规则。集成服务端与独立服一致。
  *
- * <p>服务端建索引时，只有包根清单读取正文。按各端文件名和注册模板检查结构，
- * 不读取业务文件正文，不打开预览，不实例化下属模块。目录包、ZIP 和资源包采用相同规则。
- * 一轮扫描完整成功后原子发布，查询只读已发布结果。资格变化须更新目录版本和相关授权。
- * 开始实际使用前，由宿主复核当前版本、目标包和调用者权限，拒绝过期请求。
+ * <p>默认客户端必需 client_build.gui.drone，服务端必需 server_build.lua.main。
+ * 只匹配指定键，不固定文件名。公共数据不能替代仅在指定端注册的模块。
+ * 具体层、按键和脚本内容留给获准的一端校验。扫描完整后原子发布，变更更新目录和相关授权。
+ * 真正选用前复核当前版本、包和调用者，拒绝过期请求。
  */
 public interface ServerControlPackCatalog {
-    /**
-     * 单个胜出注册项在一个逻辑端的文件声明。仅包含本项直接声明的文件处理方法。
-     *
-     * @param key 根内的 {@link RegisterFileMethod#key()}，按端和键区分注册项
-     * @param side 由 {@link RegisterFileMethod#side()} 展开后的 CLIENT 或 SERVER。
-     *             COMMON 在各自胜出端分别产生声明
-     * @param required 该胜出项的 {@link RegisterFileMethod#required()}
-     * @param templates 已含继承目录的非空只读模板列表，遵守 {@link DataGetter#key()}，
-     *                  不含来源前缀、包键或 client/、server/ 段
-     */
+    /** 采用 Build 入口的目录。业务查询仍沿用本接口的资格和权限方法。 */
+    interface WithBuild extends ServerControlPackCatalog {
+        /** 本次检查实际使用的两端只读元数据，COMMON 已展开，不含落选版本或包内路径。 */
+        List<Build.Registration> buildRegistrations();
+    }
+
+    /** @deprecated 仅供旧扫描器使用。Build 版本以 {@link Build.Registration} 为准。 */
+    @Deprecated
     record Registration(String key, Side side, boolean required, List<String> templates) {}
 
     /**
      * 同一包、同一轮扫描的结构检查结果。只在服务端使用。缺项按注册键报告，
      * 不把内部文件名、模板或缺项清单放入玩家目录或指令回执。
      *
-     * <p>一端完整要求该端至少有一个实际文件命中注册项，并满足该端所有必需项。
+     * <p>一端完整要求至少有一个已登记入口指向本端合法文件，并满足该端全部必需入口。
      * 即使没有必需项，空目录也不会获得资格。资格只说明文件结构满足要求，
      * 不保证文件内容能解析，也不能代替针对具体玩家或 AI 的授权。
      *
-     * @param hasClient 至少一个 client/ 文件命中客户端注册项
-     * @param hasServer 至少一个 server/ 文件命中服务端注册项
-     * @param missingClient 客户端未满足的必需注册键，只读集合
-     * @param missingServer 服务端未满足的必需注册键，只读集合
+     * @param hasClient 至少一个已登记的客户端或公共入口指向有效包内文件
+     * @param hasServer 至少一个已登记的服务端或公共入口指向有效包内文件
+     * @param missingClient 客户端缺失必需入口的模块键，只读集合
+     * @param missingServer 服务端缺失必需入口的模块键，只读集合
      * @param playerSelectable 客户端和服务端均完整
      * @param aiSelectable 服务端完整，允许继续检查具体 AI 的权限
      */
     record Eligibility(boolean hasClient, boolean hasServer, Set<String> missingClient,
                        Set<String> missingServer, boolean playerSelectable, boolean aiSelectable) {}
 
-    /** 两端的只读注册声明，不含落选版本。无文件处理方法的可选项不参与检查。 */
+    /** @deprecated 旧文件模板检查使用。接入后查询 {@link WithBuild#buildRegistrations()}。 */
+    @Deprecated
     List<Registration> registrations();
 
     /**

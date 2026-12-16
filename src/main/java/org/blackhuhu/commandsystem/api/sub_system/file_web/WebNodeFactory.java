@@ -29,6 +29,23 @@ public interface WebNodeFactory<T> {
     T parse(String path, byte[] bytes) throws IOException;
 
     /**
+     * 仅提取一个文件中的直接 import，供服务端验证客户端依赖和生成公开文件清单。
+     * 通过 {@link RegisterWebNodeFactory#importReader()} 与后缀工厂一同选版。
+     * 实现类须能独立在专用服务端加载，具有可访问的无参构造器，不依赖渲染类、GuiVM 或 Lua 核心。
+     * 不读其他文件，不执行脚本，不构建业务实例。与 {@link WithImports#imports} 共用导入语法。
+     */
+    @FunctionalInterface
+    interface ImportReader {
+        /**
+         * @param path 当前文件的规范文件键，仅用于解析和定位错误
+         * @param bytes 本次已核验的文件内容
+         * @return 按声明顺序提取的原始直接引用，含内嵌脚本的导入，无依赖时为空列表
+         * @throws IOException 文件格式错误或无法完整确定依赖，不能将解析失败当作空依赖
+         */
+        List<String> imports(String path, byte[] bytes) throws IOException;
+    }
+
+    /**
      * 支持 import 的工厂，产生 {@link ImportWebNode}。
      * 文件网按每次解析结果装配依赖，工厂无需再次读文件或自行创建子节点。
      */

@@ -14,8 +14,8 @@ import java.util.List;
 
 /** 只解析单个脚本。引用路径解析、依赖复用和热更新由文件网统一处理。 */
 @Version("1.0.0")
-@RegisterWebNodeFactory(suffix = "lua")
-public final class LuaFileNodeFactory implements WebNodeFactory.WithImports<Source> {
+@RegisterWebNodeFactory(suffix = "lua", importReader = LuaFileNodeFactory.class)
+public final class LuaFileNodeFactory implements WebNodeFactory.WithImports<Source>, WebNodeFactory.ImportReader {
     @Override
     public Class<Source> type() {
         return Source.class;
@@ -32,6 +32,10 @@ public final class LuaFileNodeFactory implements WebNodeFactory.WithImports<Sour
         } catch (CharacterCodingException failure) {
             throw new IOException(path + " 不是有效的 UTF-8 Lua 文件", failure);
         }
+    }
+
+    @Override public List<String> imports(String path, byte[] bytes) throws IOException {
+        return imports(parse(path, bytes));
     }
 
     @Override

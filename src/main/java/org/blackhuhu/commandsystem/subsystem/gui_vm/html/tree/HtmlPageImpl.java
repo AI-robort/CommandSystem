@@ -28,7 +28,7 @@ import java.util.concurrent.*;
 import java.util.function.Predicate;
 
 /** 渲染线程持有前台视图。每页同时最多一个候选，工作池在页面间共享。 */
-public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRenderData {
+public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRenderData, RenderLayer.Preparing {
     private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     private static final Executor WORKERS = Executors.newFixedThreadPool(
             Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 2, 4),
@@ -53,6 +53,25 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
     private LuaSession source;
     LuaRuntime runtime;
     private WebNode<ParsedFile> entry;
+    private volatile HtmlDocuments.Asset prepared;
+    private final CompletableFuture<Void> initialTree = new CompletableFuture<>();
+
+    @Override public CompletionStage<Void> ready() {
+        if (web != null) return CompletableFuture.completedFuture(null);
+        if (!initialTree.isDone()) {
+            var window = net.minecraft.client.Minecraft.getInstance().getWindow();
+            var bounds = new RenderArea(0, 0, window.getGuiScaledWidth(), window.getGuiScaledHeight());
+            buffer.begin().ifPresent(p -> schedule((PageBuffer.Job) p, new PageBuffer.Input(bounds, 0, 0, 0)));
+        }
+        return initialTree.minimalCompletionStage();
+    }
+
+    /** 配置入口由后端持有。兼容热更新保留本页、Ref 与双缓冲。 */
+    public void prepared(HtmlDocuments.Asset next) {
+        if (prepared == next) return;
+        prepared = Objects.requireNonNull(next);
+        files.markDirty();
+    }
     private HtmlDocuments.Graph graph;
     private Map<String,LuaCodePage> publishedCode;
     private Map<String,LuaCodePage> candidateCode;
@@ -189,6 +208,8 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
     private void build(PageBuffer.Job job, DataObject submitted) {
         try {
             if (job.cancelled()) throw new CancellationException();
+            var asset = prepared;
+            long generation = DirtyMarkTransfer.Link.generation(files);
             boolean refresh = graph == null || files.isDirty() || job.previous == null;
             if (entry != null && refresh) {
                 try { web.read(entry, files).toCompletableFuture().join(); }
@@ -199,16 +220,16 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
                     entry = null;
                 }
             }
-            if (entry == null && !job.cancelled())
+            if (asset == null && entry == null && !job.cancelled())
                 entry = web.retainRoot(path, ParsedFile.class, files).toCompletableFuture().join();
             if (job.cancelled()) throw new CancellationException();
             job.report(1, OptionalLong.of(3));
-            var documents = refresh ? module.documents.read(module, entry, files) : graph;
+            var documents = !refresh ? graph : asset != null ? asset.graph() : module.documents.read(module, entry, files);
             job.report(2, OptionalLong.of(3));
             var scripts = new EmbeddedLua.Batch(runtime);
             var code = refresh ? EmbeddedLua.boundary(runtime, () -> {
                 if (job.cancelled()) throw new CancellationException();
-                var pages = documents.load(scripts, files);
+                var pages = documents.load(scripts, asset == null ? files : asset.mark());
                 var main = documents.main().file();
                 if (job.previous == null) {
                     var lua = carrier.bind(main, pages.get(main.path()), null);
@@ -226,7 +247,8 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
                 if (job.cancelled() || !context.isOpen() || !refresh && files.isDirty()) throw new CancellationException();
                 if (!refresh && job.root.version.scripts.isEmpty()) return;
                 EmbeddedLua.boundary(runtime, () -> {
-                    if (job.cancelled() || !context.isOpen() || !database.markCleanIfCurrent(files)) {
+                    if (job.cancelled() || !context.isOpen() || (asset == null ? !database.markCleanIfCurrent(files)
+                            : asset != prepared || !DirtyMarkTransfer.Link.confirm(files, generation))) {
                         throw new CancellationException();
                     }
                     scripts.publish();
@@ -249,6 +271,7 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
                 scroll.apply(job.root);
                 layout.complete();
             });
+            initialTree.complete(null);
         } catch (Throwable error) { failed(job, error); }
     }
 
@@ -256,6 +279,7 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
         candidate = null;
         candidateCode = null;
         while (error instanceof CompletionException && error.getCause() != null) error = error.getCause();
+        initialTree.completeExceptionally(error);
         if (job.cancelled() || error instanceof CancellationException) {
             if (!closed) files.markDirty();
             job.cancel();
@@ -271,6 +295,7 @@ public final class HtmlPageImpl extends HtmlInput implements HtmlPage, ClientRen
         if (closed) return;
         clearInput();
         closed = true;
+        initialTree.cancel(false);
         module.detach(context, this);
         store.detach(context);
         display.close();

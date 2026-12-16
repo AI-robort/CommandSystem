@@ -9,7 +9,10 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.database.terrain.TerrainView;
+import org.blackhuhu.commandsystem.api.module.Module;
+import org.blackhuhu.commandsystem.subsystem.database.FileSystemModule;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.dashboard.drone.DroneTracking;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
@@ -49,7 +52,13 @@ final class DronePairServer {
             player = online;
             body = player.position();
             account = tag.account();
-            var store = db.forPlayer(player.getUUID()).get(TerrainView.KEY, TerrainView.class).orElseThrow();
+            var accountDb = db.forPlayer(player.getUUID());
+            var files = FileSystemModule.filesOf(accountDb);
+            var pack = files.get(ControlPack.KEY, ControlPack.class).orElseThrow();
+            check(files.get(Build.KEY, Module.class).isPresent() && pack.get(Build.KEY, Module.class).isPresent(),
+                    route + " 独立服缺少项目或当前资源包的 Build");
+            log("BUILD " + route + " project=true resource=" + route.pack);
+            var store = accountDb.get(TerrainView.KEY, TerrainView.class).orElseThrow();
             terrain = store.observe(player);
             log("LOGIN " + route + " tcp=true player=" + player.getUUID() + " account=" + account + " body=" + body);
             return true;

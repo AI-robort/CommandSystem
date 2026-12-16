@@ -18,6 +18,6 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)
 public @interface GuiAction {
-    /** 控制包 keybindings.json 使用的稳定完整键，例如 {@code command_system:selector.details}。 */
+    /** GUI 入口的 keybindings 对象使用的稳定完整键，例如 {@code command_system:selector.details}。 */
     String value();
 }

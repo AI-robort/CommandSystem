@@ -217,7 +217,14 @@ final class BoundHandle implements DataHandle {
     }
 
     @Override public DataObject scope(String key) {
-        return grant(current(), key).scope;
+        var view = current();
+        var grant = grant(view, key);
+        // 后端可能只读取范围就开始计算，甚至直接把范围作为回执。它同样是提交依据。
+        var proof = authority();
+        DataObject scope = grant.scope;
+        boolean watchable = grant.watchable;
+        view.verify(active -> proof.verify(active, key, scope, watchable));
+        return scope;
     }
 
     @Override public DataObject call(String key, DataObject data) {

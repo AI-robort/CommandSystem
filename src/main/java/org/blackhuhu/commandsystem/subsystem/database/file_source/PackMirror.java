@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.subsystem.database.file_source;
 import com.mojang.logging.LogUtils;
 import net.minecraft.server.packs.resources.ResourceManager;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.slf4j.Logger;
@@ -20,7 +21,7 @@ final class PackMirror {
     private PackMirror() {}
 
     static synchronized int refresh(Path config, ResourceManager resources,
-                                    List<PackIndex.Bundled> manifests) throws IOException {
+                                    List<PackIndex.Bundled> manifests, PackIndex index) throws IOException {
         DatabasePaths.requireDirectory(config);
         Path root = config.resolve(ControlPackCatalog.BUILTIN_ROOT);
         DatabasePaths.requireDirectory(root);
@@ -36,6 +37,17 @@ final class PackMirror {
             var pack = manifest.pack();
             String folder = pack.namespace() + "/" + pack.prefix().substring(ControlPackCatalog.RESOURCE_ROOT.length() + 1);
             try {
+                if (index.unified()) {
+                    var layout = index.layout(pack.key());
+                    if (layout == null) continue;
+                    var graph = layout.graph();
+                    write(root, folder + Build.FILE_NAME, layout.publicConfig(manifest.bytes()), old, next);
+                    for (String file : graph.files().keySet()) {
+                        write(root, folder + file, index.read(pack.key(), "client", file), old, next);
+                    }
+                    refreshed++;
+                    continue;
+                }
                 write(root, folder + ControlPackCatalog.MANIFEST, manifest.bytes(), old, next);
                 String client = pack.prefix() + ControlPack.CLIENT_ROOT;
                 var files = resources.listResources(client, id -> id.getNamespace().equals(pack.namespace())
@@ -51,7 +63,7 @@ final class PackMirror {
                 refreshed++;
             } catch (IOException | RuntimeException failure) {
                 // 单个包写入失败时保留该包旧记录，其他包仍可刷新，下次启动可重试。
-                old.stream().filter(path -> path.startsWith(folder)).forEach(next::add);
+                if (!index.unified()) old.stream().filter(path -> path.startsWith(folder)).forEach(next::add);
                 LOG.warn("无法完整刷新展示副本 {}，使用数据包原件", pack.key(), failure);
             }
         }
@@ -73,8 +85,10 @@ final class PackMirror {
 
     private static Path target(Path root, String name, boolean create) throws IOException {
         String[] parts = name.split("/", -1);
-        if (parts.length < 3 || !(parts.length == 3 && parts[2].equals(ControlPackCatalog.MANIFEST)
-                || parts.length > 3 && parts[2].equals(ControlPack.CLIENT_ROOT))) throw new IOException("展示副本路径错误");
+        if (parts.length < 3) throw new IOException("展示副本路径错误");
+        String relative = String.join("/", Arrays.copyOfRange(parts, 2, parts.length));
+        if (!relative.equals(Build.FILE_NAME) && !relative.equals(ControlPackCatalog.MANIFEST))
+            PackIndex.validateEntry(relative);
         Path dir = root;
         for (int i = 0; i < parts.length; i++) {
             if (!FileSources.validName(parts[i])) throw new IOException("非法副本路径");

@@ -40,10 +40,10 @@ final class PackGameCheck {
     }
 
     private static void checkCopy() throws java.io.IOException {
-        require(Files.readString(copy().resolve("pack.json")).contains("云端航线"), "清单未从模组资源刷新");
-        require(Files.readString(copy().resolve("client/probe/page.html")).contains("original-resource"),
-                "client/ 子目录未从模组资源刷新");
-        require(!Files.exists(copy().resolve("server")) && !Files.exists(copy().resolve("preview")),
+        require(Files.readString(copy().resolve("build.json")).contains("云端航线"), "清单未从模组资源刷新");
+        require(Files.readString(copy().resolve("drone_selector/pages/main.html")).contains("云端航线"),
+                "import 的页面未从模组资源刷新");
+        require(!Files.exists(copy().resolve("rules.lua")) && !Files.readString(copy().resolve("build.json")).contains("server_build") && !Files.exists(copy().resolve("preview")),
                 "展示副本包含服务端或未请求的预览内容");
     }
 
@@ -55,25 +55,29 @@ final class PackGameCheck {
         }
         log.accept("PROJECT_DIRS title=true beforeServer=true custom=true builtin=true gui=true shared=true cache=true");
         checkCopy();
-        require(Files.isRegularFile(root.resolve("builtin/commandsystem/frontier/pack.json")), "标题页缺少第二个包");
-        require(Files.notExists(copy().resolve("client/probe/retired.html")), "未清理过期的展示文件");
+        require(Files.isRegularFile(root.resolve("builtin/commandsystem/frontier/build.json")), "标题页缺少第二个包");
+        require(Files.notExists(copy().resolve("drone_selector/pages/retired.html")), "未清理过期的展示文件");
         if (Boolean.getBoolean("commandsystem.mirrorRestart")) {
             require(Files.readString(copy().resolve("notes.txt")).equals("keep"), "刷新覆盖了非托管文件");
             log.accept("BUILTIN_RESTART editsReset=true removedStale=true keptNotes=true");
         }
         log.accept("BUILTIN_TITLE manifests=2 nestedClient=true server=false preview=false");
         // 核实集成服务端也会按当前世界的资源重新导出。
-        Files.writeString(copy().resolve("pack.json"), "{}");
+        Files.writeString(copy().resolve("build.json"), "{}");
         if (!CUSTOM) return;
         // 只创建包本身。ridge 刻意缺少服务端入口，用于验证玩家目录的禁用状态。
         for (String name : java.util.List.of("harbor", "ridge", "雪原 补给")) {
             var folder = Files.createDirectory(root.resolve("custom").resolve(name));
             try (var in = PackGameCheck.class.getResourceAsStream("/custom-fixture/" + name + "/pack.json")) {
-                Files.copy(java.util.Objects.requireNonNull(in, name), folder.resolve("pack.json"));
+                var manifest = new String(java.util.Objects.requireNonNull(in, name).readAllBytes(), StandardCharsets.UTF_8);
+                Files.writeString(folder.resolve("build.json"), """
+                        {"manifest":%s,"client_build":{"gui":{"drone":"drone_selector/gui.json"}}%s}
+                        """.formatted(manifest, name.equals("ridge") ? "" : ",\"server_build\":{\"lua\":{\"main\":\"rules.lua\"}}"));
             }
-            Files.writeString(Files.createDirectories(folder.resolve("client/drone_selector/pages")).resolve("main.html"),
+            Files.writeString(Files.createDirectories(folder.resolve("drone_selector/pages")).resolve("main.html"),
                     "<template><text text='test'/></template>");
-            if (!name.equals("ridge")) Files.writeString(Files.createDirectory(folder.resolve("server")).resolve("rules.lua"), "return {}");
+            Files.writeString(folder.resolve("drone_selector/gui.json"), "{\"import\":{\"main\":\"pages/main.html\"},\"layers\":[{\"key\":\"html\",\"data\":{\"page\":\"main\"}}]}");
+            if (!name.equals("ridge")) Files.writeString(folder.resolve("rules.lua"), "return {}");
         }
         log.accept("CUSTOM_SEED count=3 complete=2 clientOnly=1");
     }
@@ -113,9 +117,9 @@ final class PackGameCheck {
                 checkCopy();
                 log.accept("BUILTIN_SERVER refreshed=true");
                 if (!CUSTOM) {
-                    Files.writeString(copy().resolve("pack.json"), "{\"name\":\"modified-on-disk\"}");
-                    Files.writeString(copy().resolve("client/probe/page.html"), "modified-on-disk");
-                    Files.writeString(copy().resolve("client/probe/extra.html"), "disk-only");
+                    Files.writeString(copy().resolve("build.json"), "{\"name\":\"modified-on-disk\"}");
+                    Files.writeString(copy().resolve("drone_selector/pages/main.html"), "modified-on-disk");
+                    Files.writeString(copy().resolve("drone_selector/pages/extra.html"), "disk-only");
                 }
                 if (Boolean.getBoolean("commandsystem.legacyPackPage")) {
                     var folder = DatabasePaths.root().resolve("custom_gui_setting");
@@ -157,7 +161,7 @@ final class PackGameCheck {
                 require(snapshot.currentKey().isEmpty(), "预览改变了选包");
                 if (!CUSTOM) {
                     require(probe.lines.stream().noneMatch(line -> line.contains("modified-on-disk"))
-                            && Files.readString(copy().resolve("pack.json")).contains("modified-on-disk"),
+                            && Files.readString(copy().resolve("build.json")).contains("modified-on-disk"),
                             "页面读取了磁盘清单或展示副本并未被修改");
                     log.accept("BUILTIN_PAGE changedCopy=true originalList=true originalDetails=true");
                 }
@@ -173,15 +177,15 @@ final class PackGameCheck {
                 if (!CUSTOM) {
                     var db = DatabaseNetwork.client();
                     check = CompletableFuture.allOf(check,
-                            db.readFile("controlPack:probe/page.html", null).thenAccept(file -> {
+                            db.readFile("controlPack:drone_selector/pages/main.html", null).thenAccept(file -> {
                                 String text = new String(file.bytes(), StandardCharsets.UTF_8);
-                                require(text.contains("original-resource") && !text.contains("modified-on-disk"),
+                                require(text.contains("云端航线") && !text.contains("modified-on-disk"),
                                         "客户端读取了磁盘展示文件");
                             }).toCompletableFuture(),
                             db.fileRoot(ControlPack.KEY).files().thenAccept(files ->
-                                    require(files.contains("probe/page.html") && !files.contains("probe/extra.html"),
+                                    require(files.contains("drone_selector/pages/main.html") && !files.contains("drone_selector/pages/extra.html"),
                                             "包内枚举混入磁盘副本 " + files)).toCompletableFuture(),
-                            db.readFile("controlPack:probe/extra.html", null).handle((file, failure) -> {
+                            db.readFile("controlPack:drone_selector/pages/extra.html", null).handle((file, failure) -> {
                                 require(failure != null, "资源缺失时回退到了磁盘展示副本");
                                 return null;
                             }).toCompletableFuture());

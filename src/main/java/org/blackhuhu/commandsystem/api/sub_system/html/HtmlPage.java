@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.gui_vm.RegisterRenderLayer;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderLayer;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderLayerStore;
+import org.blackhuhu.commandsystem.api.sub_system.html.file.CompiledFile;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.RenderTreeBuffer;
 import org.blackhuhu.commandsystem.api.sub_system.html.tree.page.PageLua;
 
@@ -30,7 +31,11 @@ public interface HtmlPage extends RenderLayer {
     @FunctionalInterface
     interface Factory extends RenderLayer.Factory {
         /**
-         * 从本次创建快照的 html.path 取得文件网入口，html.data 是可选的初始业务快照。
+         * 通过渲染缓存装配时，必填字段 {@code data.page} 是 GUI 入口的 HTML 导入别名。
+         * 用 {@link RenderContext.Configured#imported} 取得 GUI 后端准备的 {@link CompiledFile}。
+         * 不在工厂中重新读取文件或持有文件网根。别名缺失、类型不符或
+         * 直接传入文件路径时拒绝装配。本层业务初值取自 {@link RenderContext.Configured#initial()}。
+         * 程序列表入口仍从创建快照的 {@code html.path} 和 {@code html.data} 取路径及业务初值。
          * 本层使用传入的 context 绑定客户端 html 存储，成功后交由页面负责释放。
          * 由同一 HTML 注册表取得页面专属的 {@link PageLua}，沿用本次上下文绑定页面。
          * 若构造中途失败，工厂须撤销尚未交付的绑定。

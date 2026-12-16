@@ -22,4 +22,11 @@ public @interface RegisterWebNodeFactory {
 
     /** COMMON 在客户端和服务端各登记一次。 */
     Side side() default Side.COMMON;
+
+    /**
+     * 纯依赖提取器。服务端只从胜出声明取得此类型，无需加载对应的客户端工厂类。
+     * 缺省值表示未另行声明。双端安全的工厂可直接复用现有导入解析，确认无依赖的叶节点无需提取器。
+     * 对需要专用客户端环境的导入型文件，缺少安全提取器时拒绝发布对应文件图。
+     */
+    Class<? extends WebNodeFactory.ImportReader> importReader() default WebNodeFactory.ImportReader.class;
 }

@@ -1,0 +1,21 @@
+{
+  "import": {
+    "main": "pages/main.html"
+  },
+  "layers": [
+    {
+      "key": "html",
+      "data": {
+        "page": "main"
+      }
+    }
+  ],
+  "keybindings": {
+    "command_system:html.onclick": [
+      {
+        "key": "MouseLeft",
+        "state": "short"
+      }
+    ]
+  }
+}

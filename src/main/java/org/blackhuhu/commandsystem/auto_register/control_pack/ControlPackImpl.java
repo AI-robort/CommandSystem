@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -38,6 +39,12 @@ public final class ControlPackImpl extends FileDatabase implements ControlPack {
 
     @Override public ControlPackImpl bound(Supplier<RootFiles> selected, DatabaseRegistry registry, Children children) {
         return new ControlPackImpl(selected, registry, children);
+    }
+
+    @Override public <T> Optional<T> get(String key, Class<T> type, Class<?>... required) {
+        if (!Build.KEY.equals(key)) return super.get(key, type, required);
+        if (!has(key, type, required)) return Optional.empty();
+        return root().build().map(type::cast);
     }
 
     @Override public Optional<String> currentKey() { return root().currentKey(); }

@@ -1,23 +1,25 @@
 # 控制包选择与按需加载
 
+> 项目和每个包根各有一份 [build.json](../../../database/command_system/build_config/README.md)。服务端读取公开清单与分区声明，正式访问按本次核验的文件图授权。
+
 ## 在游戏中使用
 
 进入世界后按 H。左栏列出服务端发布的控制包。点击列表项，右栏显示该包的信息。左下方的“选择”按钮通过 HTML 的 `onclick` 调用 `control_pack select`，服务端确认后显示“已选择”。首次成功选择时创建账号，之后换包保留该账号。按 H 或 Esc 关闭页面。
 
-当前自带“边境前哨”和“云端航线”。玩家使用的包需要根清单 `pack.json`、客户端主页面 `client/drone_selector/pages/main.html` 和服务端入口 `server/rules.lua`。按键表 `client/drone_selector/keybindings.json` 可省略。两个示例包的服务端入口只返回空表 `return {}`，扫描和选包都不会执行规则脚本。
-
-默认页面读取 `name`、`author`、`version` 和 `description`。这些字段仅是页面约定，缺少名称时使用包键。自定义包的清单可放在 `config/command_system/custom/demo/pack.json`，目录变更后通过 `/reload` 或重启服务端重建索引。只有清单的包不具备使用资格。
+以 `config/command_system/custom/demo/build.json` 为例。默认页面按需读取 `manifest` 中的 `name`、`author`、`version` 和 `description`，缺少名称时使用包键。如果包里只有公开清单，可以展示包信息，玩家暂时无法选择。
 
 ```json
 {
-  "name": "示例控制包",
-  "author": "示例作者",
-  "version": "1.0",
-  "description": "这个包只提供清单信息。"
+  "manifest": {
+    "name": "示例控制包",
+    "author": "示例作者",
+    "version": "1.0",
+    "description": "这个包只提供清单信息。"
+  }
 }
 ```
 
-默认入口 `CustomGuiSetting:main.html` 位于 `config/command_system/custom_gui_setting/main.html`，样式在同目录的 `packs.css`。安装时若识别出旧的文字演示页，保留原件，改用 `CustomGuiSetting:packs.html`。其他自定义入口继续使用现有页面。页面根节点的 `onload` 在首棵渲染树发布后订阅清单，普通重绘和排布不会重复订阅。
+H 键页面使用本地 [GUI 入口](../../../gui_vm/config/README.md) `selector`。未建号或未选包也能打开。页面在首棵渲染树发布后通过 `onload` 订阅清单，普通重绘和排布不会重复订阅。
 
 ## 服务端负责发现和读取
 
@@ -25,10 +27,10 @@
 
 | 来源 | 服务端扫描根 | 根下的有效入口 | 选包键 |
 |---|---|---|---|
-| 资源控制包 | `data/<命名空间>/control_pack/packs/` | `demo/pack.json` | `resource:example:demo`，示例命名空间为 `example` |
-| 自定义控制包 | `config/command_system/custom/` | `demo/pack.json` 或 `demo.zip` 内的清单 | `custom:demo` |
+| 资源控制包 | `data/<命名空间>/control_pack/packs/` | `demo/build.json` | `resource:example:demo`，示例命名空间为 `example` |
+| 自定义控制包 | `config/command_system/custom/` | `demo/build.json` 或 `demo.zip` 内的清单 | `custom:demo` |
 
-服务端通过直属包根的 `pack.json` 发现包，不递归发现子包。建索引时读取清单正文，并按注册项检查 `client/` 和 `server/` 中的文件条目。只核对路径和文件类型，不读业务文件正文、不执行 Lua、不遍历 `preview/`。文件内容是否合法由各模块实际加载时判断。资源按命名空间隔离，采用服务端当前生效的数据包优先级。`control_pack/shared/`、旧的 `controlpacks/`、客户端 `assets/` 和展示副本都在扫描范围之外。
+服务端通过直属包根的 `build.json` 发现包，不递归发现子包。建索引时只解析总配置，并按注册元数据核对各分区指向的包根相对路径。只核对路径和文件类型，不读业务文件正文、不执行 Lua、不遍历 `preview/`。文件内容是否合法由各模块实际加载时判断。资源按命名空间隔离，采用服务端当前生效的数据包优先级。`control_pack/shared/`、旧的 `controlpacks/`、客户端 `assets/` 和展示副本都在扫描范围之外。
 
 Database 初始化 [CommandSystemFiles](../../../database/command_system/CommandSystemFiles.java) 时，由文件系统准备 `config/command_system/` 和胜出注册项的固定子目录，包括 `custom/`、`builtin/`、`shared/`、`common/`、`components/` 以及 `cache/local/`、`cache/client/`、`cache/server/`。客户端另建 `custom_gui_setting/`。进入世界前即可放入自定义包。再次初始化只补齐缺失目录，保留已有内容。账号和存档各自的缓存路径由实际绑定决定。
 
@@ -36,36 +38,17 @@ ZIP 直接读取，接受根清单或单层目录内的唯一清单。同名有�
 
 ## 注册项与使用资格
 
-[RegisterFileMethod](../../../database/RegisterFileMethod.java) 复用 `side`，增加 `required`，默认为 `false`。服务端通过 [ServerControlPackCatalog](ServerControlPackCatalog.java) 判断资格。包作者无需在 `pack.json` 中重复声明所属端、必需文件或权限。
+由 [RegisterBuild](../../../database/command_system/build_config/RegisterBuild.java) 的 `side`、`required`、`requiredEntry` 和 `suffix` 决定。包作者只指定各个入口的位置。[ServerControlPackCatalog.WithBuild](ServerControlPackCatalog.java) 提供本轮检查所用的声明，普通文件处理模板不参与资格判定。
 
-当前入口由 [ControlPackEntries](../../../../auto_register/control_pack/ControlPackEntries.java) 和 [KeyBindingsFile](../../../../auto_register/control_pack/input/KeyBindingsFile.java) 声明。增加必需文件时，在对应下属注册类中声明即可。
+| 必需入口 | 登记端 | 包根相对路径示例 | 文件网键示例 |
+|---|---|---|---|
+| `client_build.gui.drone` | CLIENT | `ui/panel.json` | `controlPack:ui/panel.json` |
+| `server_build.lua.main` | SERVER | `ui/rules.lua` | `controlPack:ui/rules.lua` |
 
-| 下属注册键 | `side` | `required` | 继承后的目录 | 文件模板 `@DataGetter.key()` | 包内路径 |
-|---|---|---|---|---|---|
-| `dronePage` | `CLIENT` | `true` | `drone_selector/` | `pages/main.html` | `client/drone_selector/pages/main.html` |
-| `keybindings` | `CLIENT` | `false` | `drone_selector/` | `keybindings.json` | `client/drone_selector/keybindings.json` |
-| `rules` | `SERVER` | `true` | 根内 | `rules.lua` | `server/rules.lua` |
-
-控制包根通过 `parent = CommandSystemFiles.KEY` 注册。主页面和按键表挂到同一目录，独立声明是否必需。注册类按 `@Version` 选版，文件模板取自该端接收 `FileSource.Snapshot` 的 `@DataGetter` 方法。
-
-```java
-@Version("1.0.0")
-@RegisterFileMethod(parent = ControlPack.KEY, key = "dronePage", side = Side.CLIENT, required = true)
-public static final class DronePage extends ControlPackEntries {
-    public static final class Layout implements FileRegistration {
-        public RegistrationPath directory(RegistrationPath parent) {
-            return new RegistrationPath(parent, "drone_selector");
-        }
-    }
-    // 省略模板为 pages/main.html 的读取方法
-}
-```
-
-- 只计算同一来源、同一包根、同一版本内的文件。对应端至少有一个合法文件命中注册项，并且该端所有必需项都满足，才算该端完整。没有必需项时也不能由空目录、无关文件、`pack.json` 或 `preview/` 补足。
-- 每个注册键单独检查。一个注册项包含多个本端文件模板时，至少命中其中一个即可。需要两个文件同时存在时，将它们分成两个必需注册项。模板重叠时按数据库的实际分派结果归属，不能用同一个文件重复满足不同项。
-- 子项的 `parent` 决定归属，[FileRegistration](../../../database/command_system/FileRegistration.java) 声明相对目录。上级可选时，下级仍可必需。只挂子项的目录节点保持可选。必需项若没有本端的文件处理模板，注册时报告错误，不能静默忽略。
-- `COMMON` 按端分别选版和检查。例如共用类的 CLIENT 文件方法与 SERVER 文件方法各自匹配对应根。某一侧缺失只影响该侧。普通业务方法、跨端查询和其他文件根不参与。
-- 独立服和集成服务端使用相同的声明。独立服从已安装模组的扫描元数据获取 CLIENT 文件模板和父路径，不运行客户端处理类。必需的客户端声明应随模组提供给服务端。自定义目录声明也须能在独立服安全解析，解析失败时拒绝发布不完整的注册规则。
+- 仅统计同一包根、同一版本内已登记且路径合法的入口。该端至少有一个命中，并且全部必需入口都有对应的普通文件才算完整。空目录、未被声明的文件、`manifest` 与 `preview/` 均不计入。
+- 必需入口按分区、模块和入口键核对。`client_build.gui.test` 无法代替 `client_build.gui.drone`。一个文件可由同端多个入口共用。两端共用的内容必须明确来自 `common_build`，目录名不参与授权。
+- `COMMON` 注册项在两端独立选版。公共入口须同时符合两端声明。仅客户端或仅服务端注册的模块不能借公共分区满足对端资格。独立服核对客户端元数据时不加载客户端工厂。
+- 列表只报告结构资格。正式选包时，服务端要在建号或换包提交前核对各端的可分发清单。普通入口只核对文件自身。只有允许导入的声明才按导入语法校验依赖。无法解析依赖或发现私有文件跨端引用时拒绝本次选择，保留原账号和选择。核验不运行 Lua，不创建 GuiVM 或游戏实体。
 
 | 客户端完整 | 服务端完整 | 玩家 | AI |
 |---|---|---|---|
@@ -74,7 +57,7 @@ public static final class DronePage extends ControlPackEntries {
 | 否 | 是 | 不可选 | 仅限明确获准的 AI |
 | 是 | 是 | 仍须通过玩家权限检查 | 仅限明确获准的 AI |
 
-`eligibility(packKey)` 提供两端文件命中情况、缺失的必需注册键和结构资格。`hasClient`、`hasServer` 表示该端有文件命中，缺项集合用于解释为什么数据仍不完整。例如仅有 `keybindings.json` 和 `rules.lua` 时，两端均有文件，但缺少 `dronePage`，玩家仍不可选。
+`eligibility(packKey)` 提供两端文件命中情况、缺失必需入口的模块键和结构资格。只有 `client_build.gui.test` 指向有效文件时 `hasClient` 可以为 true，`missingClient` 仍包含 `gui`。是否使用 HTML、引用是否有效以及按键表是否正确由客户端校验。
 
 `canSelectForPlayer(playerId, packKey)` 按真实连接判断玩家权限，首次建号前也能查询。`canUseForAi(aiKey, packKey)` 由服务端按可信 AI 标识单独授权。没有匹配授权时拒绝。AI 不通过玩家指令选包，也不占用玩家账号。
 
@@ -88,17 +71,17 @@ boolean allowed = database.controlPacks().canUseForAi("worker", "custom:demo");
 
 ## 从列表到详情
 
-1. **浏览列表**时，服务端使用已发布的索引。只有清单正文进入 `manifest`，列表刷新、滚动和监听回执不再扫描业务目录或触发烘焙。
+1. **浏览列表**时，服务端使用已发布的索引。只传递公开的 `manifest` 对象，列表刷新、滚动和监听回执不再扫描业务目录或触发烘焙。
 2. **查看详情**时，HTML 页面显式发出 `control_pack detail <pack>`。后端调用 [openPreview](ControlPackCatalog.java)，服务端复核当前玩家的可见性和预览权限后，只为这个包授权 `preview/`。仅服务端有数据的包默认对玩家隐藏，直接提交隐藏包的键也不能查看详情。
 3. **正式选包**时，页面另行发出 `control_pack select <pack>`。可以跳过预览直接选包。所有获准展示但不符合玩家选择条件的条目均返回 `selectable = false`，默认页显示“不可选择”并禁用按钮。
 
 ## 清单按需取值
 
-`pack.json` 是普通 JSON 对象，最小清单为 `{}`。解析结果按只读 [DataObject](../../../DataObject.java) 发布，字段和嵌套值均不允许外部提交变更。保留原始键名、对象层级、列表顺序、值类型及显式空值。解析器不预设业务字段，不填默认值，不将字符串自动当作文件路径。字段缺失或类型与页面预期不符时，由读取方决定如何处理。
+`build.json` 的 `manifest` 是普通 JSON 对象，最小包根配置为 `{"manifest": {}}`。解析结果按只读 [DataObject](../../../DataObject.java) 发布，字段和嵌套值均不允许外部提交变更。保留原始键名、对象层级、列表顺序、值类型及显式空值。解析器不预设业务字段，不填默认值，不将字符串自动当作文件路径。字段缺失或类型与页面预期不符时，由读取方决定如何处理。
 
-服务端独立提供 `key`、`source` 和 `selectable`。只下发当前玩家的结果，服务端文件路径、缺项列表和 AI 授权信息留在服务端。清单中即使有同名字段也只存在于 `manifest` 内，不影响选包、权限或文件路径边界。**获准查看条目的玩家能读取整份清单**，私有配置应保存在 `server/` 中。
+服务端独立提供 `key`、`source` 和 `selectable`。只下发当前玩家的结果，服务端文件路径、缺项列表和 AI 授权信息留在服务端。清单中即使有同名字段也只存在于 `manifest` 内，不影响选包、权限或文件路径边界。**获准查看条目的玩家能读取整份清单**，私有配置只从 `server_build` 入口及其私有依赖取得。
 
-下面是一个页面自定义的清单。字段名和文件名都由这个页面约定。
+下面只展示 `manifest` 字段值。字段名和文件名都由页面约定。
 
 ```json
 {
@@ -115,31 +98,34 @@ boolean allowed = database.controlPacks().canUseForAi("worker", "custom:demo");
 
 ## 包内目录
 
-目录包、ZIP 包和资源控制包沿用同一布局。按上面的三个注册示例，双端包的结构如下。`preview/` 和 `keybindings.json` 可省略。
+目录、ZIP 和资源包共用同一套路径规则。下面的 `ui/` 同时存放客户端页面和服务端脚本。`preview/` 仍是独立的可选预览根。
 
 ```text
-data/example/control_pack/
-├── packs/
-│   └── demo/
-│       ├── pack.json
-│       ├── preview/
-│       │   ├── description.html
-│       │   ├── theme.css
-│       │   └── icon.png
-│       ├── client/
-│       │   └── drone_selector/
-│       │       ├── pages/main.html
-│       │       └── keybindings.json
-│       └── server/
-│           └── rules.lua
-└── shared/
+data/example/control_pack/packs/demo/
+├── build.json
+├── preview/
+│   ├── description.html
+│   └── icon.png
+└── ui/
+    ├── panel.json
+    ├── pages/main.html
+    ├── pages/theme.css
+    └── rules.lua
 ```
 
-客户端的 `controlPack:drone_selector/pages/main.html` 读取服务端当前包的 `client/drone_selector/pages/main.html`。服务端本地业务的 `controlPack:rules.lua` 读取 `server/rules.lua`。调用方只提供各自根下的相对路径。文件缺失时不向另一端目录、其他包或本地磁盘回退。
+```json
+{
+  "manifest": { "name": "示例控制包" },
+  "client_build": { "gui": { "drone": "ui/panel.json" } },
+  "server_build": { "lua": { "main": "ui/rules.lua" } }
+}
+```
 
-预览和正式选包对应两个独立的授权范围。预览只允许目标包的 `preview/`，正式选包只下发当前包的 `client/` 文件。`server/` 下的文件名、内容和指纹均不下发。直接读取、目录枚举、间接 import 和缓存命中遵守相同的边界。
+假设 `panel.json` 导入 `pages/main.html`，页面再导入 `theme.css`。客户端获准的包内清单恰好包含这三个文件。`ui/rules.lua` 只在服务端使用，即使客户端知道路径也不能枚举、查版本、订阅、读取或从缓存恢复。
 
-正式包页面可将依赖放在 `client/` 下并使用相对 import。跨来源引用由[文件网](../../file_web/README.md)统一检查，本端还须具备相应的文件或模组。预览页面的资源全部放在 `preview/`，只支持同一目录树内的相对引用。
+正式选包后，[ControlPackTransfer.Selected](../transfer/ControlPackTransfer.java) 一次返回公共入口、客户端入口和去重后的包内文件版本表。没有公共分区时传空对象。服务端分区、总配置原文和原文指纹均不公开。文件图归属、公开范围冲突与重载规则见[Build 分区协议](../../../database/command_system/build_config/README.md#visibility)。
+
+正式入口不能访问 `preview/`。外部引用继续由[文件网](../../file_web/README.md)逐跳检查，服务端不把玩家本机的共享资源作为包内文件分发。
 
 ## 预览的生命周期
 
@@ -155,7 +141,7 @@ data/example/control_pack/
 
 每次启动游戏，客户端在标题页出现前导出本机模组默认数据包中的控制包。进入世界后，服务端在启动和数据包重载时按当前生效的数据包刷新。单机的两次导出使用同一展示目录。多人客户端只导出本机模组自带的内容，不会下载整份服务端控制包。
 
-例如资源文件 `data/commandsystem/control_pack/packs/skyline/pack.json` 对应磁盘上的 `config/command_system/builtin/commandsystem/skyline/pack.json`。只导出包根的 `pack.json` 和 `client/` 公开文件。不会导出 `server/`，也不会提前读取 `preview/`。
+例如资源文件 `data/commandsystem/control_pack/packs/skyline/build.json` 对应磁盘上的 `config/command_system/builtin/commandsystem/skyline/build.json`。仅按已核验的公开范围重新生成 `build.json`，包含 `manifest`、`common_build` 和 `client_build`。其余文件按分发清单逐个导出并保留包根相对路径。不会复制服务端分区、未引用文件或预览。重新分类为私有时撤下原受管副本，不覆盖用户另建的文件。
 
 展示副本仅供查看。刷新时根据 `.commandsystem-files` 记录替换已生成文件、补全缺失文件并清理过期文件，保留玩家另外放入的文件。玩家修改磁盘副本不会改变选包页、包内文件、import、监听或烘焙。即使副本里存在同名文件，缺失的资源也不会从副本回退读取。`builtin:` 仍直接读模组原件。
 
@@ -192,12 +178,14 @@ H 键只负责开关页面，Screen 和 GuiVM 负责页面生命周期与输入�
 
 页面和文件网沿用 [DatabaseRegistry](../../../database/DatabaseRegistry.java) 的 `readFile`、`bakeFile` 和 `unwatchFile`。数据库通过 [ControlPackTransfer](../transfer/ControlPackTransfer.java) 复用现有连接、请求和订阅机制。
 
-1. 读取单个文件直接用 `describe` 核对授权与版本，按需登记监听。仅目录枚举或预热需要 `files()`。
+1. 正式绑定成功后，传输层用 `build(dirty)` 取得一致的公开版本表。后端在自己的 `build(Build, Cache)` 中选择键和读取方式。只有主动使用文件网时才展开 import，不扫描业务目录。单文件订阅仍用 `describe` 复核权限和版本。
 2. 客户端按服务器或存档、调用者、包键、正式或预览范围及路径隔离缓存。源文件、依赖指纹及烘焙参数都匹配时，复用本地成品，跳过正文传输和烘焙。
 3. 确需原文且本地没有有效副本时，按路径和版本调用 `read`。客户端核验长度、指纹和绑定后才交给本地文件网及烘焙器。同版并发请求共享一次传输。
 4. 服务端文件变化时只通知受影响的订阅。客户端使旧版本失效并置脏原 `DirtyMarkTransfer`。调用方刷新并应用整组依赖后通过 `markCleanIfCurrent` 确认。末次退订取消远端监听。
 
 ## 开发检查
+
+以下是现有检查入口。用例覆盖自定义入口文件名、同名键隔离、删改入口、私有分区过滤和导入变更。
 
 使用 JDK 21 和 Gradle 8.8。执行 `gradle databaseBridgeCheck packSelectionCheck` 检查目录包、ZIP、资源包、父子注册、版本替换、模板优先级、双端资格、AI 授权、伪造选择和重载撤权。执行 `gradle check` 运行完整的非游戏检查。
 

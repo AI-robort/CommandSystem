@@ -1,0 +1,18 @@
+{
+  "manifest": {
+    "name": "云端航线",
+    "author": "Command System",
+    "version": "1.0",
+    "description": "沿着群山之间的航线探索高地，在云层之上俯瞰整片区域。"
+  },
+  "client_build": {
+    "gui": {
+      "drone": "drone_selector/panel.json"
+    }
+  },
+  "server_build": {
+    "lua": {
+      "main": "rules.lua"
+    }
+  }
+}

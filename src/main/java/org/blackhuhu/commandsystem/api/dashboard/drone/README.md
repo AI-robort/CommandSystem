@@ -10,13 +10,15 @@
 
 ## 控制包入口
 
-每个包把主页面放在 `client/drone_selector/pages/main.html`。目录包、ZIP 包和资源控制包沿用[同一布局](../../sub_system/control_pack/selection/README.md)。[DroneView](DroneView.java) 以 `controlPack:drone_selector/pages/main.html` 请求服务端确认的已选包。只有 `pack.json` 时可浏览清单。玩家选包还需主页面和 `server/rules.lua`。选包后若主页面被移除，按 V 会提示缺少页面。切换账号或正式选包会结束本次会话。
+[DroneView.GUI](DroneView.java) 为入口键 `drone`。宿主使用已选包的 GuiVM 视图，从 [build.json](../../database/command_system/build_config/README.md) 的 `client_build.gui.drone` 取得实际配置。玩家选包还需要服务端入口 `server_build.lua.main`。具体文件名由包作者决定，目录包、ZIP 和资源控制包沿用[同一规则](../../sub_system/control_pack/selection/README.md)。
 
-[DroneScreen](../../../dashboard/drone/DroneScreen.java) 通过 GuiVM 的 HTML 层持有文件网入口。编辑自定义包中的主文件可在原屏幕上刷新。客户端的 `builtin/` 展示副本不参与加载。示例可参考[边境前哨](../../../../../../../resources/data/commandsystem/control_pack/packs/frontier/client/drone_selector/pages/main.html)。
+无人机按[GuiVM 配置协议](../../gui_vm/config/README.md)传入 `pack` 和初始坐标 `x`、`y`、`z`。等首版配置与观察区块都就绪后再切相机。换包或切号必须结束旧会话。入口重定向后保留主界面引用和 GuiVM ID，不强制使用 HTML。初次装配失败保持玩家视角，热更新失败保留上次成功的配置。
+
+[DroneScreen](../../../dashboard/drone/DroneScreen.java) 和内置包已使用该入口，按键表在 GUI 配置内声明。客户端的 `builtin/` 展示副本不参与加载。现有 HTML 示例可参考[边境前哨](../../../../../../../resources/data/commandsystem/control_pack/packs/frontier/drone_selector/pages/main.html)。
 
 两个示例包的按钮栏居中贴在屏幕底边。自定义页面也可设置全高容器，使用 `display: flex`、`direction: column` 和 `justify-content: flex-end`。容器内的内容超高时沿用原有的滚动规则。
 
-每次打开时读取当前包的 [按键绑定](../../gui_vm/input/README.md)。配置文件放在 `client/drone_selector/keybindings.json`。缺少该文件时保留默认输入。
+[按键绑定](../../gui_vm/input/README.md) 由当前 GUI 入口的可选 `keybindings` 字段声明。省略时使用默认输入。V 的实际绑定和 Esc 优先由宿主处理。
 
 ## 从 HTML 组件控制相机
 

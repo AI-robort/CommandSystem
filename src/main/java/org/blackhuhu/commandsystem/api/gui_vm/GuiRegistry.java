@@ -1,6 +1,9 @@
 package org.blackhuhu.commandsystem.api.gui_vm;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.database.cache.RenderCache;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
+import org.blackhuhu.commandsystem.api.gui_vm.config.GuiConfig;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 
@@ -16,7 +19,7 @@ import java.util.function.Supplier;
  *     <li>{@link RegisterGuiModule} 登记共享子模块。继承的 {@link Module#has}、
  *         {@link Module#get} 和 {@link Module#release} 只操作这些子模块。</li>
  *     <li>{@link RegisterRenderLayer} 登记可复用的层工厂。{@link #renderLayers()} 查询声明，
- *         {@link #create} 按需构造独立的界面和层实例。</li>
+ *         {@link #create(List, DataObject)} 或 {@link Configured} 按需构造独立的界面和层实例。</li>
  * </ul>
  * 两张表的键均区分大小写，可以同名。例如共享资源模块和页面渲染层都可使用 {@code html}。
  * 关闭一个界面不会释放共享模块或注销工厂。
@@ -26,6 +29,41 @@ import java.util.function.Supplier;
  * 为 null 均抛出 {@link NullPointerException}。
  */
 public interface GuiRegistry extends Module {
+    /**
+     * 按逻辑入口键取得 GUI 后端准备的 {@link GuiConfig}，据此打开界面。
+     * 宿主向 Screen 提供已确定来源的视图。注册表、渲染工厂和界面 ID 分配器仍由本客户端共享。
+     * 保留 {@link GuiRegistry#create(List, DataObject)} 供程序直接指定层列表。
+     */
+    interface Configured extends GuiRegistry {
+        /**
+         * 取得指定来源的视图，不修改已有视图或打开的界面，也不读取配置。
+         * 默认视图使用 {@link Build.Scope#LOCAL}。已选包视图在每次 create 时绑定当时获准的包。
+         *
+         * @param scope 本地项目或当前正式控制包，不接受预览或任意包键
+         * @return 仅从指定来源解析入口的视图，同名键不跨范围回退
+         */
+        Configured forScope(Build.Scope scope);
+
+        /** 使用空业务初值，其他约束与 {@link #create(String, DataObject)} 一致。 */
+        GuiVM.Configured create(String entryKey);
+
+        /**
+         * 在客户端渲染线程分配界面身份并立即返回。通过 {@link RenderCache.Provider#open} 订阅本键，
+         * 异步取得 {@link GuiConfig} 和已装配的 import，校验整份层声明与按键表，
+         * 在渲染线程按 {@link LayerInfo#order()} 升序构造层，同序号保持数组顺序。
+         * 工厂只收到本层 data，业务初值通过 {@link RenderContext.Configured#initial()} 取得。
+         * 首次发布前不接收业务输入。缺少入口、未选包、解析或装配失败由
+         * {@link GuiVM.Configured#ready()} 异常报告，不会把未命中的键再当作路径打开。
+         *
+         * @param entryKey GUI 后端提供的区分大小写的入口键，例如 selector、test 或 drone
+         * @param initial 本次打开的业务初值，独立于配置缓存，不能覆盖入口、层或按键
+         * @return 独立界面，加载中也可以关闭
+         * @throws IllegalArgumentException 键为空白、含冒号、路径分隔符或为点段
+         * @throws IllegalStateException 注册表未就绪、已关闭或调用线程错误
+         */
+        GuiVM.Configured create(String entryKey, DataObject initial);
+    }
+
     /**
      * 单个胜出渲染层的只读声明。四项均来自同一个注册类及其所属模组。
      *
@@ -61,12 +99,12 @@ public interface GuiRegistry extends Module {
      * 查询已登记的渲染层，不构造工厂、子模块或界面。可用 {@code containsKey} 检查层是否存在。
      *
      * @return 以层键索引的不可变声明快照。查询时按 order 升序，同序号按层键自然顺序展示。
-     *         创建具体界面时同序号的相对顺序由 {@link #create} 的参数决定
+     *         创建具体界面时同序号的相对顺序由传入的层列表或配置数组决定
      */
     SequencedMap<String, LayerInfo> renderLayers();
 
     /**
-     * 在客户端渲染线程创建独立界面。先校验完整列表，再为新 GuiVM 分配唯一的本地实例键，
+     * 通过程序提供的层列表在客户端渲染线程创建独立界面。先校验完整列表，再为新 GuiVM 分配唯一的本地实例键，
      * 创建一份 {@link RenderContext}。仅构造 layerKeys 指定的层，按各层注册的
      * {@link LayerInfo#order()} 从小到大稳定排序，序号相同的层保持在 layerKeys 中的先后顺序。
      * 例如 popup 和 html 都是 10，base 是 0，传入 [popup, base, html] 时，

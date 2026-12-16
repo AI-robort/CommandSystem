@@ -17,11 +17,20 @@ public final class HtmlLayerFactory implements HtmlPage.Factory {
         var gui = DatabaseNetwork.ClientEvents.gui();
         var module = (HtmlModule) gui.get(HtmlRegistry.KEY, HtmlRegistry.class).orElseThrow();
         var store = database.get(HtmlRegistry.KEY, RenderLayerStore.class).orElseThrow();
-        var web = database.get(FileWeb.KEY, FileWebReader.class).orElseThrow();
-        String path = data.getString("html.path");
-        if (path.isBlank()) throw new IllegalArgumentException("缺少 html.path");
-        if (path.indexOf(':') <= 0) throw new IllegalArgumentException("html.path 需要完整文件键 " + path);
-        var initial = data.get("html.data").isPresent() ? data.getObject("html.data") : data.without("html").without(GuiVM.KEYBINDINGS);
+        FileWebReader web = null;
+        String path;
+        DataObject initial;
+        if (context instanceof RenderContext.Configured configured) {
+            var compiled = configured.imported(data.getString("page"),
+                    org.blackhuhu.commandsystem.api.sub_system.html.file.CompiledFile.class);
+            path = compiled.path();
+            initial = configured.initial();
+        } else {
+            web = database.get(FileWeb.KEY, FileWebReader.class).orElseThrow();
+            path = data.getString("html.path");
+            if (path.indexOf(':') <= 0) throw new IllegalArgumentException("html.path 需要完整文件键 " + path);
+            initial = data.get("html.data").isPresent() ? data.getObject("html.data") : data.without("html").without(GuiVM.KEYBINDINGS);
+        }
         store.attach(context, initial);
         try {
             var page = new HtmlPageImpl(module, context, database, web, path, store);

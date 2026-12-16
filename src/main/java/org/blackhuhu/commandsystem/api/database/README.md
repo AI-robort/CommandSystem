@@ -11,6 +11,10 @@
 3. 客户端在目录就绪后安装默认页面，服务端在目录就绪后扫描控制包。无需提前登录或选包。重复初始化只补缺失目录，已有文件保留。
 4. 首次业务访问按父链初始化处理项。异步工作完成前整条链保持占用，释放从叶到根。单机的两个逻辑端独立装配，服务端按账号隔离业务实例、缓存和监听。
 
+## Build 入口注册
+
+项目和每个控制包各有一份 `build.json`，初始化时读成只读 `DataObject`。[分区配置](command_system/build_config/README.md) 用 `client_build`、`server_build`、`common_build` 声明入口。Build 只回答本端与公共入口的声明。各后端通过 [BuildModule](../backend/BuildModule.java) 自选入口和读取方式，渲染数据交给 [RenderCache](cache/RenderCache.java)。控制包内不按文件夹名称判断归属，直接读取和枚举同样需要当前文件图授权。
+
 ## 访问文件
 
 [DatabaseRegistry](DatabaseRegistry.java) 保留文件读取、枚举、烘焙、进度、监听和退订入口，内部委托给本次绑定的文件系统。调用方只有在需要业务接口时才逐级取模块。
@@ -32,6 +36,7 @@ var selected = files.get(ControlPack.KEY, ControlPack.class).orElseThrow().curre
 | `shared`、`common`、`components` | 各自的键加冒号 | 本端同名目录 |
 | `controlPack` | `controlPack:drone_selector/pages/main.html` | 准备 `custom/` 与 `builtin/`，只读服务端授权的包内来源 |
 | `resource`、`builtin` | 各自的键加命名空间和路径 | 资源栈、模组原件。磁盘展示副本不参与读取 |
+| `build` | 仅在文件系统下按模块键取得，无读取前缀 | 本地项目或当前包根下的 `build.json` |
 | `cache` | 仅供通用缓存读写成品 | `cache/local/`、`cache/client/`、`cache/server/` |
 
 ## 注册文件根和处理项
@@ -53,7 +58,7 @@ public final class CustomGuiSettingFiles extends FileDatabase {
 - 复用 [FileModule](FileModule.java) 及通用基类 `FileDatabase`。磁盘根必须声明独立目录。固定附属目录由该节点的 `directories()` 提供，不新增前缀。特殊起点可通过 `rootPath()` 调整，子项始终受所属根约束。
 - 直属处理项填写 `parent = "controlPack"`。更深层填写 `parent = "controlPack:html"`，其中 `html` 是直属上级的注册键。每根内的处理项键唯一，不同根可同名。省略目录声明时继承上级。目录名只影响文件模板，普通业务键保持原样。
 - 例如 `html` 声明 `pages`，它的子项声明 `themes`，模板 `<name>.css` 匹配 `controlPack:pages/themes/blue.css`。包内路径只参与匹配，不会向 ZIP、资源、已选包或展示副本写入文件。
-- `side` 与 `required` 继续控制[控制包资格](../sub_system/control_pack/selection/README.md#注册项与使用资格)。独立服读取客户端模板和目录声明，不能执行客户端业务类。换包只使原包的实例、请求和监听失效。
+- 接入 Build 后，[RegisterBuild](command_system/build_config/RegisterBuild.java) 的 `side`、`required` 和指定入口键控制[控制包资格](../sub_system/control_pack/selection/README.md#注册项与使用资格)。独立服只读取客户端注册元数据，不能执行客户端业务类。换包只使原包的实例、请求和监听失效。
 
 ## 缓存分工
 

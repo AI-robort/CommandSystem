@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree;
 
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.cache.RenderCache;
 import org.blackhuhu.commandsystem.api.sub_system.file_web.*;
 import org.blackhuhu.commandsystem.api.sub_system.html.css.CssRuleList;
 import org.blackhuhu.commandsystem.api.sub_system.html.file.*;
@@ -27,7 +28,17 @@ public final class HtmlDocuments {
         }
     }
 
-    synchronized Graph read(HtmlRegister registry, WebNode<ParsedFile> entry, DirtyMarkTransfer dirty) {
+    /** 编译后静态数据和文件持有属于同一次后端构建。 */
+    public record Asset(Graph graph, DirtyMarkTransfer mark) implements RenderCache.Snapshot<CompiledFile> {
+        @Override public String path() { return data().path(); }
+        @Override public CompiledFile data() { return graph.main.file; }
+    }
+
+    public Asset prepare(HtmlRegister registry, WebNode<?> entry, DirtyMarkTransfer dirty) {
+        return new Asset(read(registry, entry, dirty), dirty);
+    }
+
+    synchronized Graph read(HtmlRegister registry, WebNode<?> entry, DirtyMarkTransfer dirty) {
         var files = new LinkedHashMap<String,Document>();
         var main = read(registry, entry, dirty, files, new HashSet<>());
         return new Graph(main, Collections.unmodifiableMap(files));

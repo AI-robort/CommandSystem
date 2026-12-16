@@ -5,27 +5,26 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
-import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.dashboard.drone.DroneView;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
-import org.blackhuhu.commandsystem.api.sub_system.html.HtmlRegistry;
-import org.blackhuhu.commandsystem.api.sub_system.html.file.ScreenPageSource;
+import org.blackhuhu.commandsystem.api.gui_vm.config.GuiSource;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.lwjgl.glfw.GLFW;
 
-import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
 /** 会话拥有页面，切换前台只影响输入。屏幕和页面在同一次进入期间都不重建。 */
 public final class DroneScreen extends Screen {
-    @ScreenPageSource.Register
-    public static final ScreenPageSource PAGE = () -> DroneView.PAGE;
-
-    private record Binding(String packKey, ScreenPageSource source, int guiVmId) implements DroneView.MainPage {}
+    private record Binding(String packKey, GuiSource source, int guiVmId) implements DroneView.MainPage {}
 
     private final DroneView owner;
-    private final GuiVM vm;
+    private final GuiVM.Configured vm;
+    private final CompletableFuture<Void> ready;
+
+    public CompletableFuture<Void> ready() { return ready; }
     private final DroneView.MainPage page;
     private final BooleanSupplier valid;
     private boolean closed;
@@ -33,20 +32,20 @@ public final class DroneScreen extends Screen {
     public DroneView.MainPage page() { return page; }
 
     public static DroneScreen create(DroneView owner, String pack, Vec3 home,
-                                     DataObject keybindings, BooleanSupplier valid) {
+                                     BooleanSupplier valid) {
         var empty = AutoRegistryHandler.createDataObjects().builder().build();
         var initial = empty.with("pack", pack).with("x", home.x).with("y", home.y).with("z", home.z);
-        var data = empty.with("html", empty.with("path", PAGE.entryPath()).with("data", initial))
-                .with(GuiVM.KEYBINDINGS, keybindings);
-        return new DroneScreen(owner, pack, valid, DatabaseNetwork.ClientEvents.gui().create(List.of(HtmlRegistry.KEY), data));
+        var gui = DatabaseNetwork.ClientEvents.gui().forScope(Build.Scope.CONTROL_PACK);
+        return new DroneScreen(owner, pack, valid, gui.create(DroneView.GUI, initial));
     }
 
-    private DroneScreen(DroneView owner, String pack, BooleanSupplier valid, GuiVM vm) {
+    private DroneScreen(DroneView owner, String pack, BooleanSupplier valid, GuiVM.Configured vm) {
         super(Component.translatable("screen.commandsystem.drone"));
         this.owner = owner;
         this.valid = valid;
         this.vm = vm;
-        page = new Binding(pack, PAGE, vm.id());
+        ready = vm.ready().toCompletableFuture();
+        page = new Binding(pack, vm, vm.id());
     }
 
     @Override protected void init() {

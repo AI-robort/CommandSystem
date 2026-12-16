@@ -5,6 +5,10 @@ import org.blackhuhu.commandsystem.api.AutoRegistry;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
+import org.blackhuhu.commandsystem.api.backend.BuildModule;
+import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
+import org.blackhuhu.commandsystem.subsystem.backend.build_config.BuildSession;
 import org.blackhuhu.commandsystem.api.sub_system.lua.LuaModule;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_register.LuaFunctionRegistry;
 import org.blackhuhu.commandsystem.api.sub_system.lua.lua_register.RunSide;
@@ -24,7 +28,7 @@ import java.util.concurrent.Executor;
 /** 每个后端惰性创建一套宿主与执行环境。初始化数据中不携带可伪造的调用来源。 */
 @Version("1.0.0")
 @BackendMethod(key = LuaModule.KEY, side = Side.COMMON)
-public final class LuaModuleImpl implements LuaModule, BackendBinding {
+public final class LuaModuleImpl implements LuaModule, BackendBinding, BuildModule {
     private final List<LuaApiHostRegister.Host> declarations;
     private final Executor mainThread;
     private volatile BackendRegistry backend;
@@ -32,6 +36,7 @@ public final class LuaModuleImpl implements LuaModule, BackendBinding {
     private LuaKernelImpl kernel;
     private LuaExecutorImpl executor;
     private LuaFunctionRegistryImpl functions;
+    private final Map<BuildSession, LuaBuild> builds = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<Object, LuaFileRuntime> libraries = new HashMap<>();
     private boolean closed;
 
@@ -69,6 +74,26 @@ public final class LuaModuleImpl implements LuaModule, BackendBinding {
             executor.close();
             throw failure;
         }
+    }
+
+    /** 入口只预热源码及依赖，不创建 Ref、不运行脚本，也不占用调用帧。 */
+    @Override public java.util.concurrent.CompletionStage<Void> build(Build build, Cache cache) {
+        var owner = BuildSession.owner(build);
+        var entry = build.read("lua", "main");
+        if (entry.isEmpty()) {
+            var old = builds.remove(owner);
+            if (old != null) old.close();
+            return java.util.concurrent.CompletableFuture.completedFuture(null);
+        }
+        var files = builds.computeIfAbsent(owner, session -> {
+            var next = new LuaBuild(session);
+            session.onClose(() -> {
+                builds.remove(session, next);
+                next.close();
+            });
+            return next;
+        });
+        return files.load(entry.get().path());
     }
 
     Executor minecraft() {
@@ -116,6 +141,8 @@ public final class LuaModuleImpl implements LuaModule, BackendBinding {
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
+        builds.values().forEach(LuaBuild::close);
+        builds.clear();
         closeFiles();
         if (executor != null) executor.close();
     }

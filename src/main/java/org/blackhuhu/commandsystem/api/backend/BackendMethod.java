@@ -11,6 +11,7 @@ import java.lang.annotation.Target;
  * 后端模块声明。自动注册根据执行端和模块键比较类级
  * {@link org.blackhuhu.commandsystem.api.util.version.Version}，仅导出胜出类的 {@link Command}。
  * 子模块自行定义内部执行接口，后端注册表只按指令声明分派调用。
+ * 实现 {@link BuildModule} 的胜出模块还可接收宿主发起的构建回调，自行选择需要读取的入口。
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)

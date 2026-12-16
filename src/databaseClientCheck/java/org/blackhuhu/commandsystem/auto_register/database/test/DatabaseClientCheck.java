@@ -19,6 +19,7 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileModule;
 import org.blackhuhu.commandsystem.api.database.FileSource;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.database.construction.ConstructionView;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
@@ -31,6 +32,7 @@ import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.blackhuhu.commandsystem.subsystem.backend.lua.LuaSession;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.BuildGameProbe;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -176,11 +178,29 @@ public final class DatabaseClientCheck {
                 write("pages/extra/wrong.probe", "ignore");
                 if (!Boolean.getBoolean("commandsystem.controlPackCheck") && !PackGameCheck.CUSTOM
                         && !Boolean.getBoolean("commandsystem.droneCheck") && !Boolean.getBoolean("commandsystem.keyBindingsCheck")) {
+                    check(BuildGameProbe.read(filesOf(client)).values().containsKey("client_build"), "项目默认 Build 未加载");
+                    write(project.resolve("shared/build-probe.json"), "{\"import\":\"missing.txt\"}");
+                    write(project.resolve("shared/build-probe.lua"), "return {}");
+                    write(project.resolve(Build.FILE_NAME), """
+                            {"owner":"project","extra":5,"client_build":{"gui":{"selector":"CustomGuiSetting:gui.json"}},
+                             "common_build":{"settings":{"probe":{"path":"shared:build-probe.json","params":{"limit":7}}}},
+                             "server_build":{"lua":{"main":"shared:build-probe.lua"}}}
+                            """);
                     var pack = project.resolve("custom/probe");
-                    write(pack.resolve("pack.json"), "{}");
-                    write(pack.resolve("client/drone_selector/pages/main.html"), "<template><text text='probe'/></template>");
-                    write(pack.resolve("client").resolve(CHILD_PATH), "pack child");
-                    write(pack.resolve("server/rules.lua"), "return {}");
+                    write(pack.resolve("plain.json"), "{\"import\":\"missing.txt\"}");
+                    write(pack.resolve(Build.FILE_NAME), """
+                            {"owner":"pack","import":"missing.lua","manifest":{},
+                             "common_build":{"settings":{"probe":{"path":"plain.json","params":{"limit":7}}}},
+                             "client_build":{"gui":{"drone":"drone_selector/gui.json"},
+                               "settings":{"child":"%s","extra":"ui/main.html"}},
+                             "server_build":{"lua":{"main":"rules.lua"}}}
+                            """.formatted(CHILD_PATH));
+                    log("BUILD title=true beforeAccount=true");
+                    write(pack.resolve("drone_selector/gui.json"), "{\"import\":{\"main\":\"pages/main.html\"},\"layers\":[{\"key\":\"html\",\"data\":{\"page\":\"main\"}}]}");
+                    write(pack.resolve("drone_selector/pages/main.html"), "<template><text text='probe'/></template>");
+                    write(pack.resolve("ui/main.html"), "<template/>");
+                    write(pack.resolve(CHILD_PATH), "pack child");
+                    write(pack.resolve("rules.lua"), "return {}");
                 }
                 advance(Step.WORLD, "STARTING registered=test files=" + root);
                 game.createWorldOpenFlows().createFreshLevel("database_check",
@@ -211,6 +231,9 @@ public final class DatabaseClientCheck {
                 pending = server.submit(() -> {
                     serverThread = Thread.currentThread().getName();
                     var database = DatabaseNetwork.server(server);
+                    var build = BuildGameProbe.read(filesOf(database));
+                    check(build.getInt("extra") == 5 && build.getString("owner").equals("project"),
+                            "项目 Build 提前解析了字段或借用了客户端实例");
                     check(database.accountByPlayer(player).isEmpty(), "world is not fresh");
                     database.putAccount(ACCOUNT, empty.with("playerId", player).with("accountId", ACCOUNT));
                 });
@@ -259,16 +282,29 @@ public final class DatabaseClientCheck {
             }
             case REBUILD -> {
                 verifyConfigChild(2);
-                pending = server.submit(() -> DatabaseNetwork.server(server).forPlayer(player).selectControlPack("custom:probe"));
+                pending = server.submit(() -> {
+                    var account = DatabaseNetwork.server(server).forPlayer(player);
+                    account.selectControlPack("custom:probe");
+                    var pack = filesOf(account).get(ControlPack.KEY, ControlPack.class).orElseThrow();
+                    var data = BuildGameProbe.read(pack);
+                    check("pack".equals(data.getString("owner")) && "missing.lua".equals(data.getString("import")),
+                            "包内 Build 数据丢失或提前解析了 import");
+                });
                 advance(Step.PACK, "CHAIN_REBUILT instance=2");
             }
             case PACK -> {
                 if (!client.fileRoot(ControlPack.KEY).available()) return;
                 check(TestDatabase.PackChild.created.get() == 0, "pack child loaded before demand");
+                check(BuildGameProbe.read(filesOf(client)).values().containsKey("client_build")
+                        && !filesOf(client).get(ControlPack.KEY, ControlPack.class).orElseThrow().has(Build.KEY, Module.class),
+                        "客户端收到原始包配置或本地配置被覆盖");
+                log("BUILD integrated=true projectAndPackSeparate=true rawImport=true clientPrivateDenied=true");
                 pending = childRead = client.read(ControlPack.KEY + ":" + CHILD_PATH, empty).toCompletableFuture();
                 advance(Step.PACK_READ, "CHAIN_PACK selected=custom:probe");
             }
             case PACK_READ -> {
+                if (!BuildGameProbe.verified()) return;
+                log("BUILD_PROBE projectAndPack=true logicalSides=2 params=true directRead=true noImplicitGraph=true");
                 var pack = filesOf(client).get(ControlPack.KEY, ControlPack.class).orElseThrow();
                 var child = (TestDatabase.PackChild) pack.get("probe", Module.class).orElseThrow();
                 check(childRead.join().getString("body").equals("pack child")

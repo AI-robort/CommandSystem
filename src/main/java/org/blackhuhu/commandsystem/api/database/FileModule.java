@@ -31,8 +31,8 @@ import java.util.function.Supplier;
  * {@link Side#CLIENT} 或 {@link Side#SERVER}，可标注 {@link Bake}。
  * 父模块负责定位文件、读取快照并登记监听，子模块的实例方法接收 {@link FileSource.Snapshot}，
  * 无需另行实现 {@link FileSource}。原文仍通过 {@link DatabaseRegistry#readFile} 取得。
- * 客户端控制包的路径树只匹配服务端授权的 client/ 相对键。跨端读取不改变处理方法的装配端，
- * 本地处理和预热都不得触发服务端同名方法或读取 server/。
+ * 控制包的路径树只匹配当前逻辑端已获准的包根相对键。跨端读取不改变处理方法的装配端，
+ * 客户端处理和预热都不得触发服务端同名方法或取得服务端私有文件。
  *
  * <p>注册表只保存声明。首次访问沿归属链从上到下初始化，父模块初始化失败时不构造子项。
  * 直接取用、读取和烘焙在同一有效范围内共用子模块句柄，多次获取父模块视图不会重建子项。

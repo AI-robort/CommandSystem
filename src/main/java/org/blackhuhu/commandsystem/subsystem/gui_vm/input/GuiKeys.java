@@ -13,13 +13,13 @@ import java.util.function.UnaryOperator;
 
 /** 每个 GuiVM 一个输入会话。即使没有绑定表，层也只接收打包后的输入帧。 */
 public final class GuiKeys {
-    private final KeyBindings bindings;
+    private KeyBindings bindings;
     private final GuiInputSession actions = new GuiInputSession();
     private final Map<String, GuiFrameSnapshot.Start> pressed = new LinkedHashMap<>();
     private final Set<String> cancelled = new HashSet<>();
     private Activation active;
     private long sequence;
-    private boolean windowActive, pointerKnown;
+    private boolean windowActive, pointerKnown, closed;
     private double x, y;
 
     public GuiKeys(KeyBindings bindings) { this.bindings = bindings; }
@@ -68,9 +68,20 @@ public final class GuiKeys {
 
     private boolean select(RenderLayer layer) {
         if (active != null && active.layer != layer) cancel();
-        if (layer == null) return false;
+        // 旧层的 CANCEL 回调可以同步关闭整个 GuiVM，此时不能激活已被释放的下层。
+        if (closed || layer == null) return false;
         if (active == null) active = new Activation(layer);
         return true;
+    }
+
+    public void rebind(KeyBindings next) {
+        cancel();
+        bindings = next;
+    }
+
+    public void close() {
+        closed = true;
+        cancel();
     }
 
     public void cancel() {

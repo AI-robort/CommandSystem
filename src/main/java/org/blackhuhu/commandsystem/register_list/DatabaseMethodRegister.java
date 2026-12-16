@@ -19,6 +19,7 @@ import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.command_system.CacheFiles;
 import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
@@ -26,6 +27,7 @@ import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerC
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.database.FileSystemModule;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.BuildDocument;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.GameResources;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
@@ -296,6 +298,17 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             }
             boolean cache = declaration.fileRoot && CacheFiles.KEY.equals(root);
             if (declaration.fileRoot && !fileDatabase) required = cache ? CacheFiles.class : FileSource.class;
+            boolean build = declaration.fileRoot && Build.KEY.equals(root)
+                    || ControlPack.KEY.equals(root) && Build.KEY.equals(child);
+            if (build) {
+                if (fileDatabase || !declaration.parent.isEmpty() || !directory.directory().isEmpty()
+                        || !directory.directories().isEmpty() || declaration.required
+                        || implementsType(loader, Type.getInternalName(FileSource.class),
+                        node.interfaces, node.superName, new HashSet<>())) {
+                    throw new IllegalArgumentException("构建配置只属于当前根，不能声明目录、选包要求或读取前缀");
+                }
+                required = BuildDocument.class;
+            }
             if (cache && implementsType(loader, Type.getInternalName(FileSource.class),
                     node.interfaces, node.superName, new HashSet<>())) {
                 throw new IllegalArgumentException("缓存不能作为文件来源");
@@ -313,7 +326,7 @@ public final class DatabaseMethodRegister implements AutoRegistry.VersionedRegis
             String relative = child == null ? "" : location.substring(base.length());
             var physical = physicalDirectories(root, child, directory, location, virtual, cache);
             var getters = declarations(node, root, declaration.side, relative, serverTable);
-            if (cache && !getters.isEmpty()) throw new IllegalArgumentException("私有缓存不能导出读取入口");
+            if ((build || cache) && !getters.isEmpty()) throw new IllegalArgumentException("内部文件项不能导出读取入口");
             // 子模块只接收快照，文件能力由父根提供。独立存储仍需自行实现 FileSource。
             if (required == null && getters.values().stream().anyMatch(getter -> FILE_TYPE.equals(getter.type))) {
                 required = FileSource.class;

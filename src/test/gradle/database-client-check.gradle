@@ -9,6 +9,12 @@ allprojects {
             compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
             runtimeClasspath += sourceSets.main.runtimeClasspath
         }
+        if (['controlPackCheck', 'customPackCheck', 'droneCheck', 'keyBindingsCheck'].any {
+                project.providers.gradleProperty(it).getOrElse('false').toBoolean() }) {
+            tasks.named(probe.processResourcesTaskName) {
+                exclude 'data/commandsystem/control_pack/packs/import_*/**'
+            }
+        }
         neoForge.mods.named(project.mod_id) { sourceSet(probe) }
         neoForge.runs.register('databaseClientCheck') {
             client()
@@ -33,8 +39,8 @@ allprojects {
                     // 上次启动已管理的清单、被改写的页面、已下架的文件，以及用户自己的笔记。
                     def mirror = new File(game, 'config/command_system/builtin')
                     def folder = 'commandsystem/skyline/'
-                    new File(mirror, folder + 'client/probe').mkdirs()
-                    def managed = ['pack.json', 'client/probe/page.html', 'client/probe/retired.html']
+                    new File(mirror, folder + 'drone_selector/pages').mkdirs()
+                    def managed = ['build.json', 'drone_selector/pages/main.html', 'drone_selector/pages/retired.html']
                     managed.each { new File(mirror, folder + it).setText('old-copy', 'UTF-8') }
                     new File(mirror, folder + 'notes.txt').setText('keep', 'UTF-8')
                     new File(mirror, '.commandsystem-files').setText(managed.collect { folder + it }.join('\n'), 'UTF-8')

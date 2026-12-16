@@ -39,7 +39,7 @@ final class DroneGameCheck {
     private static final String OTHER = "resource:commandsystem:skyline";
     private static final String CUSTOM = "custom:drone_test";
     private static final Path CUSTOM_ROOT = DatabasePaths.root().resolve("custom/drone_test");
-    private static final Path MAIN = CUSTOM_ROOT.resolve("client/drone_selector/pages/main.html");
+    private static final Path MAIN = CUSTOM_ROOT.resolve("drone_selector/pages/main.html");
     private static final Vec3 REMOTE = new Vec3(384.5, -36, 12.5);
     private static final ChunkPos CENTER = new ChunkPos(BlockPos.containing(REMOTE));
     private final Consumer<String> log;
@@ -63,8 +63,10 @@ final class DroneGameCheck {
 
     static void beforeWorld() throws IOException {
         Files.createDirectory(CUSTOM_ROOT);
-        Files.writeString(CUSTOM_ROOT.resolve("pack.json"), "{}");
-        Files.writeString(Files.createDirectory(CUSTOM_ROOT.resolve("server")).resolve("rules.lua"), "return {}");
+        Files.writeString(CUSTOM_ROOT.resolve("build.json"), "{\"manifest\":{},\"client_build\":{\"gui\":{\"drone\":\"drone_selector/gui.json\"}},\"server_build\":{\"lua\":{\"main\":\"rules.lua\"}}}");
+        Files.writeString(Files.createDirectory(CUSTOM_ROOT.resolve("drone_selector")).resolve("gui.json"),
+                "{\"import\":{\"main\":\"pages/main.html\"},\"layers\":[{\"key\":\"html\",\"data\":{\"page\":\"main\"}}]}");
+        Files.writeString(CUSTOM_ROOT.resolve("rules.lua"), "return {}");
         writePage("before-selection");
     }
 
@@ -158,7 +160,7 @@ final class DroneGameCheck {
                 if (!probe.lines.contains("向东") || !ortho || sections == 0) return false;
                 check(probe.lines.contains("边境前哨") && probe.clipped.isEmpty(), "页面不符 " + probe.lines + probe.clipped);
                 ref = view.mainPage().orElseThrow();
-                check(ref.source().entryPath().equals(DroneView.PAGE) && ref.packKey().equals(PACK), "主页面来源");
+                check(ref.source().entryPath().equals("controlPack:drone_selector/gui.json") && ref.packKey().equals(PACK), "主页面来源");
                 screen = (DroneScreen) game.screen;
                 home = view.pose().orElseThrow().position();
                 baseScale = scale;
@@ -384,9 +386,23 @@ final class DroneGameCheck {
                 if (!probe.lines.contains("after-replace")) return false;
                 check(screen == game.screen && view.mainPage().orElseThrow() == ref, "替换文件重建了页面");
                 log.accept("DRONE_REPLACE sameRef=true sameScreen=true newText=true");
-                screen.keyPressed(GLFW.GLFW_KEY_V, 0, 0);
+                Files.writeString(CUSTOM_ROOT.resolve("alt.html"), "<template><text text='switched-entry' style='height:18px'/></template>");
+                Files.writeString(CUSTOM_ROOT.resolve("flat.json"), """
+                        {"import":{"page":"alt.html"},"layers":[{"key":"html","data":{"page":"page"}}]}
+                        """);
+                Files.writeString(CUSTOM_ROOT.resolve("build.json"), """
+                        {"manifest":{},"client_build":{"gui":{"drone":"flat.json"}},
+                         "server_build":{"lua":{"main":"rules.lua"}}}
+                        """);
             }
             case 29 -> {
+                if (!probe.lines.contains("switched-entry")) return false;
+                check(screen == game.screen && view.mainPage().orElseThrow() == ref
+                        && ref.source().entryPath().equals("controlPack:flat.json"), "包内 Build 切换丢失界面");
+                log.accept("DRONE_BUILD_REDIRECT sameRef=true sameScreen=true changedRoot=true");
+                screen.keyPressed(GLFW.GLFW_KEY_V, 0, 0);
+            }
+            case 30 -> {
                 if (unloaded == null) {
                     pending = unloaded = server.submit(() ->
                             server.overworld().getChunkSource().getChunkNow(CENTER.x, CENTER.z) == null);
@@ -400,12 +416,12 @@ final class DroneGameCheck {
                 log.accept("DRONE_UNLOADED remoteChunkReleased=true");
                 pressV();
             }
-            case 30 -> {
-                if (!probe.lines.contains("after-replace")) return false;
+            case 31 -> {
+                if (!probe.lines.contains("switched-entry")) return false;
                 check(DatabaseNetwork.clientBackend().unregisterCommand(DroneView.TOGGLE), "切换指令没有注册");
                 game.screen.keyPressed(GLFW.GLFW_KEY_V, 0, 0);
             }
-            case 31 -> {
+            case 32 -> {
                 if (waited < 3) return false;
                 check(view.phase() == DroneView.Phase.ACTIVE && DroneCamera.active() != null, "按键绕过后端指令");
                 log.accept("DRONE_TOGGLE disabledCommandBlocksKey=true");

@@ -9,9 +9,8 @@ import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog.Registration;
 import org.blackhuhu.commandsystem.api.util.version.Version;
-import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackEntries;
+import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackImpl;
-import org.blackhuhu.commandsystem.auto_register.control_pack.input.KeyBindingsFile;
 import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
@@ -22,9 +21,32 @@ import java.util.Set;
 
 /** 同一注册声明在两种物理环境下必须生成一致的资格规则。 */
 final class PackRegistrationCheck {
+    // 仅验证普通文件注册的版本选择和元数据读取，不能给游戏强加固定入口。
+    public abstract static class TestModule implements Module {
+        @Override public void init(DataObject initial) {}
+        @Override public void saveOnRelease() {}
+        @Override public boolean has(String key, Class<?> type, Class<?>... also) { return false; }
+        @Override public <T> java.util.Optional<T> get(String key, Class<T> type, Class<?>... also) {
+            return java.util.Optional.empty();
+        }
+        @Override public boolean release(String key) { return false; }
+    }
+    @Version("1")
+    @RegisterFileMethod(parent = "controlPack", key = "optional", side = Side.CLIENT)
+    public static final class OptionalFile extends TestModule {
+        @DataGetter(key = "aux.json", side = Side.CLIENT)
+        DataObject get(FileSource.Snapshot file) { throw new AssertionError(); }
+    }
+    @Version("1")
+    @RegisterFileMethod(parent = "controlPack", key = "rules", side = Side.SERVER, required = true)
+    public static final class Rules extends TestModule {
+        @DataGetter(key = "rules.lua", side = Side.SERVER)
+        DataObject get(FileSource.Snapshot file) { throw new AssertionError(); }
+    }
+
     @Version("1")
     @RegisterFileMethod(parent = "controlPack", key = "parent", side = Side.CLIENT)
-    public static final class Parent extends ControlPackEntries {
+    public static final class Parent extends TestModule {
         public static final class Layout implements FileRegistration {
             @Override public RegistrationPath directory(RegistrationPath parent) {
                 return new RegistrationPath(parent, "ui");
@@ -34,14 +56,14 @@ final class PackRegistrationCheck {
 
     @Version("1")
     @RegisterFileMethod(parent = "controlPack:parent", key = "child", side = Side.CLIENT)
-    public static final class Old extends ControlPackEntries {
+    public static final class Old extends TestModule {
         @DataGetter(key = "old.html", side = Side.CLIENT)
         DataObject old(FileSource.Snapshot file) { throw new AssertionError(); }
     }
 
     @Version("2")
     @RegisterFileMethod(parent = "controlPack:parent", key = "child", side = Side.CLIENT, required = true)
-    public static final class Page extends ControlPackEntries {
+    public static final class Page extends TestModule {
         public static final class Layout implements FileRegistration {
             @Override public RegistrationPath directory(RegistrationPath parent) {
                 return new RegistrationPath(parent, "pages");
@@ -56,7 +78,7 @@ final class PackRegistrationCheck {
 
     @Version("1")
     @RegisterFileMethod(parent = "controlPack", key = "shared", side = Side.COMMON, required = true)
-    public static final class Both extends ControlPackEntries {
+    public static final class Both extends TestModule {
         @DataGetter(key = "meta.json", side = Side.CLIENT)
         DataObject client(FileSource.Snapshot file) { throw new AssertionError(); }
         @DataGetter(key = "meta.json", side = Side.SERVER)
@@ -65,7 +87,7 @@ final class PackRegistrationCheck {
 
     @Version("1")
     @RegisterFileMethod(parent = "controlPack", key = "bad", side = Side.CLIENT, required = true)
-    public static final class Missing extends ControlPackEntries {
+    public static final class Missing extends TestModule {
         @DataGetter(key = "query", side = Side.CLIENT)
         DataObject query(DataObject args) { throw new AssertionError(); }
     }
@@ -80,13 +102,13 @@ final class PackRegistrationCheck {
     static void run() throws Exception {
         for (var dist : List.of(Dist.CLIENT, Dist.DEDICATED_SERVER)) {
             var bridge = scan(dist, Page.class, Both.class, Old.class, Parent.class,
-                    KeyBindingsFile.class, ControlPackImpl.class, ControlPackEntries.Rules.class);
+                    OptionalFile.class, ControlPackImpl.class, Rules.class);
             var thread = Thread.currentThread();
             var parent = thread.getContextClassLoader();
             try (var db = new ServerDatabaseRegistryImpl()) {
                 thread.setContextClassLoader(new ClassLoader(parent) {
                     @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-                        if (name.equals(Page.class.getName()) || name.equals(KeyBindingsFile.class.getName()))
+                        if (name.equals(Page.class.getName()) || name.equals(OptionalFile.class.getName()))
                             throw new AssertionError("服务端加载了客户端处理类 " + name);
                         return super.loadClass(name, resolve);
                     }
@@ -95,7 +117,7 @@ final class PackRegistrationCheck {
                 var entries = bridge.controlPackRegistrations();
                 var expected = Set.of(
                         new Registration("child", Side.CLIENT, true, List.of("ui/pages/main.html")),
-                        new Registration("keybindings", Side.CLIENT, false, List.of("drone_selector/keybindings.json")),
+                        new Registration("optional", Side.CLIENT, false, List.of("aux.json")),
                         new Registration("shared", Side.CLIENT, true, List.of("meta.json")),
                         new Registration("shared", Side.SERVER, true, List.of("meta.json")),
                         new Registration("rules", Side.SERVER, true, List.of("rules.lua")));

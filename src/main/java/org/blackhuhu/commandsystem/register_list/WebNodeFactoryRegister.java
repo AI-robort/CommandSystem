@@ -27,6 +27,24 @@ public final class WebNodeFactoryRegister implements AutoRegistry.VersionedRegis
         }
     }
 
+    private final Map<String, VersionManager.Entry<String>> metadata = new LinkedHashMap<>();
+    private final VersionManager<String, String> readerVersions = new VersionManager<>("build/import", metadata);
+
+    public Map<String, WebNodeFactory.ImportReader> readers() {
+        var result = new LinkedHashMap<String, WebNodeFactory.ImportReader>();
+        var loader = Thread.currentThread().getContextClassLoader();
+        metadata.forEach((key, info) -> {
+            if (info.declaration().isEmpty()) return;
+            try {
+                var type = Class.forName(info.declaration(), false, loader).asSubclass(WebNodeFactory.ImportReader.class);
+                result.put(key, RegistrationFactory.factory(type).get());
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalArgumentException("无法取得文件依赖提取器 " + key, error);
+            }
+        });
+        return Map.copyOf(result);
+    }
+
     private final Declarations client = new Declarations("client/file_web");
     private final Declarations server = new Declarations("server/file_web");
 
@@ -36,6 +54,12 @@ public final class WebNodeFactoryRegister implements AutoRegistry.VersionedRegis
         var declared = (ModAnnotation.EnumHolder) data.annotationData().get("side");
         Side side = declared == null ? Side.COMMON : Side.valueOf(declared.value());
         var entry = new VersionManager.Entry<>(version, modId, data.clazz().getClassName(), side);
+        var reader = (org.objectweb.asm.Type) data.annotationData().get("importReader");
+        for (var part : java.util.List.of(Side.CLIENT, Side.SERVER)) {
+            if (side != Side.COMMON && part != side) continue;
+            readerVersions.register(part + "/" + key, new VersionManager.Entry<>(version, modId,
+                    data.clazz().getClassName(), reader == null ? "" : reader.getClassName()));
+        }
         if (side != Side.SERVER && dist == Dist.CLIENT) client.versions.register(key, entry);
         if (side != Side.CLIENT) server.versions.register(key, entry);
     }

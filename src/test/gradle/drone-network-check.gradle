@@ -111,9 +111,9 @@ spawn-protection=0
 """, 'UTF-8')
                 // 只有独立服安装此包，客户端不应看到它，也不应收到规则文件。
                 def ai = new File(serverDir, 'config/command_system/custom/ai_only')
-                new File(ai, 'server').mkdirs()
-                new File(ai, 'pack.json').setText('{}', 'UTF-8')
-                new File(ai, 'server/rules.lua').setText('return {}', 'UTF-8')
+                ai.mkdirs()
+                new File(ai, 'build.json').setText('{"manifest":{},"server_build":{"lua":{"main":"rules.lua"}}}', 'UTF-8')
+                new File(ai, 'rules.lua').setText('return {}', 'UTF-8')
                 new File(clientDir, 'options.txt').setText(
                     'onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:4\nsimulationDistance:5\nmaxFps:60\nguiScale:2\n',
                     'UTF-8')

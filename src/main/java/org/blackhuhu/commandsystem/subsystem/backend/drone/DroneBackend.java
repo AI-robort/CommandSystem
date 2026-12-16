@@ -18,13 +18,11 @@ import org.blackhuhu.commandsystem.api.database.drone.DroneState.Snapshot;
 import org.blackhuhu.commandsystem.api.database.drone.DroneState;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
-import org.blackhuhu.commandsystem.api.sub_system.html.HtmlRegistry;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.dashboard.drone.DroneCamera;
 import org.blackhuhu.commandsystem.dashboard.drone.DroneScreen;
 import org.blackhuhu.commandsystem.dashboard.drone.DroneSignal;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
-import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
 
 import java.util.Optional;
@@ -95,8 +93,9 @@ public abstract class DroneBackend implements DroneView {
         final CompletableFuture<Boolean> result = new CompletableFuture<>();
         final DroneMotion motion = new DroneMotion();
         final Binding owner;
+        final long buildFailures = DatabaseNetwork.ClientEvents.packBuildFailures();
         DroneScreen screen;
-        DataObject keybindings;
+        DroneScreen pending;
         boolean ready;
         int age;
         Vec3 sent;
@@ -144,7 +143,7 @@ public abstract class DroneBackend implements DroneView {
     }
 
     protected boolean accepts(RenderContext owner) {
-        return phase() == Phase.ACTIVE && valid(Minecraft.getInstance()) && owner.hasLayer(HtmlRegistry.KEY)
+        return phase() == Phase.ACTIVE && valid(Minecraft.getInstance()) && owner.isOpen()
                 && visit.screen.page().guiVmId() == owner.guiVmId();
     }
 
@@ -176,41 +175,9 @@ public abstract class DroneBackend implements DroneView {
         }
         var next = new Visit(binding);
         visit = next;
-        // 只核对公开清单，真正的文件网入口和订阅由 HTML 层唯一持有。
-        binding.root.files().whenCompleteAsync((files, error) -> {
-            if (visit != next) return;
-            if (!valid(game)) { exit(); return; }
-            if (error != null || !files.contains(PAGE.substring(ControlPack.KEY.length() + 1))) {
-                game.player.displayClientMessage(Component.translatable("drone.commandsystem.missing"), true);
-                standby();
-                return;
-            }
-            var empty = AutoRegistryHandler.createDataObjects().builder().build();
-            if (!files.contains(KEYBINDINGS.substring(ControlPack.KEY.length() + 1))) {
-                observe(next, empty);
-                return;
-            }
-            DatabaseNetwork.client().read(KEYBINDINGS, empty).whenCompleteAsync((table, failure) -> {
-                if (visit != next) return;
-                if (!valid(game)) { exit(); return; }
-                if (failure != null) { invalidBindings(failure); return; }
-                observe(next, table);
-            }, game);
-        }, game);
-        return next.result.minimalCompletionStage();
-    }
-
-    private void observe(Visit next, DataObject keybindings) {
-        next.keybindings = keybindings;
-        // 服务端先校验真实玩家所在区块，再处理同一条连接上的恢复位置。
-        next.send(OPEN, next.owner.player.position());
+        next.send(OPEN, binding.player.position());
         snapshot().ifPresent(saved -> next.send(FOCUS, saved.pose().position()));
-    }
-
-    private void invalidBindings(Throwable failure) {
-        LogUtils.getLogger().warn("无法装配按键表 {} {}", binding.pack, KEYBINDINGS, failure);
-        binding.player.displayClientMessage(Component.translatable("drone.commandsystem.invalid_keys", KEYBINDINGS), true);
-        standby();
+        return next.result.minimalCompletionStage();
     }
 
     protected void receive(DroneSignal signal) {
@@ -260,18 +227,28 @@ public abstract class DroneBackend implements DroneView {
         });
         if (!binding.loaded(pose.position())) return;
         try {
+            if (v.pending == null) {
+                if (!DatabaseNetwork.ClientEvents.packBuildReady()) {
+                    if (v.buildFailures != DatabaseNetwork.ClientEvents.packBuildFailures()) standby();
+                    return;
+                }
+                v.pending = DroneScreen.create(this, binding.pack, pose.position(), () -> visit == v && valid(game));
+            }
+            if (!v.pending.ready().isDone()) return;
+            if (v.pending.ready().isCompletedExceptionally()) {
+                binding.player.displayClientMessage(Component.translatable("drone.commandsystem.invalid_keys", GUI), true);
+                standby();
+                return;
+            }
             camera.place(pose);
-            v.screen = DroneScreen.create(this, binding.pack, pose.position(), v.keybindings, () -> visit == v && valid(game));
+            v.screen = v.pending;
+            v.pending = null;
             if (saved.isEmpty()) binding.store.open(new Snapshot(binding.id, binding.pack, pose, pose.position(), 24));
             game.setCameraEntity(camera);
             game.setScreen(v.screen);
             if (game.screen != v.screen || !valid(game)) { exit(); return; }
             game.levelRenderer.needsUpdate();
             v.result.complete(true);
-        } catch (IllegalArgumentException invalid) {
-            if (v.screen == null && !v.keybindings.values().isEmpty()) { invalidBindings(invalid); return; }
-            v.result.completeExceptionally(invalid);
-            exit();
         } catch (RuntimeException failure) {
             LogUtils.getLogger().error("无人机界面启动失败", failure);
             v.result.completeExceptionally(failure);
@@ -376,6 +353,7 @@ public abstract class DroneBackend implements DroneView {
                 game.setCameraEntity(game.player);
                 game.levelRenderer.needsUpdate();
             }
+            if (v.pending != null) v.pending.release();
             if (v.screen != null) {
                 v.screen.release();
                 if (game.screen == v.screen && game.level != null && game.player != null) game.setScreen(null);

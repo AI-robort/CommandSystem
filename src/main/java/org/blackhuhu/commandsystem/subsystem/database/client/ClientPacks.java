@@ -70,10 +70,13 @@ public final class ClientPacks {
                         item.getBoolean("selectable"), item.getObject("manifest")));
             }
             if (changed && tag != null && tag.account() != null) cancel("账号已切换");
+            // 服务端已撤销旧代全部订阅，关闭旧视图时无需再用旧版本请求退订。
+            version = packVersion;
             if (changed || catalog == null || data == null || !catalog.revision().equals(data.revision())) clearViews();
+            for (var transfer : List.copyOf(transfers))
+                if (transfer instanceof SelectedTransfer selected && !selected.valid()) transfer.close();
             tag = next;
             catalog = data;
-            version = packVersion;
             snapshot = new Snapshot(data != null, List.copyOf(entries), Optional.ofNullable(key));
         }
         listeners.markDirty();
@@ -181,7 +184,7 @@ public final class ClientPacks {
         var message = tag.message(objects, op).put("request", id).put("catalog", catalog.revision());
         if (transfer != null && transfer.preview != null) message.put("preview", transfer.preview);
         else message.put("packVersion", version);
-        boolean wait = !op.equals("pack.unwatch") && !op.equals("pack.close");
+        boolean wait = !op.equals("pack.unwatch") && !op.equals("pack.unwatchBuild") && !op.equals("pack.close");
         if (wait) calls.put(id, new Call(System.nanoTime(), transfer, result));
         try {
             send.accept(message.build().merge(args));
@@ -208,6 +211,11 @@ public final class ClientPacks {
         }
     }
 
+    /** 宿主只为当前正式绑定取得公开入口表，独立预览不具备此能力。 */
+    public synchronized ControlPackTransfer.Selected buildSource() {
+        return new SelectedTransfer(snapshot.currentKey().orElseThrow());
+    }
+
     synchronized ControlPackTransfer selected(String key) {
         if (snapshot.currentKey().filter(key::equals).isEmpty()
                 || snapshot.entries().stream().noneMatch(e -> e.key().equals(key) && e.selectable())) return null;
@@ -219,7 +227,66 @@ public final class ClientPacks {
                 .thenApply(reply -> new Transfer(reply.get("preview", UUID.class)));
     }
 
-    final class Transfer implements ControlPackTransfer {
+    private final class SelectedTransfer extends Transfer implements ControlPackTransfer.Selected {
+        private final String key;
+        private final long generation;
+        private final Set<DirtyMarkTransfer> subscribers = Collections.newSetFromMap(new WeakHashMap<>());
+
+        SelectedTransfer(String key) {
+            super(null);
+            this.key = key;
+            generation = version;
+        }
+
+        private boolean valid() {
+            return live() && generation == version && snapshot.currentKey().filter(key::equals).isPresent();
+        }
+
+        @Override public CompletionStage<BuildView> build(DirtyMarkTransfer dirty) {
+            synchronized (ClientPacks.this) {
+                if (!valid()) return CompletableFuture.failedFuture(new CancellationException());
+                if (dirty != null) subscribers.add(dirty);
+                return call("pack.build", objects.builder().put("watch",dirty != null).build(), this).thenApply(raw -> {
+                    if (!valid()) throw new CancellationException();
+                    var versions = new TreeMap<String,Version>();
+                    for (var item : raw.getList("files")) {
+                        var row = objects.registry().toJava(item,DataObject.class);
+                        String path = row.getString("path");
+                        PackIndex.validateEntry(path);
+                        if (versions.put(path, new Version(row.get("fileId",UUID.class), row.get("revision",UUID.class),
+                                row.getLong("size"),row.getString("sha256"))) != null) throw new IllegalArgumentException("重复的公开文件");
+                    }
+                    return new BuildView(raw.get("revision",UUID.class),
+                            DataObjectContents.readOnly(raw.getObject("common_build")),
+                            DataObjectContents.readOnly(raw.getObject("client_build")),Collections.unmodifiableMap(versions));
+                });
+            }
+        }
+
+        @Override void changed(String path) {
+            if (path.isEmpty()) List.copyOf(subscribers).forEach(DirtyMarkTransfer::markDirty);
+            else super.changed(path);
+        }
+
+        @Override public void unwatchBuild(DirtyMarkTransfer dirty) {
+            synchronized (ClientPacks.this) {
+                if (subscribers.remove(dirty) && subscribers.isEmpty() && valid())
+                    call("pack.unwatchBuild", objects.builder().build(), this);
+            }
+        }
+
+        @Override public void close() {
+            synchronized (ClientPacks.this) {
+                if (!live()) return;
+                if (!subscribers.isEmpty() && valid()) call("pack.unwatchBuild", objects.builder().build(), this);
+                super.close();
+                List.copyOf(subscribers).forEach(DirtyMarkTransfer::markDirty);
+                subscribers.clear();
+            }
+        }
+    }
+
+    class Transfer implements ControlPackTransfer {
         final UUID preview;
         final Map<String, Set<DirtyMarkTransfer>> watches = new HashMap<>();
         Transfer(UUID preview) { this.preview = preview; transfers.add(this); }

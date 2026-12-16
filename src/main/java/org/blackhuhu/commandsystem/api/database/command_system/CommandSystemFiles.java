@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.database.FileRoot;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.module.Module;
 
 /**
@@ -16,7 +17,9 @@ import org.blackhuhu.commandsystem.api.module.Module;
  * 重复初始化保留已有文件，不触发预热，不创建账号或子项业务实例。
  *
  * <p>通过 {@link RegisterFileMethod} 登记直属文件来源、私有缓存和各级处理方法。
- * 在当前绑定的视图上用 {@link Module#get} 取得直属来源。服务端的文件访问、句柄和监听
+ * 在当前绑定的视图上用 {@link Module#get} 取得直属来源。总配置的只读视图由宿主提供给后端。
+ * 仅文件系统内部访问项目根的 {@link Build#FILE_NAME}，不公开任意项目路径。
+ * 本地配置或当前包就绪后，由宿主通知后端准备所需内容。服务端的文件访问、句柄和监听
  * 仍按账号隔离。只有声明与固定目录可共享，访问过期绑定必须失败。
  *
  * <p>文件读写权限沿用 {@link FileSource}。读取键以直属文件来源的键开头。

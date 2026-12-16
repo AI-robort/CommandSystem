@@ -1,6 +1,10 @@
 package org.blackhuhu.commandsystem.subsystem.database.server;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
+import org.blackhuhu.commandsystem.subsystem.backend.build_config.BuildSession;
+import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
+import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Versions;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
@@ -53,6 +57,28 @@ public final class DatabaseSession implements AutoCloseable {
     private Tag tag;
     private PackIndex announcedPacks;
     private long lastPackRequest;
+    private record Choice(long request, ServerDatabaseRegistryImpl.Binding owner, ServerDatabaseRegistryImpl.Pack pack,
+                          PackIndex index, String key, CompletableFuture<Void> verified, long started) {}
+    private Choice selecting;
+    private BuildSession builds;
+    private org.blackhuhu.commandsystem.subsystem.backend.build_config.BuildTable table;
+
+    /** 连接和选包代次确定后调度本端模块，未选择或尚未建号时不创建账号库。 */
+    public void build(BackendRegistryImpl backend) {
+        if (announcedPacks == null || pack == null || pack.key() == null
+                || !announcedPacks.configured(pack.key())) return;
+        var next = announcedPacks.serverBuild(pack.key());
+        if (builds != null && table == next) return;
+        var bound = commandBinding();
+        if (bound == null) return;
+        if (builds == null) {
+            var owner = database.forConnection(player, connected::get);
+            builds = new BuildSession(Side.SERVER, Build.Scope.CONTROL_PACK, owner.cache(), owner,
+                    () -> connected.get() && bound.equals(commandBinding()));
+        }
+        table = next;
+        backend.build(builds, next);
+    }
     private final ServerPackSession packFiles;
     private final AtomicBoolean connected = new AtomicBoolean(true);
 
@@ -71,6 +97,7 @@ public final class DatabaseSession implements AutoCloseable {
         var current = state.binding();
         boolean changed = !current.equals(binding);
         if (!changed && state.pack().equals(pack) && announcedPacks == state.index()) return false;
+        if (builds != null) { builds.close(); builds = null; }
         if (changed) {
             reset();
             // 账号变化时先撤销旧授权。仅换包时保留业务订阅、在途请求和原账号标签。
@@ -114,7 +141,17 @@ public final class DatabaseSession implements AutoCloseable {
                     var index = announcedPacks;
                     if (index != null && packet.get("catalog", UUID.class).equals(index.catalog().revision())
                             && packet.getLong("packVersion") == pack.version()) {
-                        database.choose(binding, index, packet.getString("key"), objects.builder().build());
+                        String key = packet.getString("key");
+                        if (index.configured(key) && index.selectable(key) && selecting == null) {
+                            var verified = CompletableFuture.runAsync(() -> {
+                                try { index.verifyBuild(key); }
+                                catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+                            }, task -> Thread.ofVirtual().name("pack-authorize").start(task));
+                            selecting = new Choice(request, binding, pack, index, key, verified, System.nanoTime());
+                            return;
+                        }
+                        if (index.configured(key)) throw new SecurityException();
+                        database.choose(binding, index, key, objects.builder().build());
                         ok = true;
                     }
                 } catch (SecurityException | IllegalArgumentException | java.util.NoSuchElementException denied) {
@@ -199,6 +236,23 @@ public final class DatabaseSession implements AutoCloseable {
     public void tick() {
         if (!connected.get()) return;
         refreshBinding();
+        var choice = selecting;
+        if (choice != null && (choice.verified.isDone() || System.nanoTime() - choice.started >= TIMEOUT)) {
+            selecting = null;
+            boolean ok = false;
+            if (choice.verified.isDone() && choice.index == announcedPacks && choice.owner.equals(binding)
+                    && choice.pack.equals(pack) && choice.request == lastPackRequest) {
+                try {
+                    choice.verified.join();
+                    database.choose(binding, announcedPacks, choice.key, objects.builder().build());
+                    ok = true;
+                } catch (RuntimeException failure) {
+                    com.mojang.logging.LogUtils.getLogger().warn("无法核对控制包 {}", choice.key, failure);
+                }
+            }
+            refreshBinding();
+            send.accept(tag.message(objects, "pack.result").put("request", choice.request).put("ok", ok).build());
+        }
         packFiles.tick();
         if (binding.account() == null) return;
         long now = System.nanoTime();
@@ -256,6 +310,7 @@ public final class DatabaseSession implements AutoCloseable {
     }
 
     private void reset() {
+        selecting = null;
         subscriptions.values().forEach(sub -> sub.connected.set(false));
         requests.clear();
         subscriptions.clear();
@@ -264,6 +319,7 @@ public final class DatabaseSession implements AutoCloseable {
     @Override
     public void close() {
         if (!connected.getAndSet(false)) return;
+        if (builds != null) builds.close();
         database.connection(player, this, false);
         packFiles.close();
         reset();

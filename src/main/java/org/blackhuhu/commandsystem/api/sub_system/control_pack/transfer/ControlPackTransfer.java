@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer;
 
+import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileRoot;
@@ -8,6 +9,7 @@ import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 
@@ -20,8 +22,9 @@ import java.util.concurrent.CompletionStage;
  *
  * <p>所有路径均相对于本入口的固定根。调用方不能在文件请求中指定账号、包键、文件来源、
  * 物理根或逻辑端。服务端逐次校验路径和权限，交付前复核绑定及版本。只接受规范相对键，
- * 拒绝绝对路径、点段、空段、反斜杠、来源前缀、归档跳转、链接和保留的首段
- * {@code client}、{@code server}、{@code preview}、{@code pack.json}。枚举与读取采用相同的过滤规则。
+ * 拒绝绝对路径、点段、空段、反斜杠、来源前缀、归档跳转和链接。正式包共用同一物理根，
+ * {@code build.json} 原件和 {@code preview/} 不属于正式文件图。文件夹名称不授予分发权。
+ * 正式包的枚举、版本、读取、监听及缓存复用均以服务端本次发布的 {@link Selected.BuildView#files()} 为界。
  * 两类入口即使包键和相对路径相同，文件身份、版本、缓存和订阅也必须隔离。
  *
  * <p>请求异步完成，不阻塞游戏线程。非法路径、越权、文件缺失、超时或过期均异常完成，
@@ -30,9 +33,42 @@ import java.util.concurrent.CompletionStage;
  * 迟到结果不能交付、恢复监听或写入新绑定的缓存。
  */
 public interface ControlPackTransfer extends AutoCloseable {
+    /**
+     * 仅正式选包的客户端传输入口提供此能力。预览、选包列表和未绑定的请求不可取得。
+     * 不开放包根文件的原文读取，禁止按路径、账号或调用者自报的端请求配置。
+     */
+    interface Selected extends ControlPackTransfer {
+        /**
+         * 同一次发布的公共入口、客户端入口和可下发的文件版本。三个集合均只读，
+         * 空分区使用空对象。服务端以自己的配置、胜出声明和经核验的 import 建立清单。
+         * 客户端不能补报路径或导入关系。服务端私有分区、预览和未获准文件不能进入本视图。
+         *
+         * @param revision 客户端公开内容版本，不使用总配置或私有分区的摘要。
+         *                 仅服务端私有内容变化且授权未变时保持原值
+         * @param commonBuild 本包已获准的 common_build 模块入口表
+         * @param clientBuild 本包已获准的 client_build 模块入口表
+         * @param files 包根相对路径到公开版本的映射，覆盖上述入口及可达的包内依赖。
+         *              路径规范化、去重，按路径排序，不含外部共享来源或文件正文
+         */
+        record BuildView(UUID revision, DataObject commonBuild, DataObject clientBuild, Map<String, Version> files) {}
+
+        /**
+         * 复核绑定后异步取得本次公开视图。一次逻辑请求同步入口和文件版本，不携带正文。
+         * 订阅覆盖入口、可达文件及版本变化。授权失效时置脏并停止交付。发布及确认时复核版本，
+         * 迟到结果不能覆盖新映射。失败不保留本次独占的新订阅。
+         *
+         * @param dirty 本地弱监听标记，传 null 只读一次
+         * @return 当前授权范围内的只读版本。未选包、撤权或失效时异常完成
+         */
+        CompletionStage<BuildView> build(DirtyMarkTransfer dirty);
+
+        /** 只解除此标记对构建视图的订阅。最后一个标记离开或传输入口关闭时撤销远端监听。 */
+        void unwatchBuild(DirtyMarkTransfer dirty);
+    }
+
     /** 服务端在授权时确定范围，入口存活期间不可切换。 */
     enum Scope {
-        /** 当前账号已选包的 client/，按账号及选包代次复核。 */
+        /** 当前账号已选包的客户端及公共文件图，按账号、选包代次和发布版本复核。 */
         SELECTED,
         /** 仅限详情请求获准的目标包 preview/，不读取或替换账号选包。 */
         PREVIEW
@@ -52,7 +88,8 @@ public interface ControlPackTransfer extends AutoCloseable {
     record Version(UUID fileId, UUID revision, long size, String sha256) {}
 
     /**
-     * 按需取得当前授权根内的文件名，不传正文或建立逐文件监听。单文件读取无需先请求完整目录。
+     * 按需取得当前授权根内的文件名，不传正文或建立逐文件监听。正式包的结果与
+     * {@link Selected.BuildView#files()} 同版键集一致。单文件读取无需先请求完整目录。
      * 预览只允许列出静态展示文件，不能参与选包列表扫描或正式包的自动预热。
      *
      * @return 省略根目录名、按规范相对路径排序且去重的只读快照
@@ -66,7 +103,7 @@ public interface ControlPackTransfer extends AutoCloseable {
      * 版本查询失败不增加订阅。若随后正文读取、校验或烘焙失败或取消，客户端来源须撤销
      * 本次独占的新监听，不影响该标记已生效的关联或其他共享请求。
      *
-     * @param path 当前根内的路径，例如正式包的 {@code drone_selector/pages/main.html} 或预览的 {@code icon.png}
+     * @param path 当前根内的路径，例如正式包的 {@code ui/panel.json} 或预览的 {@code icon.png}
      * @param dirty 客户端弱引用的原标记，传 null 只核对版本
      * @return 已授权版本，不传输文件正文
      */

@@ -21,8 +21,16 @@ import java.util.concurrent.CompletionStage;
  * resource 和 builtin 使用已注册的后缀工厂，未注册后缀的资源提供 byte[] 叶节点。
  *
  * <p>{@code controlPack:} 的包内路径不含端或包键。客户端通过数据库读取服务端当前包
- * client/ 下的公开文件，服务端本地业务只读取 server/。相对 import 始终留在原来的子树。
+ * client_build 和 common_build 的公开文件。服务端业务只读 server_build 和 common_build。
+ * 同一包内路径均以包根为界，相对 import 始终从声明文件的目录解析。公共依赖不得引入
+ * 任一端的专属入口。未明确共享的文件同时出现在两端的依赖图时，拒绝发布该版本。
+ * 文件夹名没有授权含义。不能经共享来源、缓存或直接文件键绕过本次文件图的可见范围。
  * 禁止使用 resource: 或 builtin: 直接访问 control_pack/packs/ 或旧的私有包目录。
+ *
+ * <p>后端通过 {@link org.blackhuhu.commandsystem.api.database.command_system.build_config.Build#read(String, String)}
+ * 选择入口，需解析导入时才主动持有文件网根。普通文件直接读取不创建文件图。
+ * 只有进入文件网的 JSON 使用 {@link JsonFile#imports()}。渲染层通过缓存取得成品，
+ * 不能把依赖当作独立根再次授权。
  *
  * <p>只有 {@link ControlPackPreview#files()} 的受限视图支持
  * {@code controlPackPreview:<完整包键>/<预览相对路径>}。第一个斜杠前的完整包键须与
@@ -32,7 +40,7 @@ import java.util.concurrent.CompletionStage;
  * 获准的图片没有专用工厂时可读取为 byte[] 叶节点，其他未知文件类型直接拒绝。
  * 预览失效只解除本次持有的节点和监听，绝不切换正式包或替换其文件图。
  *
- * <p>引用权限只在文件网处理 import 时判断。调用方直接打开入口时没有引用方，
+ * <p>引用权限只在文件网处理 import 时判断。宿主通过普通视图直接打开入口时没有引用方，
  * 无需检查其他文件能否导入该入口。读取入口后，从它声明的第一条 import 起逐条检查。
  * 每条引用先解析为规范目标键，再按入口、引用方和目标检查，获准后才能读取目标或复用节点。
  * 间接引用、缓存命中和热更新遵循同一规则。直接读取过某个文件不会授予其他文件引用它的权限。

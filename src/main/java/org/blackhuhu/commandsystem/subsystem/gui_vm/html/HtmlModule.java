@@ -17,6 +17,7 @@ import org.blackhuhu.commandsystem.api.sub_system.html.tree.render.*;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.HtmlMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.gui_vm.html.tree.HtmlDocuments;
+import org.blackhuhu.commandsystem.subsystem.gui_vm.RenderContextImpl;
 
 import java.util.*;
 import java.util.function.Supplier;
@@ -140,7 +141,7 @@ public final class HtmlModule implements HtmlRegistry {
         if (!frozen && AutoRegistry.isReady()) HtmlMethodRegister.INSTANCE.install(this);
     }
     @Override public synchronized Optional<HtmlPage> page(RenderContext context) {
-        return context.hasLayer(KEY) ? Optional.ofNullable(open.get(context)) : Optional.empty();
+        return context.hasLayer(KEY) ? Optional.ofNullable(open.get(RenderContextImpl.owner(context, KEY))) : Optional.empty();
     }
     public synchronized void attach(RenderContext context, HtmlPage page) {
         if (open.putIfAbsent(context, page) != null) throw new IllegalStateException("HTML 层已创建");

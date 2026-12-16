@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
 import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
 import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.subsystem.database.bridge.BridgeFrames;
+import org.blackhuhu.commandsystem.subsystem.gui_vm.RenderContextImpl;
 import org.blackhuhu.commandsystem.subsystem.database.bridge.BridgeValue;
 import org.blackhuhu.commandsystem.api.database.*;
 import org.blackhuhu.commandsystem.api.gui_vm.*;
@@ -42,13 +43,14 @@ public final class HtmlLayerStore implements RenderLayerStore {
         @Override public void run() {
             List<DirtyMarkTransfer> targets;
             synchronized (HtmlLayerStore.this) {
-                if (records.get(owner.guiVmId()) != this) return;
+                if (records.get(owner) != this) return;
                 targets = List.copyOf(listeners);
             }
             targets.forEach(DirtyMarkTransfer::markDirty);
         }
     }
-    private final Map<Integer,Entry> records = new HashMap<>();
+    // 换页时两个视图可共享界面编号，按原上下文身份隔离候选记录。
+    private final Map<RenderContext,Entry> records = new IdentityHashMap<>();
 
     /** 仅授权原页面。page 桥只交付本页数据，submit 桥在根帧提交后替换该页。 */
     @RegisterDataHandle(key = "page")
@@ -75,12 +77,11 @@ public final class HtmlLayerStore implements RenderLayerStore {
 
     @Override public synchronized void attach(RenderContext context, DataObject initial) {
         var entry = new Entry(context, Objects.requireNonNull(initial), Collections.newSetFromMap(new WeakHashMap<>()));
-        if (records.putIfAbsent(context.guiVmId(), entry) != null) throw new IllegalStateException("HTML 层已绑定");
+        if (records.putIfAbsent(context, entry) != null) throw new IllegalStateException("HTML 层已绑定");
     }
     private Entry current(RenderContext context) {
         if (context == null || !context.isOpen() || !context.hasLayer(HtmlRegistry.KEY)) return null;
-        var entry = records.get(context.guiVmId());
-        return entry != null && entry.owner == context ? entry : null;
+        return records.get(RenderContextImpl.owner(context, HtmlRegistry.KEY));
     }
     @Override public synchronized Optional<DataObject> read(RenderContext context, DirtyMarkTransfer dirty) {
         var entry = current(context);
@@ -95,7 +96,7 @@ public final class HtmlLayerStore implements RenderLayerStore {
             if (entry == null) return false;
             var old = entry.value.committed();
             if (old == data) return true;
-            records.put(context.guiVmId(), new Entry(context, Objects.requireNonNull(data), entry.listeners));
+            records.put(entry.owner, new Entry(entry.owner, Objects.requireNonNull(data), entry.listeners));
             if (old.values().equals(data.values())) return true;
             listeners = List.copyOf(entry.listeners);
         }
@@ -103,7 +104,7 @@ public final class HtmlLayerStore implements RenderLayerStore {
         return true;
     }
     @Override public synchronized void detach(RenderContext context) {
-        records.computeIfPresent(context.guiVmId(), (id, entry) -> entry.owner == context ? null : entry);
+        records.remove(context);
     }
     @Override public synchronized void saveOnRelease() { records.clear(); }
     @Override public void init(DataObject initial) {}

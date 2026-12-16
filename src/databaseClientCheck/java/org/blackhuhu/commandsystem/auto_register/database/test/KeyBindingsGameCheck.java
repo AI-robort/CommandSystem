@@ -6,6 +6,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import org.blackhuhu.commandsystem.api.dashboard.drone.DroneView;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
+import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
 import org.blackhuhu.commandsystem.api.sub_system.html.file.component.Component;
 import org.blackhuhu.commandsystem.api.gui_vm.input.GuiAction;
 import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame;
@@ -31,8 +32,8 @@ import java.util.function.Consumer;
 public final class KeyBindingsGameCheck {
     private static final String KEY = "custom:key_input";
     private static final Path PACK = DatabasePaths.root().resolve("custom/key_input");
-    private static final Path DIR = PACK.resolve("client/drone_selector");
-    private static final Path CONFIG = DIR.resolve("keybindings.json");
+    private static final Path DIR = PACK.resolve("drone_selector");
+    private static final Path CONFIG = DIR.resolve("gui.json");
     private static final Path MAIN = DIR.resolve("pages/main.html");
     private static final String OTHER = """
             {"command_system:html.onclick":[{"key":"G","state":"press"}]}
@@ -101,12 +102,17 @@ public final class KeyBindingsGameCheck {
 
     static void beforeWorld() throws IOException {
         Files.createDirectories(DIR.resolve("pages"));
-        Files.writeString(PACK.resolve("pack.json"), "{}");
-        Files.writeString(Files.createDirectory(PACK.resolve("server")).resolve("rules.lua"), "return {}");
+        Files.writeString(PACK.resolve("build.json"), "{\"manifest\":{},\"client_build\":{\"gui\":{\"drone\":\"drone_selector/gui.json\"}},\"server_build\":{\"lua\":{\"main\":\"rules.lua\"}}}");
+        Files.writeString(PACK.resolve("rules.lua"), "return {}");
         Files.writeString(MAIN, PAGE);
         try (var file = KeyBindingsGameCheck.class.getResourceAsStream("/keybindings-fixture/keybindings.json")) {
-            Files.copy(Objects.requireNonNull(file), CONFIG);
+            bindings(new String(Objects.requireNonNull(file).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
         }
+    }
+
+    private static void bindings(String keys) throws IOException {
+        String gui = "{\"import\":{\"main\":\"pages/main.html\"},\"layers\":[{\"key\":\"html\",\"data\":{\"page\":\"main\"}}]";
+        Files.writeString(CONFIG, gui + (keys == null ? "" : ",\"keybindings\":" + keys) + "}");
     }
 
     private static boolean record(GuiInputFrame input) {
@@ -122,6 +128,11 @@ public final class KeyBindingsGameCheck {
     private double x, y, startX;
     private long start;
     private DroneScreen screen;
+    private GuiVM.Configured original;
+
+    private GuiVM.Configured configured() {
+        return (GuiVM.Configured) screen.page().source();
+    }
 
     KeyBindingsGameCheck(Consumer<String> log) { this.log = log; }
 
@@ -366,11 +377,12 @@ public final class KeyBindingsGameCheck {
                         "移开点击或拖出松手后重复执行了按钮指令 " + probe.lines);
                 log.accept("KEY_OUTSIDE textIgnored=true dragOutCancelled=true clickCount=1 backendMove=2");
                 screen.onClose();
-                Files.move(CONFIG, DIR.resolve("shortcuts.json"));
+                Files.writeString(DIR.resolve("shortcuts.json"), OTHER);
+                bindings(null);
                 open();
             }
             case 15 -> {
-                if (!probe.lines.contains("BUTTON0")) return false;
+                if (!probe.lines.contains("BUTTON0") || !configured().configuration().orElseThrow().keybindings().values().isEmpty()) return false;
                 point(probe, "BUTTON0");
                 check(!screen.keyPressed(GLFW.GLFW_KEY_G, 34, 0), "旧文件名仍在加载");
                 screen.keyReleased(GLFW.GLFW_KEY_G, 34, 0);
@@ -380,32 +392,33 @@ public final class KeyBindingsGameCheck {
                 if (!probe.lines.contains("default:key.mouse.left")) return false;
                 check(probe.lines.contains("BUTTON1"), "没有绑定表时点击重复");
                 log.accept("KEY_OLD_NAME ignored=true defaultClick=true frame=default:key.mouse.left");
-                screen.onClose();
-                Files.writeString(CONFIG, OTHER);
-                open();
+                original = configured();
+                bindings(OTHER);
             }
             case 17 -> {
-                if (!probe.lines.contains("BUTTON0")) return false;
-                point(probe, "BUTTON0");
+                if (!configured().configuration().orElseThrow().keybindings().values().containsKey("command_system:html.onclick")) return false;
+                check(configured() == original && probe.lines.contains("BUTTON1"), "仅更新按键后页面或 Lua 状态丢失");
+                point(probe, "BUTTON1");
                 tap(0);
-                point(probe, "ready");
+                point(probe, "default:key.mouse.left");
                 screen.keyPressed(GLFW.GLFW_KEY_G, 34, 0);
                 screen.keyPressed(GLFW.GLFW_KEY_G, 34, 0);
                 screen.keyReleased(GLFW.GLFW_KEY_G, 34, 0);
             }
             case 18 -> {
                 if (waited < 8) return false;
-                check(probe.lines.contains("BUTTON1") && probe.lines.contains("key.keyboard.g"), "重新绑定重复触发 " + probe.lines);
-                log.accept("KEY_REBIND newNameOnly=true oldMouseSuppressed=true key=G count=1 focusAfterMove=true");
+                check(probe.lines.contains("BUTTON2") && probe.lines.contains("key.keyboard.g"), "重新绑定重复触发 " + probe.lines);
+                log.accept("KEY_REBIND sameVm=true preservedLua=true oldMouseSuppressed=true key=G count=1 focusAfterMove=true");
                 screen.onClose();
-                Files.writeString(CONFIG, """
+                bindings("""
                         {"command_system:selector.world_short":[
                             {"key":"G","state":"release"},{"key":"Shift","state":"up"}]}
                         """);
                 open();
             }
             case 19 -> {
-                if (!probe.lines.contains("SELECTOR")) return false;
+                if (!probe.lines.contains("SELECTOR") || !configured().configuration().orElseThrow()
+                        .keybindings().values().containsKey("command_system:selector.world_short")) return false;
                 events.clear();
                 point(probe, "SELECTOR");
                 screen.keyPressed(GLFW.GLFW_KEY_G, 34, 0);
@@ -428,13 +441,18 @@ public final class KeyBindingsGameCheck {
                 point(probe, "ready");
                 tapOutside();
                 log.accept("KEY_FALLBACK outsideIgnored=true");
-                screen.onClose();
-                Files.writeString(CONFIG, """
+                bindings("""
                         {"command_system:html.onclick":[{"key":"G","state":"down"}]}
                         """);
-                pending = view.enter().thenAccept(ok -> check(!ok, "错误配置仍进入视角")).toCompletableFuture();
             }
             case 20 -> {
+                if (configured().lastError().isEmpty()) return false;
+                check(configured().configuration().orElseThrow().keybindings().values().containsKey("command_system:selector.world_short")
+                        && probe.lines.contains("SELECTOR"), "错误候选替换了原页面");
+                screen.onClose();
+                pending = view.enter().thenAccept(ok -> check(!ok, "错误配置仍进入视角")).toCompletableFuture();
+            }
+            case 21 -> {
                 check(game.screen == null && game.getCameraEntity() == game.player
                         && view.phase() == DroneView.Phase.OFF, "错误配置接管相机");
                 log.accept("KEY_INVALID rejected=true noCameraSwitch=true");

@@ -134,6 +134,8 @@ public final class DashboardGameCheck {
     private List<Float> firstCenters;
     private int step, wait;
     private DashboardFlowCheck flow;
+    private Object cached;
+    private ControlPackScreen active;
 
     DashboardGameCheck(DataObject empty, FileWeb web, Consumer<String> log) throws IOException {
         this.empty = empty;
@@ -141,7 +143,7 @@ public final class DashboardGameCheck {
         this.log = log;
         var database = DatabaseNetwork.client();
         check(filesOf(database).has(CustomGuiSettingFiles.KEY, FileModule.class)
-                && ControlPackScreen.PAGE.entryPath().equals("CustomGuiSetting:main.html"), "选包页面文件根或入口错误");
+                && ControlPackScreen.ENTRY.equals("selector") && Files.isRegularFile(DIR.resolve("gui.json")), "选包页面文件根或入口错误");
         // 保留单列首帧对齐、换行和滚动回归检查，双栏选包由 PackGameCheck 验证。
         for (var name : List.of("main.html", "theme.css")) {
             try (var in = DashboardGameCheck.class.getResourceAsStream("/dashboard-fixture/" + name)) {
@@ -226,21 +228,39 @@ public final class DashboardGameCheck {
                 log.accept("DASHBOARD_HOT_RELOAD resize=true html=true css=true closeH=true");
             }
             case 5 -> {
-                if (web.getNode(MAIN).isPresent()) return false;
+                cached = web.getNode(MAIN).orElseThrow();
                 drawn.clear();
                 KeyMapping.click(h);
             }
             case 6 -> {
                 if (!(game.screen instanceof ControlPackScreen) || !drawn.containsKey("测试热更新")) return false;
+                check(cached == web.getNode(MAIN).orElseThrow(), "重开没有复用后端预热结果");
+                active = (ControlPackScreen) game.screen;
                 verifyText(game, "reopen");
                 flow = new DashboardFlowCheck(DIR.resolve("main.html"), log);
             }
             case 7 -> {
                 if (!flow.tick(game)) return false;
-                check(game.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0) && game.screen == null, "Esc 未关闭界面");
+                Files.writeString(DIR.resolve("redirected.html"), "<template><text text='REDIRECTED'/></template>");
+                Files.writeString(DIR.resolve("new.json"), """
+                        {"import":{"view":"redirected.html"},"layers":[{"key":"html","data":{"page":"view"}}]}
+                        """);
+                Files.writeString(DatabasePaths.root().resolve("build.json"), """
+                        {"client_build":{"gui":{"selector":{"path":"CustomGuiSetting:new.json","params":{"version":2}}}}}
+                        """);
+                drawn.clear();
             }
             case 8 -> {
-                if (web.getNode(MAIN).isPresent() || web.getNode(PREFIX + "theme.css").isPresent()) return false;
+                check(game.screen == active, "入口切换更换了 Screen");
+                var frame = new TextProbe(game);
+                active.render(frame, 0, 0, 0);
+                if (!frame.lines.contains("REDIRECTED") || web.getNode(MAIN).isPresent()) return false;
+                log.accept("BUILD_REDIRECT live=true sameScreen=true previousGraphReleased=true");
+                check(game.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0) && game.screen == null, "Esc 未关闭界面");
+                Files.writeString(DatabasePaths.root().resolve("build.json"), "{}");
+            }
+            case 9 -> {
+                if (web.getNode(PREFIX + "redirected.html").isPresent() || web.getNode(PREFIX + "new.json").isPresent()) return false;
                 log.accept("DASHBOARD_CLOSE reopen=true escape=true released=true");
                 return true;
             }

@@ -1,5 +1,7 @@
 # 文件网路径与控制包
 
+> 控制包按包根相对路径和 [Build 分区](../../database/command_system/build_config/README.md) 授权，目录名不决定可见性。
+
 [FileWeb](FileWeb.java) 统一解析入口和引用。HTML 负责提取 import 声明和 Lua 别名，Lua 负责从脚本剥离 import 语句。文件网用声明原文作为 children 的查询键，用解析后的完整路径读取文件、复用节点并登记监听。
 
 | 写法 | 起点 | 更新方式 |
@@ -10,15 +12,21 @@
 | `common:theme.css` | `config/command_system/common/theme.css` | 保存文件后自动通知 |
 | `components:button.html` | `config/command_system/components/button.html` | 保存文件后自动通知 |
 | `controlPackPreview:resource:example:demo/description.html` | 本次详情授权的 `resource:example:demo` 包的 `preview/description.html` | 仅在预览打开期间监听已使用的文件 |
-| `controlPack:ui/main.html` | 服务端当前选包中的 `client/ui/main.html`（客户端展示）或 `server/ui/main.html`（服务端业务） | 服务端监听文件和数据包重载，客户端按订阅失效并重新读取 |
+| `controlPack:ui/main.html` | 已选包根的 `ui/main.html`，由分区和导入关系决定哪一端可见 | 服务端监听文件和数据包重载，客户端按订阅失效并重新读取 |
 | `resource:example:ui/main.html` | 客户端 `assets/example/ui/main.html` 或服务端 `data/example/ui/main.html` | 使用当前有效资源，服从覆盖优先级 |
 | `builtin:example:ui/main.html` | 模组 ID 为 example 的原始文件，同样按端区分 assets 和 data | 不受资源包覆盖。修改原件后重新加载模组 |
 
 普通入口使用[所属文件系统的注册键](../../database/README.md)作为前缀，区分大小写。相对 import 继承声明文件的来源和所在目录。例如 `CustomGuiSetting:pages/detail.html` 引用 `theme.css` 时，文件网向数据库请求 `CustomGuiSetting:pages/theme.css`。独立入口不能省略前缀，也不会自动补上项目目录名。
 
+## Build 与 JSON 导入
+
+[Build 入口](../../database/command_system/build_config/README.md) 按键返回入口路径与参数。后端可直接读取普通文件，或主动持有文件网根。只有走文件网的文件才根据内部 import 声明展开依赖。文件网的 JSON 节点用 [JsonFile](JsonFile.java) 保存只读正文和别名表。根目录的总配置由文件系统单独处理。
+
+例如 `"import": { "main": "pages/main.html" }`。节点工厂交给文件网的是 `pages/main.html`，`children()` 仍使用这一原始引用作为键。模块从同一版快照用 `main` 找到子节点。普通字符串、层参数及清单字段不会触发文件读取。不同模块可复用同一文件节点，沿用原始入口的权限和各自独立的订阅。共享依赖及循环只按实际节点展开一次。
+
 ## 详情预览
 
-`control_pack list` 只将 `pack.json` 解析为 [DataObject](../../DataObject.java)，由页面按需读取 `manifest` 中的字段。任何字段都不会自动产生文件依赖。页面请求 `control_pack detail <pack>` 成功后，通过 [ControlPackPreview](../control_pack/preview/ControlPackPreview.java) 的 `fileKey(relativePath)` 解析自行选定的相对路径，再用 `files()` 取得受限的文件网视图。未选包时也能独立打开详情。
+`control_pack list` 只将 `build.json` 的 `manifest` 对象作为 [DataObject](../../DataObject.java)，由页面按需读取 `manifest` 中的字段。任何字段都不会自动产生文件依赖。页面请求 `control_pack detail <pack>` 成功后，通过 [ControlPackPreview](../control_pack/preview/ControlPackPreview.java) 的 `fileKey(relativePath)` 解析自行选定的相对路径，再用 `files()` 取得受限的文件网视图。未选包时也能独立打开详情。
 
 预览键的第一个斜杠之前是前缀和完整包键。例如 `controlPackPreview:custom:demo/description.html` 只在本次已授权的 `custom:demo` 预览中有效。相对引用 `theme.css` 解析为 `controlPackPreview:custom:demo/theme.css`。目录回退不得越过该包的 `preview/` 根。
 
@@ -30,10 +38,10 @@
 
 | 选包键 | 客户端请求 `controlPack:ui/main.html` 时由服务端读取的位置 |
 |---|---|
-| `custom:demo` | `config/command_system/custom/demo/client/ui/main.html` 或对应 ZIP 包根内的 `client/ui/main.html` |
-| `resource:example:demo` | 当前数据包栈的 `data/example/control_pack/packs/demo/client/ui/main.html` |
+| `custom:demo` | `config/command_system/custom/demo/ui/main.html` 或对应 ZIP 包根内的 `ui/main.html` |
+| `resource:example:demo` | 当前数据包栈的 `data/example/control_pack/packs/demo/ui/main.html` |
 
-选包键和文件键用途不同。`resource:example:demo` 作为选包参数时指定服务端资源控制包。选中后文件网始终使用 `controlPack:` 路径。目录查询和选包不下载整包。客户端数据库通过 [ControlPackTransfer](../control_pack/transfer/ControlPackTransfer.java) 核对权限和版本，仅在需要时下载公开文件原文，使用客户端缓存和烘焙器。服务端本地业务的同名路径只在该包的 `server/` 内解析。
+选包键和文件键用途不同。`resource:example:demo` 作为选包参数时指定服务端资源控制包。选中后文件网始终使用 `controlPack:` 路径。目录查询和选包不下载整包。正式绑定就绪后，客户端后端自行选择要读的入口，只有需要解析依赖时才调用文件网。客户端数据库通过 [ControlPackTransfer](../control_pack/transfer/ControlPackTransfer.java) 核对权限和版本，仅在需要时下载公开文件原文，使用客户端缓存和烘焙器。两端都相对于包根解析，分别只能读取本端和公共文件图。
 
 ## 文件网的引用规则
 
@@ -41,7 +49,7 @@
 
 文件网把每条 import 解析为完整文件键，按本次入口、声明引用的文件和目标文件判断能否引用。只有允许的引用才能继续读取或复用目标节点。直接读取过目标文件、注册新来源或命中缓存都不会扩大引用范围。首次加载和热更新遵循相同规则。
 
-- 客户端相对引用始终留在选中包的 `client/` 内。请求 `controlPack:server/rules.lua`、越过根的 `../` 和通过公共文件绕行的间接引用都要拒绝。换包或撤权后，引用过旧包的文件图失效，持有者需要重新取得入口。
+- 相对引用从声明文件的目录出发，不能越过包根。[Build 分区协议](../../database/command_system/build_config/README.md#visibility)规定客户端、服务端和公共入口的可见范围。客户端直接或间接引用服务端私有文件都要拒绝。换包或撤权后，引用过旧包的文件图失效，持有者需要重新取得入口。
 - `resource:` 和 `builtin:` 不能用于导入 `control_pack/packs/` 或旧的私有包目录。控制包不能通过 import 直接访问本机的 `custom/`、`builtin/`、`controlpacks/` 和 `cache/`。目录本身不会产生读取前缀。
 - 文件网只允许正式控制包引用 `shared:`、`common:` 和 `components:` 三个本地磁盘来源。引用模组资源时只允许 `control_pack/shared/`（兼容 `controlpacks/shared/`）。服务端不代读这些独立来源。
 - 每一跳都检查权限。即使 `shared:card.html` 已被本地页面使用，控制包也不能借它导入 `CustomGuiSetting:main.html`。相对路径不能退到项目根。
@@ -50,7 +58,7 @@
 
 ## 使用示例
 
-若控制包要独立发布，把页面和依赖都放入服务端包的 `client/`，用相对路径导入。例如 `client/ui/main.html` 的 `<import path="theme.css"/>` 会读取该包的 `client/ui/theme.css`。
+若控制包要独立发布，把页面和依赖都放在包内，用相对路径导入。例如 `ui/main.html` 的 `<import path="theme.css"/>` 会读取该包的 `ui/theme.css`。同目录的服务端规则文件不会因此下发。
 
 下面的页面显式依赖文件网允许引用的共享文件。标题模板随模组发布，页面初始数据中设置 `title` 字段即可显示标题。另两个文件由使用者放入客户端本地共享目录。
 

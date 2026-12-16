@@ -127,7 +127,8 @@ final class CommandFrameImpl implements CommandFrame {
         if (depth >= MAX_DEPTH || --root.remaining < 0) throw fatal(Code.EXECUTION_FAILED);
         if (!origin.live()) throw fatal(Code.FORBIDDEN);
         targetDenied = false;
-        var reply = origin.host.nested(this, input);
+        // 未命中或参数无效等失败发生在子帧创建前，交给父帧的回执也必须只读。
+        var reply = DataObjectContents.readOnly(origin.host.nested(this, input));
         if (root.failure != null) throw new Abort(root.failure.code());
         receipts.add(reply);
         return reply;

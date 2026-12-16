@@ -252,6 +252,21 @@ public final class DataHandleCheck {
 
     private static void nested() {
         run(f -> {
+            for (var input : List.of("unknown", "move B 1", "move A 2")) {
+                var reply = f.call(input);
+                expect(UnsupportedOperationException.class, () -> reply.markChanged("code"));
+            }
+            return E;
+        }, Code.SUCCESS);
+        run(f -> {
+            try (var h = select(f, "A", "C")) {
+                var allowed = h.scope("move");
+                store.movement.remove("C");
+                return allowed;
+            }
+        }, Code.FORBIDDEN);
+        store.movement.add("C");
+        run(f -> {
             f.callAll(List.of("move A 6", "move A 8"), SERIAL);
             var position = select(f, "A").call("position", E).getList("values").getFirst();
             check(E.toBuilder().put("row", position).build().getInt("row.value") == 8, "父帧未看到暂存数据");

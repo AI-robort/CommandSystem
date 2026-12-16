@@ -4,10 +4,8 @@ import net.minecraft.world.phys.Vec3;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.drone.DroneState;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
+import org.blackhuhu.commandsystem.api.gui_vm.config.GuiSource;
 import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
-import org.blackhuhu.commandsystem.api.sub_system.html.HtmlPage;
-import org.blackhuhu.commandsystem.api.sub_system.html.file.ScreenPageSource;
 
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
@@ -23,10 +21,11 @@ import java.util.concurrent.CompletionStage;
  * 服务端按真实连接和已选包验证观察请求，围绕无人机加载并同步当前维度的区块和实体。
  * 范围受玩家视距、服务端限制和世界边界约束。退出时撤销无人机的临时加载并恢复玩家跟踪。
  *
- * <p>进入视角时自动打开一个透明、不暂停游戏的 Screen。Screen 的静态创建方法为本次
- * 会话创建一个 {@link GuiVM}，将 {@link #PAGE} 作为 {@code html.path} 传入。
- * Screen 在整个会话中持有同一个 {@link MainPage} 引用和 GuiVM。由其中的 {@link HtmlPage}
- * 持有文件网根节点并监听依赖，Screen 不再另行读取或订阅主文件。
+ * <p>宿主提供绑定当前正式包的 GuiVM 注册表视图。Screen 以 {@link #GUI} 和本次业务初值创建 {@link GuiVM.Configured}，
+ * 由 GuiVM 管理配置根、渲染层及按键表。初值提供 pack、x、y、z，不拼装层列表或页面路径。
+ * 配置与目标区块均就绪后才接管相机，打开透明、不暂停游戏的 Screen。
+ * 会话持有同一个 {@link MainPage} 引用和 GuiVM，允许界面完全不使用 HTML。
+ * 切换视角的实际按键和 Esc 由宿主优先处理，配置不能覆盖退出操作。
  *
  * <p>打开背包等界面时只暂停本屏输入。临时离开前台触发的 {@code Screen.removed()}
  * 不结束会话。前台重新空闲时恢复原屏，保留相机、主页面和脚本。仅本屏在前台时，
@@ -46,16 +45,8 @@ public interface DroneView extends Module {
      */
     @Override void init(DataObject data);
 
-    /** 对应服务端已选包的 client/drone_selector/pages/main.html。文件键中不拼接包键。 */
-    String PAGE = ControlPack.KEY + ":drone_selector/pages/main.html";
-
-    /**
-     * 当前控制包的可选按键表，对应包内 client/drone_selector/keybindings.json。
-     * 创建 Screen 前与主页面使用同一份已验证的选包绑定。每次打开重新取表，恢复前台和
-     * 窗口缩放复用原表。文件不存在时沿用默认输入，解析失败时放弃本次进入并报告出错位置。
-     * V 的实际切换键和 Esc 由宿主优先处理，控制包不能覆盖退出操作。
-     */
-    String KEYBINDINGS = ControlPack.KEY + ":drone_selector/keybindings.json";
+    /** 已选包 build.json 的 client_build.gui 内的必需入口键，不含端名、文件名或包键。 */
+    String GUI = "drone";
 
     /** STANDBY 时使用玩家视角并保留无人机。COVERED 时仍在无人机视角，由其他 Screen 占用前台。 */
     enum Phase { OFF, PREPARING, ACTIVE, COVERED, STANDBY }
@@ -67,8 +58,11 @@ public interface DroneView extends Module {
         /** 进入视角时服务端确认的正式选包键，预览其他包不会改变此值。 */
         String packKey();
 
-        /** 固定的主文件入口，{@link ScreenPageSource#entryPath()} 始终返回 {@link DroneView#PAGE}。 */
-        ScreenPageSource source();
+        /**
+         * 由 Build 提供的来源为 {@link GuiSource.Keyed}，固定使用当前包内的 {@link DroneView#GUI} 键。
+         * {@link GuiSource#entryPath()} 只反映已发布的配置路径，热重定向不更换本引用。
+         */
+        GuiSource source();
 
         /** 本屏持有的 {@link GuiVM#id()}，用于识别本次界面实例。 */
         int guiVmId();
@@ -83,8 +77,8 @@ public interface DroneView extends Module {
 
     /**
      * 首次进入从玩家所在位置开始。从 STANDBY 恢复时复用同一个实体，按保留的位置
-     * 重新申请观察，不以玩家新位置覆盖旧姿态。确认账号、正式选包、主文件及目标区块就绪后，
-     * 在前台空闲时接管相机并自动打开绑定该包主文件的 Screen。两者都成功才进入 ACTIVE。
+     * 重新申请观察，不以玩家新位置覆盖旧姿态。确认账号、正式选包、{@link GuiVM.Configured#ready()}
+     * 和目标区块均就绪后，在前台空闲时接管相机并打开绑定该界面的 Screen。两者都成功才进入 ACTIVE。
      * 等待期间不阻塞游戏，不强行关闭其他屏幕，不从预览或本机展示副本取得主文件。
      * 准备中重复调用共用本次结果，已进入时直接成功，不重新打开被遮挡的界面。
      *
@@ -149,7 +143,7 @@ public interface DroneView extends Module {
      * 彻底结束会话并清空保存的视角。Esc 和模块释放使用此入口。重复调用无副作用。
      * 切号、换包、死亡、换世界、断连或失去
      * 相机控制权时同样结束。先撤下主页面引用并使旧回调及旧屏幕失效，再关闭本次 GuiVM，
-     * 由 HTML 层归还文件网根节点并解除监听。旧引用不能跟随账号切换到另一控制包。
+     * 由 GuiVM 和各层归还各自的文件网根节点并解除监听。旧引用不能跟随账号切换到另一控制包。
      * 只还原仍由本会话接管的相机和屏幕，不关闭其他界面，不允许旧屏幕再次弹出。
      */
     void exit();

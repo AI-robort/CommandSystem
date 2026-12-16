@@ -20,6 +20,10 @@ import java.util.Optional;
  *
  * <p>以下操作在客户端渲染线程执行。异步结果必须携带原上下文回到该线程再提交。
  * 所有必填参数为 null 时抛出 {@link NullPointerException}。
+ *
+ * <p>文件装配热更新时，候选层的绑定与已发布记录隔离。同一层键在本次构造成功前不能
+ * 覆盖旧记录。发布后同一界面的有效视图都能按层键访问当前记录。发布或回滚后的清理
+ * 必须核对来源视图和记录归属，不能仅按相同的 guiVmId 删除另一版数据。
  */
 public interface RenderLayerStore extends Module {
     /**

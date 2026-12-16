@@ -44,6 +44,7 @@ public final class GuiVMCheck {
         }
         @Override public boolean onInput(GuiInputFrame input, GuiInputRouter router) {
             samples.add(input);
+            if (input.type() == Type.CANCEL) onCancel.run();
             delivery = router;
             control = router.control();
             return router.dispatch(hover ? List.of(this) : List.of(), focus ? List.of(this) : List.of(), this::defaults);
@@ -54,6 +55,7 @@ public final class GuiVMCheck {
         boolean active = true;
         boolean failClose;
         Runnable onRender = () -> {};
+        Runnable onCancel = () -> {};
 
         Layer(String key, RenderContext context) {
             this.key = key;
@@ -144,6 +146,16 @@ public final class GuiVMCheck {
 
         bindings(gui, data, made);
         targets(gui, data, made);
+        try (var closing = gui.create(List.of("base", "popup"), data)) {
+            var lower = made.get(made.size() - 2);
+            var upper = made.getLast();
+            upper.onCancel = closing::close;
+            closing.mouseMoved(1, 2);
+            upper.setActive(false);
+            closing.mouseClicked(4, 5, 2);
+            check(lower.samples.isEmpty() && !lower.context.isOpen(), "切层取消中关闭的界面仍向下层发送了输入");
+        }
+        events("move popup", "close popup", "close base");
         var failure = expect(IllegalStateException.class, () ->
                 gui.create(List.of("retry", "popup", "base"), data.with("fail", true)));
         check(failure.getMessage().contains("retry") && failure.getCause().getMessage().equals("factory")

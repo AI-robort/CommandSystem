@@ -4,6 +4,8 @@
 
 ## 打开一个页面
 
+[GUI 配置](../../gui_vm/config/README.md) 约定 Screen 按入口键打开页面，HTML 工厂通过 `data.page` 选择导入别名。以下示例是现有程序列表入口，仍允许由宿主显式给出路径。
+
 在客户端渲染线程取已有的 GuiRegistry。以下示例中的 empty 是应用提供的空 DataObject。创建者负责把 GuiVM 的渲染和输入接到宿主界面，并在界面关闭时调用 vm.close()。
 
 ```java
@@ -34,7 +36,7 @@ var vm = gui.create(List.of("html"), empty.with("html", options));
 #add:hover { background-color: #35657c; }
 ```
 
-- [HtmlLayerFactory](../../../auto_register/html/HtmlLayerFactory.java) 的顺序值为 300。入口须使用[完整文件键](../file_web/README.md)，不自动补前缀。页面内相对 import 从当前文件所在目录解析。
+- [HtmlLayerFactory](../../../auto_register/html/HtmlLayerFactory.java) 的顺序值为 300。直接指定层时入口须使用[完整文件键](../file_web/README.md)，不自动补前缀。页面内相对 import 从当前文件所在目录解析。
 - [HtmlCommands](../../../auto_register/html/HtmlCommands.java) 通过当前 RenderContext 执行只读查询 `html data`，或用 `html data {"visible":true,"label":"已更新"}` 替换本页的完整业务快照。Lua 通过 `command.exec` 调用相同的入口。
 - 文件内的事件只允许通过原声明对象触发。命名函数由 `root.lua().call("refresh")` 调用，导入别名按列表传入。页面使用客户端已有的 Lua 工作池。
 - [HtmlPageImpl](../../../subsystem/gui_vm/html/tree/HtmlPageImpl.java) 在首个渲染帧开始加载。读取页面需持有 `page.acquire()` 返回的视图。上一版视图长期不归还时，两份缓冲都被占用，后续工作会保留到视图归还。
@@ -74,7 +76,7 @@ var vm = gui.create(List.of("html"), empty.with("html", options));
 | 注册位置 | 声明 | 归属 |
 |---|---|---|
 | [GuiRegistry](../../gui_vm/GuiRegistry.java) 的直属子模块 | [RegisterGuiModule](../../gui_vm/RegisterGuiModule.java) → [HtmlRegistry](HtmlRegistry.java) | HTML 模块直接承接 [HtmlRegister](register/HtmlRegister.java) 的全部登记和查询 |
-| GuiVM 的渲染层 | [RegisterRenderLayer](../../gui_vm/RegisterRenderLayer.java) → [HtmlPage.Factory](HtmlPage.java) | 每次创建界面时独立装入页面，从 `html.path` 取得文件入口，从 `html.data` 取得可选的初始业务快照 |
+| GuiVM 的渲染层 | [RegisterRenderLayer](../../gui_vm/RegisterRenderLayer.java) → [HtmlPage.Factory](HtmlPage.java) | 每个界面独立装入页面。[文件装配草案](../../gui_vm/config/README.md) 从本层 `data.page` 查找本版 `import` 中的别名，`context.initial()` 提供初值。程序列表入口沿用 `html.path` 和 `html.data` |
 | 客户端数据库 | [RegisterDatabase](../../database/RegisterDatabase.java) → [RenderLayerStore](../../gui_vm/RenderLayerStore.java) | 层键选择存储，`guiVmId` 选择该层中属于本次界面的记录 |
 
 创建时先按已登记的 `order` 从小到大排序，同序号按调用方传入列表的先后顺序构造和绘制。比如 `base=0`、`popup=10`、`html=10`，传入 `[popup, base, html]`，所得顺序为 `[base, popup, html]`。输入只交给最上方的激活层，关闭时逆序释放。

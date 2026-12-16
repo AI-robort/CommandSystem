@@ -85,8 +85,9 @@ public final class DroneServerProbe {
                 String key = "custom:ai_only";
                 if (catalog.eligibility(key).isEmpty()) return;
                 var player = server.getPlayerList().getPlayers().getFirst().getUUID();
-                check(catalog.registrations().stream().anyMatch(r -> r.side() == org.blackhuhu.commandsystem.util.Side.CLIENT
-                        && r.required() && r.templates().contains("drone_selector/pages/main.html")), "独立服缺少客户端声明");
+                check(catalog instanceof org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog.WithBuild built
+                        && built.buildRegistrations().stream().anyMatch(r -> r.side() == org.blackhuhu.commandsystem.util.Side.CLIENT
+                        && r.required() && r.key().equals("gui") && r.requiredEntry().equals("drone")), "独立服缺少客户端声明");
                 check(catalog.canSelectForPlayer(player, "resource:commandsystem:frontier")
                         && !catalog.canSelectForPlayer(player, key) && !catalog.canUseForAi("test", key), "选包资格不符");
                 database.setAiControlPacks("test", java.util.Set.of(key));

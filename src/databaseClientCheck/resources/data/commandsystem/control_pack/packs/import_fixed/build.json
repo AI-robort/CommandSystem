@@ -1,0 +1,15 @@
+{
+  "manifest": {
+    "name": "import_fixed"
+  },
+  "client_build": {
+    "gui": {
+      "drone": "gui.json"
+    }
+  },
+  "server_build": {
+    "lua": {
+      "main": "rules.lua"
+    }
+  }
+}

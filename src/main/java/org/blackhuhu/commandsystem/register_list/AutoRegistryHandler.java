@@ -8,6 +8,8 @@ import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.RegisterBuild;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.PackSchema;
 import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
@@ -28,6 +30,7 @@ import java.util.function.Supplier;
 public final class AutoRegistryHandler {
     private static final DataObjectTypeRegister DATA_TYPES = new DataObjectTypeRegister();
     private static final BackendMethodRegister BACKENDS = new BackendMethodRegister();
+    private static final BuildRegister BUILDS = new BuildRegister();
     private static final DatabaseMethodRegister DATABASES = new DatabaseMethodRegister();
     private static final WebNodeFactoryRegister WEB_NODE_FACTORIES = new WebNodeFactoryRegister();
     private static final LuaApiHostRegister LUA_HOSTS = new LuaApiHostRegister();
@@ -61,6 +64,11 @@ public final class AutoRegistryHandler {
         DATABASES.install(side, registry);
     }
 
+    public static PackSchema packSchema() {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return new PackSchema(BUILDS.registrations(), WEB_NODE_FACTORIES.readers());
+    }
+
     public static List<ServerControlPackCatalog.Registration> controlPackRegistrations() {
         if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
         return DATABASES.controlPackRegistrations();
@@ -88,6 +96,7 @@ public final class AutoRegistryHandler {
         // 双端通用规则（包括单人游戏的内置服务端）
         AutoRegistry.registerVersionedHandler(RegisterDataCodec.class, DATA_TYPES);
         AutoRegistry.registerVersionedHandler(BackendMethod.class, BACKENDS);
+        AutoRegistry.registerVersionedHandler(RegisterBuild.class, BUILDS);
         AutoRegistry.registerVersionedHandler(RegisterDatabase.class, DATABASES);
         AutoRegistry.registerVersionedHandler(RegisterFileMethod.class, DATABASES);
         AutoRegistry.registerVersionedHandler(RegisterWebNodeFactory.class, WEB_NODE_FACTORIES);

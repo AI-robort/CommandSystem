@@ -15,6 +15,7 @@ import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.command_system.CacheFiles;
 import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
@@ -27,6 +28,7 @@ import org.blackhuhu.commandsystem.auto_register.file_web.FileWebImpl;
 import org.blackhuhu.commandsystem.auto_register.lua.LuaRefIndex;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
 import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionClient;
+import org.blackhuhu.commandsystem.subsystem.database.file_source.BuildDocument;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.GameResources;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.PackIndex;
@@ -401,6 +403,14 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
     public <T extends Module> void registerDataGetter(String key, DataGetter.Read<T, DataObject> method) {
         Objects.requireNonNull(method);
         this.<T>register(key, false, (s, a, d) -> CompletableFuture.completedFuture(method.read(s, a)));
+    }
+
+    /** 服务端在提交扫描任务前捕获本端胜出的包内配置类型，不捕获玩家或账号。 */
+    public final Class<? extends BuildDocument> packBuildType() {
+        checkOwner();
+        var children = catalog.files.children.get(ControlPack.KEY);
+        var type = children == null ? null : children.type(Build.KEY);
+        return type == null ? null : type.asSubclass(BuildDocument.class);
     }
 
     /** 注册桥已经合并校验父子路径。此处仅绑定本地方法的接收者，远端请求桩不持有子项。 */

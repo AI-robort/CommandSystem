@@ -1,57 +1,26 @@
 package org.blackhuhu.commandsystem.auto_register.control_pack;
 
-import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.database.DataGetter;
-import org.blackhuhu.commandsystem.api.database.FileSource;
-import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
-import org.blackhuhu.commandsystem.api.database.RegistrationPath;
-import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
-import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.RegisterBuild;
 import org.blackhuhu.commandsystem.api.util.version.Version;
-import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.blackhuhu.commandsystem.util.Side;
 
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.StandardCharsets;
-import java.util.Optional;
-
-/** 两端的入口与普通下属方法走同一棵路径树。扫描只匹配模板，正文按需解码。 */
-public abstract class ControlPackEntries implements Module {
-    @Version("1.0.0")
-    @RegisterFileMethod(parent = ControlPack.KEY, key = "dronePage",
-            side = Side.CLIENT, required = true)
-    public static final class DronePage extends ControlPackEntries {
-        public static final class Layout implements FileRegistration {
-            @Override public RegistrationPath directory(RegistrationPath parent) {
-                return new RegistrationPath(parent, "drone_selector");
-            }
-        }
-
-        @DataGetter(key = "pages/main.html", side = Side.CLIENT)
-        private DataObject page(FileSource.Snapshot file) { return text(file); }
-    }
+/** 分发与准入声明。具体路径由包内 Build 选择，业务构建由对应后端决定。 */
+public final class ControlPackEntries {
+    private ControlPackEntries() {}
 
     @Version("1.0.0")
-    @RegisterFileMethod(parent = ControlPack.KEY, key = "rules", side = Side.SERVER, required = true)
-    public static final class Rules extends ControlPackEntries {
-        @DataGetter(key = "rules.lua", side = Side.SERVER)
-        private DataObject rules(FileSource.Snapshot file) { return text(file); }
-    }
+    @RegisterBuild(key = "lua", side = Side.SERVER, required = true, suffix = "lua", imports = true)
+    public static final class Lua {}
 
-    private static DataObject text(FileSource.Snapshot file) {
-        try {
-            var body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(file.bytes()));
-            return AutoRegistryHandler.createDataObjects().builder().put("body", body.toString()).build();
-        } catch (CharacterCodingException bad) {
-            throw new IllegalArgumentException("控制包入口必须使用 UTF-8", bad);
-        }
-    }
+    @Version("1.0.0")
+    @RegisterBuild(key = "settings", side = Side.COMMON)
+    public static final class Settings {}
 
-    @Override public void init(DataObject data) {}
-    @Override public void saveOnRelease() {}
-    @Override public boolean has(String key, Class<?> type, Class<?>... also) { return false; }
-    @Override public <T> Optional<T> get(String key, Class<T> type, Class<?>... also) { return Optional.empty(); }
-    @Override public boolean release(String key) { return false; }
+    @Version("1.0.0")
+    @RegisterBuild(key = "texture", side = Side.CLIENT)
+    public static final class Texture {}
+
+    @Version("1.0.0")
+    @RegisterBuild(key = "technology", side = Side.COMMON)
+    public static final class Technology {}
 }

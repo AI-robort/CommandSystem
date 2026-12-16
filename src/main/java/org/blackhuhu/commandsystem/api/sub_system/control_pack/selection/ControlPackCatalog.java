@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.api.sub_system.control_pack.selection;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
@@ -16,14 +17,14 @@ import java.util.concurrent.CompletionStage;
  * 连接已验证但尚未建号或选包时也能查看获准的条目。读取目录不加载包内模块或脚本，不改变选包。
  *
  * <p>只有逻辑服务端生成可选包清单，包括单机的集成服务端。启动及数据包重载时，只识别
- * {@code data/<命名空间>/control_pack/packs/<包名>/pack.json} 和
+ * {@code data/<命名空间>/control_pack/packs/<包名>/build.json} 和
  * {@code config/command_system/custom/} 下的直属目录包与 ZIP 包。每个包根仅认自己的清单，
  * 不递归发现子包。共享目录、展示副本、旧目录和客户端 assets 均不参与扫描。
  * 客户端无需安装控制包，不上传本地清单，不能用本地文件覆盖服务端的目录或选择。
  *
  * <p>服务端建索引时按 {@link ServerControlPackCatalog} 检查两端注册入口，只解析包根
- * {@code pack.json} 的正文。{@code control_pack list}、列表同步和滚动只读取已发布的目录快照，
- * 不再探测、枚举或预热 preview/、client/、server/。仅服务端有数据的包默认不进入玩家目录。
+ * {@link Build#FILE_NAME}。列表只公开其中的 manifest 对象。{@code control_pack list}、列表同步和滚动只读取已发布的目录快照，
+ * 不再探测、枚举或预热预览及各分区的业务文件。仅服务端有数据的包默认不进入玩家目录。
  * 可见但不完整的包可以展示清单，{@link Entry#selectable()} 为 false。
  * 清单中的字符串不会触发文件读取或脚本执行。只有 HTML 页面显式发起
  * {@code control_pack detail <pack:string>} 时后端才打开对应预览。正式选择单独使用
@@ -32,7 +33,9 @@ import java.util.concurrent.CompletionStage;
  * <p>客户端每次启动时，从本机模组的默认数据包导出公开文件，在标题页出现前完成。
  * 此步骤不扫描 custom、不发布选包清单。服务端启动及数据包重载成功时，按当前世界生效的
  * 资源再次刷新 {@code config/command_system/builtin/<命名空间>/<包名>/}。
- * 只导出 pack.json 和 client/ 文件，不预读 preview/，也不导出 server/。
+ * 展示副本只包含重新生成的 build.json（manifest、common_build、client_build）
+ * 及经同一分发规则批准的包内文件。保留包根相对路径，不预读预览，不公开私有配置。
+ * 不得通过显示副本的旧版本继续公开已撤销的受管文件。
  * 副本生成失败不影响选包。资源包的清单、正文和枚举始终取自服务端生效的资源，
  * 原件缺失时读取失败，不会查找磁盘副本。
  * 副本仅供玩家查看，正式包的文件、import 和烘焙均不使用副本。
@@ -51,7 +54,8 @@ public interface ControlPackCatalog extends Module {
     /** 相对于本机配置根的可再生展示副本目录。 */
     String BUILTIN_ROOT = "builtin";
 
-    /** 仅在包根识别此文件。 */
+    /** @deprecated 仅供尚未迁移的扫描器使用。接入后只识别 {@link Build#FILE_NAME}，不回退或合并。 */
+    @Deprecated
     String MANIFEST = "pack.json";
 
     /** 同一包名在不同来源或命名空间下各有独立的包键。 */
@@ -74,7 +78,7 @@ public interface ControlPackCatalog extends Module {
      * @param source 真实读取来源
      * @param selectable 服务端按 {@link ServerControlPackCatalog#canSelectForPlayer} 给出的玩家可选状态。
      *                   提交时仍须复核。此值不表示 AI 使用权限
-     * @param manifest 当前版本 pack.json 的完整不可变快照，所有字段对获准查看本条目的玩家可见
+     * @param manifest 当前版本 build.json 中 manifest 对象的完整不可变快照，所有字段对获准查看本条目的玩家可见
      */
     record Entry(String key, Source source, boolean selectable, DataObject manifest) {}
 

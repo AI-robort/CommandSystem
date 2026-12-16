@@ -4,20 +4,15 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
-import org.blackhuhu.commandsystem.api.sub_system.html.HtmlRegistry;
-import org.blackhuhu.commandsystem.api.sub_system.html.file.ScreenPageSource;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
 import org.lwjgl.glfw.GLFW;
 
-import java.util.List;
 
 /** 控制包选择页。一次打开持有一个 GuiVM，缩放窗口时只重新挂接绘制入口。 */
 public final class ControlPackScreen extends Screen {
-    @ScreenPageSource.Register
-    public static final ScreenPageSource PAGE = GuiOpenHandler::page;
-
-    private GuiVM vm;
+    public static final String ENTRY = "selector";
+    private GuiVM.Configured vm;
     private Object binding;
     private boolean openingKeyHeld;
 
@@ -31,8 +26,7 @@ public final class ControlPackScreen extends Screen {
             openingKeyHeld = GuiOpenHandler.keyHeld(minecraft);
             var empty = AutoRegistryHandler.createDataObjects().builder().build();
             var initial = empty.with("shortcut", GuiOpenHandler.OPEN.getTranslatedKeyMessage().getString());
-            var html = empty.with("path", PAGE.entryPath()).with("data", initial);
-            vm = DatabaseNetwork.ClientEvents.gui().create(List.of(HtmlRegistry.KEY), empty.with("html", html));
+            vm = DatabaseNetwork.ClientEvents.gui().create(ENTRY, initial);
         }
         addRenderableOnly(vm);
     }
