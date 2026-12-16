@@ -14,6 +14,7 @@ import org.blackhuhu.commandsystem.subsystem.database.bridge.BridgeFrames;
 import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.module.Module;
@@ -571,6 +572,18 @@ public class BackendRegistryImpl implements BackendRegistry.Networked, CommandWa
         synchronized (root) { watch = subscriptions.get(dirty); }
         if (watch == null || !watch.live()) CommandSubscription.notifyClosed(callback);
         else watch.onClose(callback);
+    }
+
+    /** 建号会关闭匿名期的数据句柄。让仍在监听的本地页面用新帧重新取值，单次指令不重放。 */
+    public void refreshLocalPageWatches() {
+        var localPages = new ArrayList<CommandSubscription>();
+        synchronized (root) {
+            for (var watch : subscriptions.values()) {
+                if (watch != null && !watch.target.proxy() && watch.context instanceof RenderContext.Configured page
+                        && page.scope() == Build.Scope.LOCAL) localPages.add(watch);
+            }
+        }
+        localPages.forEach(CommandSubscription::refreshExpiredHandles);
     }
 
     public void closeFromGui(RenderContext context) {

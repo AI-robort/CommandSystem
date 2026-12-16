@@ -445,7 +445,7 @@ public final class DatabaseClientCheck {
             case HTML -> {
                 if (!html.tick()) return;
                 html.close();
-                dashboard = new DashboardGameCheck(empty, web, DatabaseClientCheck::log);
+                dashboard = new DashboardGameCheck(empty, BuildGameProbe.projectWeb(), DatabaseClientCheck::log);
                 advance(Step.DASHBOARD, "DASHBOARD starting");
             }
             case DASHBOARD -> {

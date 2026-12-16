@@ -3,7 +3,6 @@ package org.blackhuhu.commandsystem.subsystem.backend.build_config;
 import com.mojang.logging.LogUtils;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
@@ -16,19 +15,21 @@ import org.blackhuhu.commandsystem.util.infrastructure.file_watch.FileWatcherImp
 import java.io.IOException;
 import java.util.concurrent.*;
 
-/** 生命周期由宿主驱动。项目配置独立于账户，实际文件持有和烘焙仍绑定当前缓存。 */
+/** 项目文件网由本端持有。控制包只在当前账号及选包授权内访问。 */
 public final class BuildRuntime implements AutoCloseable {
     private final DatabaseRegistryImpl db;
     private final BackendRegistryImpl backend;
     private final Side side;
     private final DataObject initial;
-    /** 服务端主表没有玩家绑定。用既有存储机制隔离项目文件，绝不借用某个在线账号。 */
+    /** 只共享本端的项目文件声明和资源管理器，不挂载正式控制包或玩家存储。 */
     private static final class ProjectFiles extends DatabaseRegistryImpl {
-        private final Storage project = newStorage(DatabasePaths.serverCache().resolve("project"));
+        private final Storage project;
         private volatile boolean closed;
 
-        ProjectFiles(DatabaseRegistryImpl master, DataObject initial) {
+        ProjectFiles(DatabaseRegistryImpl master, DataObject initial, Side side) {
             super(master);
+            var directory = side == Side.SERVER ? DatabasePaths.serverCache() : DatabasePaths.localCache();
+            project = newStorage(directory.resolve("project"));
             project.init(initial);
         }
         @Override protected boolean valid() { return !closed && super.valid(); }
@@ -37,10 +38,9 @@ public final class BuildRuntime implements AutoCloseable {
         @Override public void close() { closed = true; project.close(); }
     }
 
-    private final ProjectFiles serverFiles;
+    private final ProjectFiles projectFiles;
     private final FileWatcherImpl watcher = new FileWatcherImpl();
     private BuildSession project;
-    private volatile Cache cache;
     private BuildTable local;
     private CompletableFuture<BuildTable> loading;
     private boolean pending;
@@ -61,7 +61,7 @@ public final class BuildRuntime implements AutoCloseable {
         this.backend = backend;
         this.side = side;
         this.initial = initial;
-        serverFiles = side == Side.SERVER ? new ProjectFiles(db, initial) : null;
+        projectFiles = new ProjectFiles(db, initial, side);
         try {
             watcher.watch(DatabasePaths.root().resolve(Build.FILE_NAME));
             local = BuildDocument.projectTable(db, null);
@@ -72,14 +72,9 @@ public final class BuildRuntime implements AutoCloseable {
 
     public void tick() {
         if (closed) return;
-        if (serverFiles != null) serverFiles.pollFileChanges();
-        var source = serverFiles == null ? db : serverFiles;
-        var current = source.cache();
-        if (current != cache) {
-            if (project != null) project.close();
-            clearPack();
-            cache = current;
-            project = new BuildSession(side, Build.Scope.LOCAL, current, source, () -> !closed && cache == current);
+        projectFiles.pollFileChanges();
+        if (project == null) {
+            project = new BuildSession(side, Build.Scope.LOCAL, projectFiles.cache(), projectFiles, () -> !closed);
             if (local != null) backend.build(project, local);
         }
         if (!watcher.poll().isEmpty()) pending = true;
@@ -109,9 +104,9 @@ public final class BuildRuntime implements AutoCloseable {
             binding = version;
             if (version != null && packs.snapshot(null).currentKey().isPresent()) {
                 transfer = packs.buildSource();
-                var current = cache;
-                selected = new BuildSession(side, Build.Scope.CONTROL_PACK, cache, client,
-                        () -> !closed && current == cache && version.equals(packs.commandBinding()));
+                var current = client.cache();
+                selected = new BuildSession(side, Build.Scope.CONTROL_PACK, current, client,
+                        () -> !closed && current == client.cache() && version.equals(packs.commandBinding()));
                 changed.markDirty();
             }
         }
@@ -147,11 +142,17 @@ public final class BuildRuntime implements AutoCloseable {
         changed.markClean();
     }
 
+    /** 真实切号和断线撤销页面绑定。首次取得账号没有旧账号需要撤销。 */
+    public void revokeBinding() {
+        clearPack();
+        if (project != null) project.close();
+        project = null;
+    }
+
     @Override public void close() {
         closed = true;
         watcher.close();
-        clearPack();
-        if (project != null) project.close();
-        if (serverFiles != null) serverFiles.close();
+        revokeBinding();
+        projectFiles.close();
     }
 }

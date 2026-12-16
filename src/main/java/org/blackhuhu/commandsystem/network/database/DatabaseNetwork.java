@@ -207,11 +207,16 @@ public final class DatabaseNetwork {
         if (runtime.channel.listener == listener) runtime.channel.receive(payload, message -> {
             if (belongsTo(message, "construction.")) runtime.construction.receive(message);
             else {
+                boolean binding = belongsTo(message, "binding");
                 var previous = runtime.database.accountTag();
+                boolean anonymous = binding && previous == null && runtime.database.packs().commandBinding() != null;
                 runtime.database.receive(message);
-                if (previous != null && !previous.equals(runtime.database.accountTag())) runtime.closeLuaSessions();
-                // Screen.tick 可能先于 ClientTickEvent.Post，换账号后不能再打开上一代的成品。
-                if (belongsTo(message, "binding")) runtime.builds.tick();
+                if (!binding) return;
+                var current = runtime.database.accountTag();
+                if (previous != null && previous != current) runtime.closeLuaSessions();
+                // 本地项目仍属于同一连接。匿名句柄已经撤销，通知原页面重新查询。
+                runtime.builds.tick();
+                if (anonymous && current != null) ((BackendRegistryImpl) runtime.backend).refreshLocalPageWatches();
             }
         });
     }
@@ -416,6 +421,7 @@ public final class DatabaseNetwork {
         }
 
         void closeLuaSessions() {
+            builds.revokeBinding();
             if (lua.executor() instanceof LuaExecutorImpl executor) executor.closeSessions();
         }
 

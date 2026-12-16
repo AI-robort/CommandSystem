@@ -1,9 +1,16 @@
 package org.blackhuhu.commandsystem.auto_register.database.test;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.server.MinecraftServer;
+import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
+import org.blackhuhu.commandsystem.api.sub_system.html.HtmlPage;
+import org.blackhuhu.commandsystem.api.sub_system.html.HtmlRegistry;
+import org.blackhuhu.commandsystem.api.sub_system.html.tree.RenderRoot;
+import org.blackhuhu.commandsystem.api.sub_system.html.tree.page.HtmlLua;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
 import org.blackhuhu.commandsystem.dashboard.ControlPackScreen;
@@ -34,6 +41,12 @@ final class PackGameCheck {
     private CompletableFuture<?> check;
     private UUID account;
     private boolean scrolled, checkedDisabled;
+    private RenderContext context;
+    private HtmlPage page;
+    private HtmlLua lua;
+    private RenderRoot.Identity identity;
+    private ControlPackScreen screen;
+    private int guiId;
 
     private static Path copy() {
         return DatabasePaths.root().resolve("builtin/commandsystem/skyline");
@@ -64,6 +77,13 @@ final class PackGameCheck {
         log.accept("BUILTIN_TITLE manifests=2 nestedClient=true server=false preview=false");
         // 核实集成服务端也会按当前世界的资源重新导出。
         Files.writeString(copy().resolve("build.json"), "{}");
+        // 沿用游戏检查专用的透明层，核对真实 GuiVM 的上下文与页面，不在生产代码暴露测试入口。
+        var entry = root.resolve("custom_gui_setting/gui.json");
+        var gui = JsonParser.parseString(Files.readString(entry)).getAsJsonObject();
+        var monitor = new JsonObject();
+        monitor.addProperty("key", "html-check");
+        gui.getAsJsonArray("layers").add(monitor);
+        Files.writeString(entry, gui.toString());
         if (!CUSTOM) return;
         // 只创建包本身。ridge 刻意缺少服务端入口，用于验证玩家目录的禁用状态。
         for (String name : java.util.List.of("harbor", "ridge", "雪原 补给")) {
@@ -169,9 +189,22 @@ final class PackGameCheck {
                         "预览建立了账号"));
                 log.accept("PACK_DETAIL right=true beforeAccount=true lines=" + probe.lines);
             }
-            case 3 -> click(game, probe, probe.lines.indexOf("选择"));
+            case 3 -> {
+                screen = (ControlPackScreen) game.screen;
+                context = HtmlGameCheck.captured;
+                guiId = context.guiVmId();
+                page = currentPage();
+                try (var tree = page.acquire()) {
+                    var root = tree.current().orElseThrow();
+                    identity = root.identity();
+                    lua = root.lua();
+                }
+                log.accept("PACK_ANONYMOUS gui=" + guiId);
+                click(game, probe, probe.lines.indexOf("选择"));
+            }
             case 4 -> {
                 if (!SECOND.equals(snapshot.currentKey().orElse(null)) || !probe.lines.contains("已选择")) return false;
+                checkContinuity(game);
                 account = DatabaseNetwork.client().accountTag().account();
                 verify(SECOND);
                 if (!CUSTOM) {
@@ -195,18 +228,22 @@ final class PackGameCheck {
             }
             case 5 -> {
                 if (!inDetails(probe, FIRST_NAME) || !probe.lines.contains("选择")) return false;
+                checkContinuity(game);
                 if (!CUSTOM) log.accept("BUILTIN_ACCESS resourceBody=true filesFromResources=true diskFallback=false");
                 require(SECOND.equals(snapshot.currentKey().orElse(null)), "浏览覆盖旧包");
                 click(game, probe, probe.lines.indexOf("选择"));
             }
             case 6 -> {
                 if (!FIRST.equals(snapshot.currentKey().orElse(null)) || !probe.lines.contains("已选择")) return false;
+                checkContinuity(game);
+                log.accept("PACK_CONTINUITY gui=" + guiId + " sameContext=true sameLayer=true sameRoot=true sameLuaRef=true detailWatch=true");
                 verify(FIRST);
                 log.accept("PACK_SWITCH sameAccount=true oldSelectionKeptWhileBrowsing=true");
                 game.screen.onClose();
             }
             case 7 -> {
                 if (game.screen != null) return false;
+                require(!context.isOpen(), "真正关屏后仍保留旧上下文");
                 game.options.guiScale().set(1);
                 game.resizeDisplay();
                 KeyMapping.click(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_H));
@@ -247,6 +284,21 @@ final class PackGameCheck {
         waited = 0;
         step++;
         return false;
+    }
+
+    private HtmlPage currentPage() {
+        return DatabaseNetwork.ClientEvents.gui().get(HtmlRegistry.KEY, HtmlRegistry.class).orElseThrow()
+                .page(context).orElseThrow();
+    }
+
+    private void checkContinuity(Minecraft game) {
+        require(game.screen == screen && context.isOpen() && HtmlGameCheck.captured == context
+                && context.guiVmId() == guiId, "首次选包或换包时重建了 GuiVM");
+        require(currentPage() == page, "选包后替换了原 HTML 层");
+        try (var tree = page.acquire()) {
+            var current = tree.current().orElseThrow();
+            require(current.identity() == identity && current.lua().sharesRefWith(lua), "选包后丢失渲染树身份或 Lua Ref");
+        }
     }
 
     private static boolean onlyScrollClipping(DashboardGameCheck.TextProbe probe) {

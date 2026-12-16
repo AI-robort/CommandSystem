@@ -22,6 +22,9 @@ import java.util.concurrent.*;
 public final class BuildGameProbe implements BuildModule, BackendBinding {
     private static final Set<String> passed = ConcurrentHashMap.newKeySet();
     private Side side;
+    private static volatile FileWeb projectWeb;
+
+    public static FileWeb projectWeb() { return java.util.Objects.requireNonNull(projectWeb); }
 
     public static boolean verified() {
         return passed.containsAll(Set.of("LOCAL/CLIENT", "LOCAL/SERVER", "CONTROL_PACK/CLIENT", "CONTROL_PACK/SERVER"));
@@ -30,6 +33,11 @@ public final class BuildGameProbe implements BuildModule, BackendBinding {
     @Override public void bind(Side side, BackendRegistry owner) { this.side = side; }
 
     @Override public CompletionStage<Void> build(Build build, Cache cache) {
+        if (side == Side.CLIENT && build.scope() == Build.Scope.LOCAL) {
+            var owner = BuildSession.owner(build);
+            projectWeb = owner.database().get(FileWeb.KEY, FileWeb.class).orElseThrow();
+            owner.onClose(() -> projectWeb = null);
+        }
         var setting = build.read("settings", "probe");
         if (setting.isEmpty()) return CompletableFuture.completedFuture(null);
         var entry = setting.get();
