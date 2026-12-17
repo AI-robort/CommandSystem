@@ -42,7 +42,7 @@ public interface CommandFrame extends CommandContext {
     /** 首次失败的非成功状态和可公开说明，内部异常只留在服务端。 */
     record Failure(BackendRegistry.Code code, String message) {}
 
-    /** 本次指令帧的唯一标识，独立于网络请求、订阅和 Lua 调用标识。 */
+    /** 本次指令帧的唯一标识，独立于网络请求和订阅标识。 */
     UUID id();
 
     /** 根帧标识。根帧自身与 id 相同。 */

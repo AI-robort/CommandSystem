@@ -1,4 +1,0 @@
-{
-  "import": { "main": "packs.html" },
-  "layers": [ { "key": "html", "data": { "page": "main" } } ]
-}

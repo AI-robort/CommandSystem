@@ -23,7 +23,7 @@ public final class CommandWire {
         var out = objects.builder().put("session", message.sessionId());
         return switch (message) {
             case Open m -> out.put("op", "open").put("generation", m.generation())
-                    .put("epoch", m.accountEpoch()).put("pack", m.packVersion()).build();
+                    .put("epoch", m.accountEpoch()).build();
             case Catalog m -> {
                 var list = new ArrayList<DataObject>();
                 m.routes().forEach((id, route) -> list.add(objects.builder().put("id", id)
@@ -46,8 +46,8 @@ public final class CommandWire {
         UUID session = data.get("session", UUID.class);
         return switch (data.getString("op")) {
             case "open" -> {
-                require(size(data, 5));
-                yield new Open(session, positive(data, "generation"), number(data, "epoch"), number(data, "pack"));
+                require(size(data, 4));
+                yield new Open(session, positive(data, "generation"), number(data, "epoch"));
             }
             case "catalog" -> {
                 require(size(data, 4));

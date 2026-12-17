@@ -10,14 +10,11 @@ import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.command_system.CacheFiles;
 import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
-import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.auto_register.command_system.CacheFilesImpl;
 import org.blackhuhu.commandsystem.auto_register.command_system.CommandSystemImpl;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.BuildDocument;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
 import org.blackhuhu.commandsystem.util.infrastructure.RegistrationFactory;
@@ -42,7 +39,6 @@ public class FileSystemModule implements CommandSystemFiles {
         Supplier<Class<? extends Module>> implementation;
         Supplier<Class<? extends Module>> cache;
         volatile DataObject initial;
-        volatile BuildDocument projectBuild;
 
         Class<? extends FileSystemModule> implementationType() {
             return implementation == null ? CommandSystemImpl.class : implementation.get().asSubclass(FileSystemModule.class);
@@ -75,11 +71,6 @@ public class FileSystemModule implements CommandSystemFiles {
         // 手工装配的宿主未扫描模组时，仍由内置文件项提供同一份缓存目录声明。
         if (registry.cache == null) registry.directories.add(CacheFilesImpl.ROOT);
         DatabasePaths.initialize(registry.directories);
-        var build = registry.sources.get(Build.KEY);
-        if (build != null) {
-            registry.projectBuild = BuildDocument.project(build.get().asSubclass(BuildDocument.class),
-                    data, registry.projectBuild);
-        }
         registry.initial = Objects.requireNonNull(data);
     }
 
@@ -90,14 +81,12 @@ public class FileSystemModule implements CommandSystemFiles {
 
     @Override public <T> Optional<T> get(String key, Class<T> type, Class<?>... also) {
         if (!has(key, type, also)) return Optional.empty();
-        // 项目根的生命周期独立于账号存储。未选包、未建号的宿主也能完成初始化。
-        if (Build.KEY.equals(key)) return Optional.ofNullable(type.cast(registry.projectBuild));
         return database.load(key, type);
     }
 
     @Override public boolean release(String key) {
         database.checkAccess();
-        return !Build.KEY.equals(key) && registry.sources.containsKey(key) && database.releaseEntry(key);
+        return registry.sources.containsKey(key) && database.releaseEntry(key);
     }
 
     @Override public void saveOnRelease() {
@@ -106,8 +95,7 @@ public class FileSystemModule implements CommandSystemFiles {
     }
 
     @Override public FileRoot fileRoot(String source) {
-        if (!registry.diskRoots.containsKey(source)
-                && !(ControlPack.KEY.equals(source) && has(source, ControlPack.class))) {
+        if (!registry.diskRoots.containsKey(source)) {
             throw new IllegalArgumentException("未知的文件根 " + source);
         }
         Supplier<RootFiles> selected = database.selectedRoot(database.storage(true), source);

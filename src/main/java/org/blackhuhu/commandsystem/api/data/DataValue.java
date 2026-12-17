@@ -3,17 +3,15 @@ package org.blackhuhu.commandsystem.api.data;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
-import org.squiddev.cobalt.LuaValue;
 
 import java.util.Optional;
 
 /**
- * 一个字段的三种表示共享一个生产戳。每种表示独立保存结果和实际采用的消费戳。
+ * 一个字段的两种表示共享一个生产戳。每种表示独立保存结果和实际采用的消费戳。
  * 首次写入只填充来源容器。任一来源提交变更后，只同步该容器的消费戳，
- * 另外两种保留旧戳。消费戳与生产戳相同才可复用。
+ * 另一种保留旧戳。消费戳与生产戳相同才可复用。
  *
  * <p>只在请求的表示缺失或过期时转换。优先使用最新的 Java 值，
- * Lua 和二进制之间经 Java 中转，每步成功后复用中间结果。
  * 转换、查询戳和读取均不推进生产戳，也不通知父对象。失败的步骤不发布结果。
  * 并发转换不能覆盖更新的提交，过期结果不得作为当前版本返回。
  *
@@ -25,8 +23,8 @@ import java.util.Optional;
  * 此类字段的可变内容由发布方隔离，不能通过取出的 Java 引用反向修改已发布数据。
  */
 public interface DataValue {
-    /** 同一字段的三个容器。 */
-    enum Form { JAVA, LUA, BINARY }
+    /** 同一字段的两个容器。 */
+    enum Form { JAVA, BINARY }
 
     /** 取得本次读取的生产戳。已返回的戳不会随下一次修改而改变。 */
     Stamp stamp();
@@ -52,13 +50,6 @@ public interface DataValue {
     void commitJava(Object value);
 
     /**
-     * 提交带确切协议类型的 Lua 数据。只在所属 Ref 的执行片段或安全边界调用。
-     * 复制普通表，不保留脚本可改写的表、闭包、线程或运行时引用。
-     * @throws IllegalArgumentException 类型冲突或值无法作为独立 Lua 数据保存
-     */
-    void commitLua(DataType type, LuaValue value);
-
-    /**
      * 提交已校验来源的二进制内容，不含类型头。复制数组，保留未知类型原文。
      * 结构类型仍受对象协议的深度、元素和长度限制。
      * @throws IllegalArgumentException 类型冲突、内容超限或结构非法
@@ -67,7 +58,7 @@ public interface DataValue {
 
     /**
      * 按需取得当前版本的二进制内容，返回独立副本，不含类型头。
-     * Java 与 Lua 的读取分别见 {@link DataCodecRegistry#toJava} 和 {@link DataCodecRegistry#toLua}。
+     * 读取 Java 值见 {@link DataCodecRegistry#toJava}。
      * @throws IllegalArgumentException 无转换路径、编码失败或内容超限
      */
     byte[] bytes();

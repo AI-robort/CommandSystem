@@ -4,8 +4,6 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
 import org.blackhuhu.commandsystem.api.database.data_base_client.ClientDatabaseRegistry;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
@@ -47,15 +45,6 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
     private final DataObjectCodec objects;
     private final Consumer<DataObject> send;
-    private final ClientPacks packs;
-
-    public ClientPacks packs() { return packs; }
-
-    public CompletionStage<ControlPackPreview> openPreview(String key) {
-        var item = packs.snapshot(null).entries().stream().filter(e -> e.key().equals(key)).findFirst();
-        if (item.isEmpty()) return CompletableFuture.failedFuture(new SecurityException("预览未获授权"));
-        return packs.preview(key).thenApply(transfer -> preview(item.get(), transfer, transfer::live));
-    }
     private final Map<Long, Request> requests = new HashMap<>();
     private final Map<Query, Subscription> byQuery = new HashMap<>();
     private final Map<Long, Subscription> subscriptions = new HashMap<>();
@@ -68,8 +57,6 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     public ClientDatabaseRegistryImpl(DataObjectCodec objects, Consumer<DataObject> send) {
         this.objects = Objects.requireNonNull(objects);
         this.send = Objects.requireNonNull(send);
-        packs = new ClientPacks(objects, send);
-        resources.remote(packs::selected);
     }
 
     /** 建立连接时先隔离尚未选定账号的请求，绑定通知可能早于登录事件。 */
@@ -86,6 +73,12 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     public Tag accountTag() {
         Tag current = tag;
         return current == null || current.account() == null ? null : current;
+    }
+
+    /** 仅向指令连接提供当前已接收的绑定代次。 */
+    public Versions commandBinding() {
+        Tag current = tag;
+        return current == null ? null : new Versions(current.epoch());
     }
 
     @Override
@@ -133,20 +126,9 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         Tag incoming = Tag.from(packet);
         if ("binding".equals(op)) {
             boolean first = tag == null;
-            boolean same = incoming.equals(tag);
-            if (!first && !same && incoming.epoch() <= tag.epoch()) return;
-            long version = packet.values().containsKey("packVersion") ? packet.getLong("packVersion") : 0;
-            if (version < 0) return;
-            String key = incoming.account() != null && packet.values().containsKey(ControlPack.ACCOUNT_FIELD)
-                    ? packet.getString(ControlPack.ACCOUNT_FIELD) : null;
-            packs.bind(incoming, key, version, packet);
-            if (same) {
-                storage(true).selectPack(key, version);
-                return;
-            }
+            if (!first && incoming.epoch() <= tag.epoch()) return;
             Path directory = serverCache == null ? DatabasePaths.localCache() : serverCache;
             resetLocalCache(directory.resolve(incoming.account() == null ? "unbound" : incoming.account().toString()));
-            storage(true).selectPack(key, version);
             tag = incoming;
             if (!first) {
                 reset("账号绑定已切换");
@@ -162,14 +144,6 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             return;
         }
         if (!incoming.equals(tag)) return;
-        if ("pack.result".equals(op)) {
-            packs.result(packet);
-            return;
-        }
-        if (op.startsWith("pack.")) {
-            packs.receive(packet);
-            return;
-        }
         if ("dirty".equals(op)) {
             Subscription sub = subscriptions.get(packet.getLong("subscription"));
             if (sub != null) {
@@ -210,7 +184,6 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
     public synchronized void tick() {
         if (closed) return;
-        packs.tick();
         pollFileChanges();
         long now = System.nanoTime();
         for (Request request : List.copyOf(requests.values())) {
@@ -242,7 +215,6 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     public synchronized void disconnect() {
         if (closed) return;
         disconnected = true;
-        packs.reset();
         boolean connected = tag != null || serverCache != null;
         tag = null;
         serverCache = null;
@@ -256,7 +228,6 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     public synchronized void close() {
         if (closed) return;
         closed = true;
-        packs.reset();
         tag = null;
         reset("数据库连接已关闭");
         super.close();

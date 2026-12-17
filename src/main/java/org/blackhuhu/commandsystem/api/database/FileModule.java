@@ -19,8 +19,8 @@ import java.util.function.Supplier;
  * <p>子模块键用于按根、逻辑端和键选择版本，以及通过 {@link Module#has}、
  * {@link Module#get} 和 {@link Module#release} 访问子项。文件方法使用相对于本根的下属目录
  * 加上 {@link DataGetter#key()}。根本身的目录只用于磁盘定位。
- * 例如子项 {@code ui} 声明目录 {@code pages}，方法模板为 {@code <name>.html}，
- * 可匹配 {@code components:pages/main.html}。注册键 ui 不加入文件路径。
+ * 例如子项 {@code ui} 声明目录 {@code pages}，方法模板为 {@code <name>.txt}，
+ * 可匹配 {@code docs:pages/main.txt}。注册键 ui 不加入文件路径。
  * 未声明目录时继承上级目录，普通业务键不附加目录。
  * 不同根可以使用相同的子模块键和路径。每个根在同一端合并自身及所有胜出子项的声明，
  * 按 {@link DataGetter} 的规则检查冲突。读取、预热、监听和退订共用同一根内相对键。
@@ -31,14 +31,13 @@ import java.util.function.Supplier;
  * {@link Side#CLIENT} 或 {@link Side#SERVER}，可标注 {@link Bake}。
  * 父模块负责定位文件、读取快照并登记监听，子模块的实例方法接收 {@link FileSource.Snapshot}，
  * 无需另行实现 {@link FileSource}。原文仍通过 {@link DatabaseRegistry#readFile} 取得。
- * 控制包的路径树只匹配当前逻辑端已获准的包根相对键。跨端读取不改变处理方法的装配端，
+ * 跨端业务读取不改变文件处理方法的装配端，
  * 客户端处理和预热都不得触发服务端同名方法或取得服务端私有文件。
  *
  * <p>注册表只保存声明。首次访问沿归属链从上到下初始化，父模块初始化失败时不构造子项。
  * 直接取用、读取和烘焙在同一有效范围内共用子模块句柄，多次获取父模块视图不会重建子项。
  * 异步调用结束前整条链保持占用。释放时先保存并释放已加载的子项，再释放父模块。
  * 客户端与服务端独立，服务端不同账号的实例相互隔离。
- * 控制包换包后，旧包的实例和未完成的读取不能用于新包，普通配置不受影响。
  */
 public interface FileModule extends Module, FileSource.Indexed {
     /**
@@ -53,7 +52,7 @@ public interface FileModule extends Module, FileSource.Indexed {
          * 登记期间不调用类型提供方、不构造实例、不读取业务文件。
          *
          * @param key 区分大小写的子模块注册键，不含文件根前缀
-         * @param type 延迟解析的胜出类，不捕获实例、账号或选包
+         * @param type 延迟解析的胜出类，不捕获实例、账号
          * @throws IllegalArgumentException 键为空白、含冒号或在本端的当前根下重复登记
          * @throws IllegalStateException 装配已结束
          */

@@ -118,7 +118,7 @@ final class StorageSlot extends ModuleChain {
         StorageSlot child;
         synchronized (treeLock) {
             if (generation != selected || !selected.live()) throw new SecurityException("文件根已切换");
-            if (!selected.available()) throw new IllegalStateException("当前没有选中的控制包");
+            if (!selected.available()) throw new IllegalStateException("当前文件根已失效");
             child = children.computeIfAbsent(chain.get(depth), key -> new StorageSlot(this, key, selected));
         }
         if (depth + 1 == chain.size()) return call.apply(child);
@@ -209,7 +209,7 @@ final class StorageSlot extends ModuleChain {
         synchronized (treeLock) {
             boolean firstLoad = loaded != instance;
             if (!firstLoad && (generation == null || generation == root.get())) return;
-            // 主表的声明实例没有文件权限。给本轮预热固定一个根，避免换包后继续扫描新目录。
+            // 主表的声明实例没有文件权限。给本轮预热固定一个根，避免存储重置后继续扫描新目录。
             selected = methods != null || instance instanceof FileDatabase ? root.get() : null;
             retired = generation != selected ? discardChildren() : Set.of();
             generation = selected;

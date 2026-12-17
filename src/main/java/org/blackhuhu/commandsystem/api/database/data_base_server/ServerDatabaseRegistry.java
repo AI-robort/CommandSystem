@@ -4,9 +4,6 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 
 import java.util.Optional;
 import java.util.UUID;
@@ -17,7 +14,7 @@ import java.util.UUID;
  * 一个玩家同一时刻只选中一个账号。切号后，原账号仍可按账号 UUID 查询。
  * 账号 UUID 由服务端分配，玩家 UUID 取自已验证的会话，两者均不使用 {@link DataObject#revision()}。
  * 接收账号资料时隔离输入，查询返回的字段和嵌套内容只读。通过字段提交或原地修改输入
- * 都不能改变已发布的账号、绑定和选包。账号更新只经下述授权写入入口。
+ * 都不能改变已发布的账号和绑定。账号更新只经下述授权写入入口。
  *
  * <p>服务端主表按注册键保存存储类型的延迟解析入口及 {@link Bake} 方法声明，
  * 按完整读取键保存未绑定的数据获取方法。主表初始化不创建账号库或执行账号烘焙。
@@ -30,15 +27,11 @@ import java.util.UUID;
  * <p>宿主按已验证的调用来源绑定本次访问的账号。模块访问、{@link #cache()}、文件和业务读取
  * 都限定在该账号内。同一账号、同一存储键的并发首次访问共享一个句柄。
  * 客户端发起的业务读取和监听只允许命中 COMMON 入口，交付结果前按账号过滤字段。
- * 控制包请求仅通过 {@link ControlPackTransfer} 读取当前已选包中获准的客户端与公共文件图。
- * 详情读取限于获准预览的包的 preview/。不得向本地 {@code readFile} 透传客户端完整键。
  * 服务端网络接收方作为本地调用者，在订阅有效期间持有该订阅的本地脏标记。发送变更信号前复核
  * 账号绑定和权限，取消订阅、绑定失效或断连时停止转发并释放该标记。
  * 账号解析、鉴权和存储实例选择均由服务端注册表完成。读取函数只在选定的实例上执行，
  * 接收原始业务参数和可选脏标记。注册表不向读取函数注入账号，也不向业务参数写入账号资料。
  * 业务参数不能选择账号。无有效绑定时拒绝账号存储访问，不回退到其他账号或全局实例。
- * 宿主可按已验证的玩家连接发布清单。查看清单不授予文件权限。显式详情请求另行复核
- * 目标包的可见性与预览权限，允许在建号前查看。两者均不访问账号存储或改变当前选择。
  * 跨线程调用保留原绑定，交付结果和提交写入时复核其有效性。不得跨绑定缓存取得的实例。
  *
  * <p>显式指定 UUID 的方法仅供获准的服务端管理逻辑使用，不注册为读取入口或客户端请求桩。
@@ -46,15 +39,6 @@ import java.util.UUID;
  * 取得入口不会创建账号存储或加载模块。绑定失效后，旧入口不能继续访问或跟随玩家切换账号。
  */
 public interface ServerDatabaseRegistry extends DatabaseRegistry {
-    /** 仅服务端数据库宿主持有此入口。玩家绑定、账号存储视图和跨端查询均不授予目录管理权限。 */
-    interface Host extends ServerDatabaseRegistry {
-        /**
-         * 返回本服务端的资格查询入口。可在玩家首次建号前使用，目录未就绪时拒绝选择。
-         * @throws SecurityException 从玩家绑定或受限存储视图请求宿主入口
-         */
-        ServerControlPackCatalog controlPacks();
-    }
-
     /** 账号快照中存放账号 UUID 的字段名。 */
     String ACCOUNT_ID = "accountId";
 
@@ -66,22 +50,6 @@ public interface ServerDatabaseRegistry extends DatabaseRegistry {
      * @throws SecurityException 没有有效账号绑定或无权读取
      */
     DataObject account();
-
-    /**
-     * 服务端后端通过宿主注入的当前玩家绑定切换控制包，只更新本账号的
-     * {@link ControlPack#ACCOUNT_FIELD}。
-     * 保留其他账号字段，变更随账号存档，并通知客户端切换根。重复选择相同包不换代。
-     * 只有服务端安装和发现包。玩家选包指令在建号前以及提交选择时，使用真实连接和当前目录
-     * 按 {@link ServerControlPackCatalog#canSelectForPlayer} 复核资格，直接调用也遵守同一限制。
-     * 不接受客户端传回的资格或 AI 身份。拒绝时不新建账号，不修改旧选择、文件根和订阅。
-     * 切换后废弃旧的公开文件入口、在途请求和订阅，客户端无需预装文件。
-     *
-     * @param key 选包目录的 custom:包名 或 resource:命名空间:包名。旧单段磁盘包名和
-     *            builtin:模组ID:包名仅供服务端兼容已有绑定。包名不能含目录，传 null 清除选择
-     * @throws IllegalArgumentException 非法包键或路径
-     * @throws SecurityException 当前绑定无效、未选账号、只有读取权限，或目标包不允许当前玩家选择
-     */
-    void selectControlPack(String key);
 
     /**
      * 供获准的服务端账号管理逻辑按 UUID 查找账号，不改变当前调用的绑定。
@@ -124,8 +92,6 @@ public interface ServerDatabaseRegistry extends DatabaseRegistry {
      * 玩家首次建号时同时建立两条索引。已有当前账号时，新建其他账号只增加账号索引，
      * 由 Backend 通过 {@link #bindAccount(UUID, UUID)} 显式切换。
      * 更新当前账号时原子替换两个索引中的快照，更新非当前账号时只替换账号索引。
-     * 新建或修改玩家选包字段须执行与 {@link #selectControlPack} 相同的资格检查。
-     * 从存档恢复的历史包键只作记录，未经当前目录复核不得开通正式包访问。
      * 失败时两条索引均保持原状。更新资料不改变绑定版本，也不替换账号存储。
      *
      * @param accountId 服务端确认的目标账号 UUID

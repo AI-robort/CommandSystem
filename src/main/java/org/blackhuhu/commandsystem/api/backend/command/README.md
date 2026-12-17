@@ -11,7 +11,7 @@
 
 ## 执行边界
 
-- 运行中的逻辑服务端通过 [ServerBackend](../../../subsystem/backend/command/ServerBackend.java) 接收宿主签发的来源。服务端 Lua 使用会话创建时的连接和账号视图。每服最多保留 1024 个排队或等待回执的请求，每刻处理至多 64 个根请求，在完整请求之间检查 2 毫秒预算。
+- 运行中的逻辑服务端通过 [ServerBackend](../../../subsystem/backend/command/ServerBackend.java) 接收宿主签发的来源。每服最多保留 1024 个排队或等待回执的请求，每刻处理至多 64 个根请求，在完整请求之间检查 2 毫秒预算。
 - 内部调用使用同端同步方法，根帧深度为零，最大深度 32，整棵调用树共用 1024 次子调用预算。并行模式下分支使用同一基线，并在主线程按输入顺序合并，不在工作线程并发访问世界。
 - [DataHandleCheck](../../../../../../../../test/java/org/blackhuhu/commandsystem/api/DataHandleCheck.java) 验证授权筛选、旧桥失效、监听与关闭、串并行子调用、提交后动作和故障恢复。可用 `gradle --offline --no-configuration-cache dataHandleCheck` 单独运行。
 
@@ -28,4 +28,4 @@
 
 不允许跳过存储故障、分支数据冲突、根来源失效或预算耗尽。若提交时已合并结果依赖的授权丢失，整批停止发布，避免父帧使用无效的计算结果。只有根帧可以通过 `afterCommit` 等待提交后的动作。
 
-Minecraft 世界访问和提交留在所属端主线程。客户端与服务端各持有一个独立的 Cobalt 核心，每端继续使用多个工作线程执行 Lua 调用帧。调用来源跟随逻辑帧，不能依赖当前工作线程确定。
+Minecraft 世界访问和提交留在所属端主线程。调用来源跟随逻辑帧，不能依赖当前工作线程确定。

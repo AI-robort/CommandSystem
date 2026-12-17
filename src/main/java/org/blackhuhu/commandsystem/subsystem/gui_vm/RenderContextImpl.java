@@ -13,25 +13,13 @@ import java.util.Set;
 import java.util.concurrent.CompletionStage;
 
 /** 回调只持有本次身份和层键快照，不引用界面、层实例或当前屏幕。 */
-public class RenderContextImpl implements RenderContext, CommandWatch {
-    private final int id;
+final class RenderContextImpl implements RenderContext, CommandWatch {
+    private final int id = MarkPool.next(this);
     private final BackendRegistryImpl backend;
     private volatile Set<String> installed;
 
     RenderContextImpl(BackendRegistryImpl backend) {
         this.backend = backend;
-        id = MarkPool.next(this);
-    }
-
-    RenderContextImpl(RenderContextImpl parent) {
-        backend = parent.backend;
-        id = parent.id;
-    }
-
-    /** 只允许已发布的同一界面上下文取得目标层。候选层使用隔离视图。 */
-    public static RenderContext owner(RenderContext source, String key) {
-        if (source instanceof ConfiguredVM.LayerContext scoped) return scoped.lookup(key);
-        return source;
     }
 
     synchronized void open(Set<String> keys) {

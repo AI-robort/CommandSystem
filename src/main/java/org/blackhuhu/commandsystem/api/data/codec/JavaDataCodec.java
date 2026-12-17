@@ -4,7 +4,7 @@ package org.blackhuhu.commandsystem.api.data.codec;
  * 一种类型和版本的 Java 编解码器，允许单独注册。
  * 实现可并发调用，不得保留调用方的可变数据或跨请求共享可变临时状态。
  * 同一版本应稳定编码同一内容。仅在二进制与 Java 之间实际转换时调用。
- * 本地写入不要求提供本接口，也不以编码代替复制。Lua 转换独立注册 {@link LuaDataCodec}。
+ * 本地写入不要求提供本接口，也不以编码代替复制。
  * 不支持的输入、截断、尾随字节及超限内容以 IllegalArgumentException 拒绝。
  */
 public interface JavaDataCodec<J> {

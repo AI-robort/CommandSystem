@@ -4,11 +4,7 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
-import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
-import org.squiddev.cobalt.LuaTable;
-import org.squiddev.cobalt.LuaValue;
-import org.squiddev.cobalt.ValueFactory;
 
 import java.util.ConcurrentModificationException;
 import java.util.List;
@@ -35,14 +31,6 @@ public final class ValueVersionCheck {
         public Class<Position> javaType() { return Position.class; }
         public byte[] encodeJava(Position value) { writes.incrementAndGet(); return new byte[]{(byte)value.x}; }
         public Position decodeJava(byte[] bytes) { reads.incrementAndGet(); return new Position(bytes[0]); }
-    }
-
-    private static final class Script implements LuaDataCodec<Position> {
-        final AtomicInteger writes = new AtomicInteger();
-        final AtomicInteger reads = new AtomicInteger();
-        public Class<Position> javaType() { return Position.class; }
-        public LuaValue toLua(Position value) { writes.incrementAndGet(); return ValueFactory.valueOf(value.x); }
-        public Position fromLua(LuaValue value) { reads.incrementAndGet(); return new Position(value.toInteger()); }
     }
 
     public static void run() throws Exception {
@@ -81,7 +69,6 @@ public final class ValueVersionCheck {
         check(same.same(sibling.stamp()) && root.get("a.pos").orElseThrow().snapshotStamp(BINARY).isEmpty(), "eager conversion");
         check(base.diff(root).getObject("set").values().size() == 3, "missed shared or list parent");
         fail(IllegalArgumentException.class, () -> objects.encode(root));
-        fail(IllegalArgumentException.class, () -> objects.registry().toLua(child.get("pos").orElseThrow()));
         var nested = root.get("a").orElseThrow();
         fail(IllegalArgumentException.class, () -> nested.commitJava(root));
         var list = root.get("list").orElseThrow();
@@ -106,30 +93,25 @@ public final class ValueVersionCheck {
     private static void conversions() throws Exception {
         var registry = new DataCodecRegistryImpl();
         var wire = new Wire();
-        var script = new Script();
         registry.registerJava(TYPE, wire);
-        registry.registerLua(TYPE, script);
         registry.freeze();
         var pos = new Position(1);
         var field = registry.fromJava(pos);
         var first = field.stamp();
-        check(field.snapshotStamp(LUA).isEmpty() && field.snapshotStamp(BINARY).isEmpty(), "preheated");
-        check(registry.toLua(field).toInteger() == 1 && field.bytes()[0] == 1, "initial conversion");
+        check(field.snapshotStamp(BINARY).isEmpty(), "preheated");
+        check(field.bytes()[0] == 1, "initial conversion");
         pos.x = 2;
         field.commitJava(pos);
-        check(first.same(field.snapshotStamp(LUA).orElseThrow()) && first.same(field.snapshotStamp(BINARY).orElseThrow()),
+        check(first.same(field.snapshotStamp(BINARY).orElseThrow()),
                 "commit overwrote consumer stamps");
-        check(registry.toLua(field).toInteger() == 2 && script.writes.get() == 2 && wire.writes.get() == 1, "independent consumers");
-        field.commitLua(TYPE, ValueFactory.valueOf(3));
         var changed = field.stamp();
-        check(field.bytes()[0] == 3 && field.bytes()[0] == 3 && script.reads.get() == 1 && wire.writes.get() == 2,
-                "Lua to Java to binary");
+        check(field.bytes()[0] == 2 && field.bytes()[0] == 2 && wire.writes.get() == 2,
+                "binary snapshot was not refreshed or reused");
         for (var form : DataValue.Form.values())
             check(changed.same(field.snapshotStamp(form).orElseThrow()), "missing intermediate stamp " + form);
         var incoming = new byte[]{4};
         field.commitBytes(TYPE, incoming);
         incoming[0] = 5;
-        check(registry.toLua(field).toInteger() == 4 && wire.reads.get() == 1, "binary to Lua");
         check(registry.toJava(field, Position.class).x == 4 && wire.reads.get() == 1, "intermediate cache");
 
         var builder = registry.codec().builder();
@@ -144,25 +126,11 @@ public final class ValueVersionCheck {
                 "unchanged fields encoded twice");
 
         var builtins = DataObjectTypeRegister.builtins().create().registry();
-        var nil = builtins.fromLua(DataTypes.NULL, org.squiddev.cobalt.Constants.NIL);
+        var nil = builtins.fromBytes(DataTypes.NULL, new byte[0]);
         check(nil.isNull() && nil.bytes().length == 0, "explicit nil");
-        var table = new LuaTable();
-        table.rawset(1, ValueFactory.valueOf("x"));
-        var lua = builtins.fromLua(DataTypes.LIST, table);
-        table.rawset(1, ValueFactory.valueOf("y"));
-        ((LuaTable) builtins.toLua(lua)).rawset(1, ValueFactory.valueOf("z"));
-        check(((LuaTable) builtins.toLua(lua)).rawget(1).toString().equals("x"), "Lua table leaked");
-        var holder = builtins.codec().builder().put("list", lua).build();
-        check(lua.snapshotStamp(JAVA).isEmpty(), "eager Lua container decode");
-        var stamp = holder.stamp();
-        holder.getList("list").getFirst().commitJava("new");
-        check(!stamp.same(holder.stamp()) && ((LuaTable) builtins.toLua(lua)).rawget(1).toString().equals("new"),
-                "Lua children detached after lazy decode");
         var only = new DataCodecRegistryImpl();
-        only.registerLua(TYPE, script);
         only.freeze();
         var partial = only.fromJava(pos);
-        check(only.toLua(partial).toInteger() == 2, "standalone Lua codec");
         fail(IllegalArgumentException.class, partial::bytes);
         check(partial.snapshotStamp(BINARY).isEmpty(), "failed conversion changed stamp");
     }

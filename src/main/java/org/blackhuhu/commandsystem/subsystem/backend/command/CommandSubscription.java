@@ -64,14 +64,6 @@ final class CommandSubscription {
         handles = closed ? List.of() : next;
     }
 
-    void refreshExpiredHandles() {
-        synchronized (this) {
-            if (!active || closed || handles.stream().noneMatch(DataHandle::isClosed)) return;
-            replaceHandles(List.of());
-        }
-        link.source().markDirty();
-    }
-
     void activate() {
         active = true;
         link.activate();

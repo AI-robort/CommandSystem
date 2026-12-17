@@ -22,12 +22,11 @@ public sealed interface CommandMessage {
      * 服务端向客户端开启会话。只接受当前真实连接上更新的一代，重复消息不得清空在途请求。
      * 双方先核对本地数据库已确认的绑定，再交换清单。尚未建号可有会话，但无账号访问权。
      *
-     * @param sessionId 新会话的唯一标识，重连、切号或切包后更换
+     * @param sessionId 新会话的唯一标识，重连或切换账号后更换
      * @param generation 本连接内递增的会话代次
      * @param accountEpoch 服务端账号绑定代次，未建号时为零
-     * @param packVersion 服务端确认的选包版本
      */
-    record Open(UUID sessionId, long generation, long accountEpoch, long packVersion) implements CommandMessage {}
+    record Open(UUID sessionId, long generation, long accountEpoch) implements CommandMessage {}
 
     /**
      * 执行端发布本端允许对方发起的完整清单。仅接受当前会话内更新的版本。

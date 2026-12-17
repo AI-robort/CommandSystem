@@ -1,28 +1,23 @@
 package org.blackhuhu.commandsystem.api.database;
 
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 
 import java.util.concurrent.CompletionStage;
 
 /**
  * 数据库与文件来源共用的异步读取接口。调用方给 {@link DatabaseRegistry} 传入完整读取键。
- * 数据库按前缀找到所属系统的 {@link DataGetter.File}。例如 {@code controlPack:pages/main.html}
- * 向来源传入内部键 {@code pages/main.html} 和原脏标记。未知或不支持文件读取的来源直接拒绝。
+ * 数据库按前缀找到所属系统的 {@link DataGetter.File}。例如 {@code docs:pages/main.txt}
+ * 向来源传入内部键 {@code pages/main.txt} 和原脏标记。未知或不支持文件读取的来源直接拒绝。
  * 普通磁盘来源覆盖本系统目录下各层的全部普通文件，无需逐个注册文件或后缀。
  * 读取、烘焙和解除监听使用相同的来源，均不回退到项目根。
- * 正式选包和详情预览各自通过独立授权的 {@link ControlPackTransfer} 获取文件，单机亦如此。
- * 两个范围不得共用文件身份、缓存来源或监听。预览只在打开详情后按需读取，不参加自动预热。
  *
  * <p>来源先校验路径和适用的绑定，再通过 {@link DatabaseRegistry#cache()} 读取。
  * 不得通过绝对路径、父目录或符号链接越出对应的实际根。
- * 选包、预览与模组资源使用各自的来源，不因本地存在同名文件而改变。
  * 同一来源、同一有效绑定下的同一文件复用一个 {@link Cache.Source}，与入口写法无关。
  * 文件读取和烘焙均不阻塞调用线程。交付前再次核对绑定和版本。
  *
  * <p>读取和烘焙在本端沿途原样传递 {@link DirtyMarkTransfer}，直到负责订阅的文件来源。
- * 跨端仅关联订阅标识，实际文件由服务端监听。客户端先使相关版本失效，再置脏本地原标记。
  * 调用方强持有标记，监听者仅弱引用，按绑定、实际文件和标记对象身份去重。
  * 命中缓存、合并并发请求或标记已经为脏时，仍须为每个调用方登记监听。
  * 监听覆盖所交付版本之后的变化。失败不新增监听，也不撤销已有监听。
@@ -42,11 +37,9 @@ public interface FileSource {
      * 可以列出文件的来源。数据库在后台按实例枚举，预热与读取共用 {@link DataGetter#key()} 的匹配规则。
      * 内建目录来源按预热模板选择要进入的目录。仅提供完整列表的来源按同一棵树逐项匹配。
      * 不提供列表的来源仍可按需读取和烘焙。枚举不加载正文、不注册逐文件监听。
-     * 客户端控制包只枚举已同步的公开相对键，不同步等待网络。需要取得完整目录时
-     * 使用 {@link FileRoot#files()}，预热也须等本次授权目录异步就绪。
      */
     interface Indexed extends FileSource {
-        /** 当前绑定可读取的规范内部文件键快照。未选包时返回空集合。 */
+        /** 当前绑定可读取的规范内部文件键快照。 */
         Iterable<String> fileKeys();
     }
 
@@ -82,7 +75,7 @@ public interface FileSource {
     /** 一次成功读取的不可变快照。后续文件修改不会改变已取得的内容或版本。 */
     interface Snapshot {
         /**
-         * 同一来源和实际包根下的同一规范文件在其生命周期内复用同一个身份对象，
+         * 同一来源和文件根下的同一规范文件在其生命周期内复用同一个身份对象，
          * 不同入口别名也复用。不同实际文件或文件生命周期不能共用身份。
          * 节点通过对象身份区分文件，再比较文件戳。该身份不作为持久缓存键。
          *
@@ -93,7 +86,7 @@ public interface FileSource {
         /**
          * 本次字节对应的不可变文件戳。来源必须在同一文件生命周期内为同版内容提供同版戳，
          * 文件更新后提供新戳。不得返回后续会被原地修改的生产戳。
-         * 只在相同来源、实际包根和文件身份下用 {@link Stamp#same} 判断同版。
+         * 只在相同来源、文件根和文件身份下用 {@link Stamp#same} 判断同版。
          */
         Stamp stamp();
 

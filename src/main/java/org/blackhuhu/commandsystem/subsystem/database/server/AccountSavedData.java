@@ -72,7 +72,7 @@ public final class AccountSavedData extends SavedData {
             UUID id = entry.getUUID("id");
             if (target.account(id).isPresent()) throw new IllegalArgumentException("存档存在重复账号 " + id);
             var account = objects.decode(entry.getByteArray("snapshot"));
-            target.restoreAccount(id, account);
+            target.putAccount(id, account);
             for (String key : entry.getAllKeys()) {
                 if ("id".equals(key) || "snapshot".equals(key) || "selected".equals(key)) continue;
                 extensions.computeIfAbsent(id, ignored -> new CompoundTag()).put(key, entry.get(key).copy());

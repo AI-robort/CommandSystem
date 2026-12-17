@@ -14,9 +14,9 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
 public @interface RegisterRenderLayer {
-    /** 供层列表或 GUI 入口的 layers 数组选择的非空白注册键。 */
+    /** 供 {@link GuiRegistry#create} 选择的非空白渲染层键。 */
     String key();
 
-    /** 数值小的层先构造、先绘制。值相同时保留本次层列表或 JSON 数组中的顺序。 */
+    /** 数值小的层先构造、先绘制。值相同时按本次 {@link GuiRegistry#create} 传入的顺序排列。 */
     int order();
 }

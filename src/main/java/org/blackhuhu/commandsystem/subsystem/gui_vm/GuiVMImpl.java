@@ -11,11 +11,11 @@ import org.blackhuhu.commandsystem.subsystem.gui_vm.input.KeyBindings;
 import java.util.List;
 
 /** 一次创建对应一个实例。层列表由注册表按绘制顺序移交，正常运行期间不再修改。 */
-class GuiVMImpl implements GuiVM {
-    final GuiRegistryImpl owner;
-    final RenderContextImpl context;
-    final List<RenderLayer> layers;
-    final GuiKeys keys;
+final class GuiVMImpl implements GuiVM {
+    private final GuiRegistryImpl owner;
+    private final RenderContextImpl context;
+    private final List<RenderLayer> layers;
+    private final GuiKeys keys;
     private boolean focused;
 
     GuiVMImpl(GuiRegistryImpl owner, RenderContextImpl context, List<RenderLayer> layers, KeyBindings bindings) {
@@ -38,7 +38,7 @@ class GuiVMImpl implements GuiVM {
     }
 
     /** 每个事件只选一次目标。即使该层未消费事件，也不继续向下查找。 */
-    final RenderLayer inputTarget() {
+    private RenderLayer inputTarget() {
         RenderSystem.assertOnRenderThread();
         if (!context.isOpen()) return null;
         for (int i = layers.size() - 1; i >= 0; i--) {

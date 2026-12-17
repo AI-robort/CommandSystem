@@ -13,7 +13,7 @@ import java.util.function.UnaryOperator;
 
 /** 每个 GuiVM 一个输入会话。即使没有绑定表，层也只接收打包后的输入帧。 */
 public final class GuiKeys {
-    private KeyBindings bindings;
+    private final KeyBindings bindings;
     private final GuiInputSession actions = new GuiInputSession();
     private final Map<String, GuiFrameSnapshot.Start> pressed = new LinkedHashMap<>();
     private final Set<String> cancelled = new HashSet<>();
@@ -72,11 +72,6 @@ public final class GuiKeys {
         if (closed || layer == null) return false;
         if (active == null) active = new Activation(layer);
         return true;
-    }
-
-    public void rebind(KeyBindings next) {
-        cancel();
-        bindings = next;
     }
 
     public void close() {

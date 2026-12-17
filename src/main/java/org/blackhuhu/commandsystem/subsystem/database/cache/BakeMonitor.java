@@ -135,7 +135,7 @@ public final class BakeMonitor {
         if (active.isEmpty()) finished = 0;
     }
 
-    /** 换包时立即撤下失效任务。有效性检查可能进入宿主锁，必须在进度锁外完成。 */
+    /** 存储失效时立即撤下相关任务。有效性检查可能进入宿主锁，必须在进度锁外完成。 */
     public void invalidate() {
         List<Batch> copy;
         synchronized (this) { copy = List.copyOf(active); }

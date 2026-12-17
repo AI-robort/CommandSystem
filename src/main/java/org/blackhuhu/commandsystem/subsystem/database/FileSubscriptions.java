@@ -2,7 +2,6 @@ package org.blackhuhu.commandsystem.subsystem.database;
 
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
-import org.blackhuhu.commandsystem.util.file_web.FileWebRuntime;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -30,7 +29,6 @@ final class FileSubscriptions {
         FileSource.Identity identity;
         // 原文与处理结果共用监听，分别记录交付进度。
         final Map<String, Long> delivered = new HashMap<>();
-        Graph deliveredGraph;
 
         Watch(FileSource source, BooleanSupplier valid) {
             this.source = source;
@@ -38,52 +36,9 @@ final class FileSubscriptions {
         }
     }
 
-    /** 同一代次也可能发生多轮刷新。较早的异步结果不能替新一轮确认。 */
-    private final class Graph implements FileWebRuntime.Graph {
-        final WeakReference<DirtyMarkTransfer> mark;
-        final BooleanSupplier valid;
-        final long generation;
-        int pending;
-        boolean delivered;
-        boolean failed;
-        boolean published;
-
-        Graph(DirtyMarkTransfer dirty, BooleanSupplier valid) {
-            mark = new WeakReference<>(dirty);
-            this.valid = valid;
-            generation = DirtyMarkTransfer.Link.generation(dirty);
-        }
-
-        @Override
-        public boolean current() {
-            synchronized (FileSubscriptions.this) {
-                DirtyMarkTransfer dirty = mark.get();
-                return dirty != null && graphs.get(dirty) == this && valid.getAsBoolean()
-                        && generation == DirtyMarkTransfer.Link.generation(dirty);
-            }
-        }
-
-        @Override
-        public boolean published() {
-            synchronized (FileSubscriptions.this) {
-                if (pending != 0 || !delivered || failed || !current()) return false;
-                published = true;
-                return true;
-            }
-        }
-    }
-
-    private record Read(Watch watch, Graph graph, long generation, String processor) {}
+    private record Read(Watch watch, long generation, String processor) {}
 
     private final Map<DirtyMarkTransfer, Map<String, Watch>> groups = new WeakHashMap<>();
-    private final Map<DirtyMarkTransfer, Graph> graphs = new WeakHashMap<>();
-
-    synchronized FileWebRuntime.Graph beginGraph(DirtyMarkTransfer dirty, BooleanSupplier valid) {
-        if (!valid.getAsBoolean()) throw new SecurityException("文件根已切换");
-        Graph graph = new Graph(dirty, valid);
-        graphs.put(dirty, graph);
-        return graph;
-    }
 
     <S, T> CompletionStage<T> read(String key, String processor, DirtyMarkTransfer dirty, BooleanSupplier valid,
                                    FileSource source, BooleanSupplier cancelled, Supplier<CompletionStage<S>> call,
@@ -127,9 +82,7 @@ final class FileSubscriptions {
             group.put(key, watch);
         }
         watch.pending++;
-        Graph graph = graphs.get(dirty);
-        if (graph != null) graph.pending++;
-        return new Read(watch, graph, DirtyMarkTransfer.Link.generation(dirty), processor);
+        return new Read(watch, DirtyMarkTransfer.Link.generation(dirty), processor);
     }
 
     private void finish(String key, DirtyMarkTransfer dirty, Read read, Object value, boolean success) {
@@ -137,31 +90,21 @@ final class FileSubscriptions {
         synchronized (this) {
             Map<String, Watch> group = groups.get(dirty);
             boolean attached = group != null && group.get(key) == watch;
-            if (read.graph != null) {
-                read.graph.pending--;
-                if (attached && success) read.graph.delivered = true;
-                else read.graph.failed = true;
-            }
             if (!attached) return;
             watch.pending--;
-            if (graphs.get(dirty) == read.graph) {
-                // 失败保留已有监听，但本次不能拿上次交付的版本来置净。
-                watch.lastFailed = !success;
-                if (success) {
-                    if (value instanceof FileSource.Snapshot file) watch.identity = file.identity();
-                    watch.delivered.put(read.processor, read.generation);
-                } else {
-                    // 首次失败的读取没有加入订阅，不能阻止已有订阅下一轮的确认。
-                    watch.delivered.replace(read.processor, -1L);
-                }
-                watch.deliveredGraph = read.graph;
+            // 失败保留已有监听，但本次不能拿上次交付的版本来置净。
+            watch.lastFailed = !success;
+            if (success) {
+                if (value instanceof FileSource.Snapshot file) watch.identity = file.identity();
+                watch.delivered.put(read.processor, read.generation);
+            } else {
+                // 首次失败的读取没有加入订阅，不能阻止已有订阅下一轮的确认。
+                watch.delivered.replace(read.processor, -1L);
             }
             if (watch.pending != 0 || !watch.delivered.isEmpty()) return;
             group.remove(key);
             if (group.isEmpty()) {
                 groups.remove(dirty);
-                // 首次读取即失败时没有根订阅，原标记应可重新用于普通读取。
-                graphs.remove(dirty, read.graph);
             }
         }
         detach(watch, internal(key), dirty);
@@ -170,12 +113,9 @@ final class FileSubscriptions {
     synchronized boolean confirm(DirtyMarkTransfer dirty) {
         Map<String, Watch> group = groups.get(dirty);
         if (group == null || group.isEmpty()) return false;
-        Graph graph = graphs.get(dirty);
         long generation = DirtyMarkTransfer.Link.generation(dirty);
-        // 先前已取消的轮次可以仍在等待底层文件。它不能阻止本轮确认，也不能改写本轮交付。
-        if (graph != null && (!graph.published || graph.pending != 0 || graph.failed || !graph.current())) return false;
         for (Watch watch : group.values()) {
-            if ((graph == null && watch.pending != 0) || watch.lastFailed || watch.deliveredGraph != graph
+            if (watch.pending != 0 || watch.lastFailed
                     || !watch.valid.getAsBoolean()) return false;
             for (long delivered : watch.delivered.values()) if (delivered != generation) return false;
         }
@@ -198,7 +138,6 @@ final class FileSubscriptions {
             if (!valid.getAsBoolean()) return;
             Map<String, Watch> group = groups.get(dirty);
             if (group == null) {
-                graphs.remove(dirty);
                 return;
             }
             if ((watch = group.remove(key)) == null) return;
@@ -210,7 +149,6 @@ final class FileSubscriptions {
             }
             if (group.isEmpty()) {
                 groups.remove(dirty);
-                graphs.remove(dirty);
             }
         }
         watch.source.unwatchFile(internal(key), dirty);
@@ -220,7 +158,6 @@ final class FileSubscriptions {
     void removeExpired() {
         var removals = new ArrayList<Runnable>();
         synchronized (this) {
-            graphs.values().removeIf(graph -> !graph.valid.getAsBoolean());
             groups.forEach((dirty, group) -> group.entrySet().removeIf(entry -> {
                 Watch watch = entry.getValue();
                 if (watch.valid.getAsBoolean()) return false;

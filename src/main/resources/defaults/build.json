@@ -1,5 +1,0 @@
-{
-  "client_build": {
-    "gui": { "selector": "CustomGuiSetting:gui.json" }
-  }
-}

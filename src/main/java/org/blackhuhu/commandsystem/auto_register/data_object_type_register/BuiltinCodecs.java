@@ -4,11 +4,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
-import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
-import org.blackhuhu.commandsystem.api.sub_system.lua.lua_value.LuaValues;
 import org.blackhuhu.commandsystem.api.util.version.Version;
-import org.squiddev.cobalt.*;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -37,30 +34,13 @@ public final class BuiltinCodecs {
         return value.getBytes(StandardCharsets.UTF_8);
     }
 
-    private interface Scalar<T> extends LuaDataCodec<T> {
-        @Override default LuaValue toLua(T value) { return LuaValues.toValue(value); }
-
-        @Override default T fromLua(LuaValue value) {
-            try {
-                Object decoded = LuaValues.toObject(value);
-                if (javaType() == Double.class && decoded instanceof Long n) decoded = n.doubleValue();
-                if (javaType() == Long.class && decoded instanceof Double d
-                        && Math.abs(d) < 0x1p53 && d == Math.rint(d)) decoded = d.longValue();
-                if (javaType().isInstance(decoded)) return javaType().cast(decoded);
-                throw new IllegalArgumentException("Lua 字段类型不匹配 " + javaType());
-            } catch (LuaError e) {
-                throw new IllegalArgumentException("无法读取 Lua 值", e);
-            }
-        }
-    }
-
     private abstract static class Immutable<T> implements JavaDataCodec.Snapshotting<T> {
         @Override public T copy(T value) { return value; }
     }
 
     @Version("1.0.0")
     @RegisterDataCodec(id = "commandsystem:string", defaultForJava = true)
-    public static final class Text extends Immutable<String> implements Scalar<String> {
+    public static final class Text extends Immutable<String> {
         public Class<String> javaType() { return String.class; }
         public byte[] encodeJava(String value) { return utf8(value); }
         public String decodeJava(byte[] bytes) { return text(bytes); }
@@ -68,7 +48,7 @@ public final class BuiltinCodecs {
 
     @Version("1.0.0")
     @RegisterDataCodec(id = "commandsystem:boolean", defaultForJava = true)
-    public static final class Bool extends Immutable<Boolean> implements Scalar<Boolean> {
+    public static final class Bool extends Immutable<Boolean> {
         public Class<Boolean> javaType() { return Boolean.class; }
         public byte[] encodeJava(Boolean value) { return new byte[]{(byte) (value ? 1 : 0)}; }
         public Boolean decodeJava(byte[] bytes) {
@@ -80,7 +60,7 @@ public final class BuiltinCodecs {
 
     @Version("1.0.0")
     @RegisterDataCodec(id = "commandsystem:long", defaultForJava = true)
-    public static final class Integer64 extends Immutable<Long> implements Scalar<Long> {
+    public static final class Integer64 extends Immutable<Long> {
         public Class<Long> javaType() { return Long.class; }
         public byte[] encodeJava(Long value) { return ByteBuffer.allocate(8).putLong(value).array(); }
         public Long decodeJava(byte[] bytes) { return fixed(bytes, 8).getLong(); }
@@ -88,7 +68,7 @@ public final class BuiltinCodecs {
 
     @Version("1.0.0")
     @RegisterDataCodec(id = "commandsystem:double", defaultForJava = true)
-    public static final class Float64 extends Immutable<Double> implements Scalar<Double> {
+    public static final class Float64 extends Immutable<Double> {
         public Class<Double> javaType() { return Double.class; }
         public byte[] encodeJava(Double value) { return ByteBuffer.allocate(8).putDouble(value).array(); }
         public Double decodeJava(byte[] bytes) { return fixed(bytes, 8).getDouble(); }
@@ -96,13 +76,7 @@ public final class BuiltinCodecs {
 
     @Version("1.0.0")
     @RegisterDataCodec(id = "commandsystem:bytes", defaultForJava = true)
-    public static final class Bytes implements JavaDataCodec.Snapshotting<byte[]>, LuaDataCodec<byte[]> {
-        public LuaValue toLua(byte[] value) { return LuaString.valueOf(value.clone()); }
-        public byte[] fromLua(LuaValue value) {
-            if (!(value instanceof LuaString data)) throw new IllegalArgumentException("需要 Lua 字节串");
-            try { return data.toInputStream().readAllBytes(); }
-            catch (java.io.IOException e) { throw new IllegalArgumentException(e); }
-        }
+    public static final class Bytes implements JavaDataCodec.Snapshotting<byte[]> {
         public Class<byte[]> javaType() { return byte[].class; }
         public byte[] copy(byte[] value) { return value.clone(); }
         public byte[] encodeJava(byte[] value) { return value.clone(); }
@@ -111,12 +85,7 @@ public final class BuiltinCodecs {
 
     @Version("1.0.0")
     @RegisterDataCodec(id = "commandsystem:uuid", defaultForJava = true)
-    public static final class Identifier extends Immutable<UUID> implements LuaDataCodec<UUID> {
-        public LuaValue toLua(UUID value) { return LuaValues.toValue(value.toString()); }
-        public UUID fromLua(LuaValue value) {
-            if (!(value instanceof LuaString data)) throw new IllegalArgumentException("需要 Lua 字符串");
-            return UUID.fromString(LuaValues.decodeUtf8(data));
-        }
+    public static final class Identifier extends Immutable<UUID> {
         public Class<UUID> javaType() { return UUID.class; }
         public byte[] encodeJava(UUID value) {
             return ByteBuffer.allocate(16).putLong(value.getMostSignificantBits()).putLong(value.getLeastSignificantBits()).array();
@@ -156,12 +125,7 @@ public final class BuiltinCodecs {
 
     @Version("1.0.0")
     @RegisterDataCodec(id = "commandsystem:resource_location", defaultForJava = true)
-    public static final class Resource extends Immutable<ResourceLocation> implements LuaDataCodec<ResourceLocation> {
-        public LuaValue toLua(ResourceLocation value) { return LuaValues.toValue(value.toString()); }
-        public ResourceLocation fromLua(LuaValue value) {
-            if (!(value instanceof LuaString data)) throw new IllegalArgumentException("需要 Lua 字符串");
-            return ResourceLocation.parse(LuaValues.decodeUtf8(data));
-        }
+    public static final class Resource extends Immutable<ResourceLocation> {
         public Class<ResourceLocation> javaType() { return ResourceLocation.class; }
         public byte[] encodeJava(ResourceLocation value) { return utf8(value.toString()); }
         public ResourceLocation decodeJava(byte[] bytes) {

@@ -4,13 +4,9 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ServerControlPackCatalog;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Tag;
 import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.PackIndex;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.nio.file.Path;
@@ -20,85 +16,34 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
-import static org.blackhuhu.commandsystem.subsystem.database.FileSystemModule.filesOf;
-
 /** 每个服务端一张主表。调用入口捕获绑定版本，异步返回时仍使用同一份授权。 */
-public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl implements ServerDatabaseRegistry.Host {
+public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl implements ServerDatabaseRegistry {
     record Binding(UUID player, UUID account, long epoch) {}
-    record Pack(String key, long version) {
-        static final Pack EMPTY = new Pack(null, 0);
-
-        /** 在账号锁外应用，存储根据版本拒绝迟到的更新。 */
-        void apply(Storage storage) {
-            if (storage != null && version != 0) storage.selectPack(key, version);
-        }
-    }
-    record Projection(Binding binding, Pack pack, PackIndex index) {}
     record Index(long revision, Map<UUID, DataObject> accounts, Map<UUID, DataObject> players) {}
 
-    private static final class Accounts implements ServerControlPackCatalog.WithBuild {
-        final Map<UUID, DatabaseSession> connections = new HashMap<>();
-        final Map<String, Set<String>> aiGrants = new HashMap<>();
-
+    private static final class Accounts {
         final Path cacheDirectory;
         final Map<UUID, DataObject> byAccount = new HashMap<>();
         final Map<UUID, DataObject> byPlayer = new HashMap<>();
         final Map<UUID, Storage> stores = new HashMap<>();
-        final Map<UUID, Pack> packs = new HashMap<>();
         // 变更通知也会检查版本，不能在数据源持锁时反向获取账号锁。
         final Map<UUID, Long> epochs = new ConcurrentHashMap<>();
         volatile long revision;
-        volatile PackIndex index;
         DataObject initial;
 
         Accounts(Path cacheDirectory) {
             this.cacheDirectory = Objects.requireNonNull(cacheDirectory);
         }
 
-        @Override public synchronized List<org.blackhuhu.commandsystem.api.database.command_system.build_config.Build.Registration> buildRegistrations() {
-            return index == null ? List.of() : index.buildRegistrations();
-        }
-        @Override public synchronized List<Registration> registrations() {
-            return index == null ? List.of() : index.registrations();
-        }
-
-        @Override public synchronized Optional<Eligibility> eligibility(String key) {
-            return index == null ? Optional.empty() : index.eligibility(key);
-        }
-
-        @Override public synchronized boolean canSelectForPlayer(UUID player, String key) {
-            return connections.containsKey(player) && index != null && index.selectable(key);
-        }
-
-        @Override public synchronized boolean canUseForAi(String ai, String key) {
-            return ai != null && key != null && aiGrants.getOrDefault(ai, Set.of()).contains(key)
-                    && eligibility(key).filter(Eligibility::aiSelectable).isPresent();
-        }
-
-        String allowed(UUID player, DataObject account) {
-            String key = packKey(account);
-            return canSelectForPlayer(player, key) ? key : null;
-        }
-
         Binding current(UUID player) {
             DataObject account = byPlayer.get(player);
             return new Binding(player, account == null ? null : account.get(ACCOUNT_ID, UUID.class),
                     epochs.getOrDefault(player, 0L));
-        }
-
-        /** 与账号快照在同一临界区提交，只有实际选包变化才增加版本。 */
-        Pack select(UUID account, String key) {
-            Pack current = packs.getOrDefault(account, Pack.EMPTY);
-            if (Objects.equals(key, current.key)) return current;
-            var next = new Pack(key, current.version + 1);
-            packs.put(account, next);
-            return next;
         }
     }
 
@@ -147,115 +92,10 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     public UUID boundAccountId() { return binding.account; }
     public boolean bindingLive() { return binding != null && valid(); }
 
-    @Override public ServerControlPackCatalog controlPacks() {
-        checkOwner();
-        return accounts;
-    }
-
-    /** 只有宿主可配置 AI 与包键的授权关系。替换整组授权，传空集合撤销。 */
-    public void setAiControlPacks(String aiKey, Set<String> keys) {
-        checkOwner();
-        if (aiKey == null || aiKey.isBlank()) throw new IllegalArgumentException("缺少 AI 标识");
-        var grants = Set.copyOf(keys);
-        synchronized (accounts) {
-            if (grants.isEmpty()) accounts.aiGrants.remove(aiKey);
-            else accounts.aiGrants.put(aiKey, grants);
-        }
-    }
-
-    /** 账号记录可早于登录或目录装载。只有两者都就绪时才激活已保存的包。 */
-    void connection(UUID player, DatabaseSession session, boolean open) {
-        DatabaseSession previous = null;
-        Storage storage = null;
-        Pack selection = Pack.EMPTY;
-        synchronized (accounts) {
-            if (open) {
-                checkOwner();
-                previous = accounts.connections.put(player, session);
-            } else if (!accounts.connections.remove(player, session)) return;
-            var record = accounts.byPlayer.get(player);
-            if (record != null) {
-                UUID id = record.get(ACCOUNT_ID, UUID.class);
-                selection = accounts.select(id, accounts.allowed(player, record));
-                storage = accounts.stores.get(id);
-            }
-        }
-        if (previous != null) previous.close();
-        selection.apply(storage);
-    }
-
-    /** 一轮发布同时替换授权和账号投影。历史包键留在存档中，不作为访问凭据。 */
-    public void installPacks(PackIndex index) {
-        checkOwner();
-        Map<Storage, Pack> updates = new HashMap<>();
-        synchronized (accounts) {
-            Objects.requireNonNull(index);
-            if (accounts.index == index) return;
-            resources.packs(index);
-            accounts.index = index;
-            accounts.byPlayer.forEach((player, record) -> {
-                UUID id = record.get(ACCOUNT_ID, UUID.class);
-                var active = accounts.packs.getOrDefault(id, Pack.EMPTY);
-                String key = accounts.allowed(player, record);
-                if (active.key == null && key == null) return;
-                var next = new Pack(key, active.version + 1);
-                accounts.packs.put(id, next);
-                var storage = accounts.stores.get(id);
-                if (storage != null) updates.put(storage, next);
-            });
-        }
-        updates.forEach((store, next) -> next.apply(store));
-    }
-
-    /** 仅在真实连接所在的服务端线程调用。先验证清单和绑定，再创建首个账号。 */
-    void choose(Binding expected, PackIndex index, String key, DataObject empty) {
-        checkOwner();
-        if (!files().has(ControlPack.KEY, ControlPack.class)) throw new SecurityException("未安装控制包模块");
-        UUID player = expected.player();
-        Pack selected;
-        Storage storage;
-        synchronized (accounts) {
-            if (index == null || index != accounts.index || !expected.equals(accounts.current(player))
-                    || !accounts.canSelectForPlayer(player, key)) throw new SecurityException("无效选包");
-            UUID id = expected.account();
-            if (id == null) {
-                id = UUID.randomUUID();
-                var created = DataObjectContents.readOnly(empty.with(PLAYER_ID, player).with(ACCOUNT_ID, id).with(ControlPack.ACCOUNT_FIELD, key));
-                accounts.byAccount.put(id, created);
-                accounts.byPlayer.put(player, created);
-                accounts.epochs.put(player, 1L);
-                accounts.revision++;
-                selected = accounts.select(id, key);
-            } else selected = changePack(player, id, key);
-            storage = accounts.stores.get(id);
-        }
-        selected.apply(storage);
-        var module = filesOf(forPlayer(player)).get(ControlPack.KEY, ControlPack.class).orElseThrow();
-        if (module.currentKey().filter(key::equals).isEmpty()) throw new IllegalStateException("选包加载失败");
-    }
-
     Binding current(UUID playerId) {
         checkOwner();
         synchronized (accounts) {
             return accounts.current(Objects.requireNonNull(playerId));
-        }
-    }
-
-    /** 账号和选包必须取自同一时刻。仅将当前包键和选包版本投影给对应连接。 */
-    Projection projection(UUID playerId) {
-        checkOwner();
-        synchronized (accounts) {
-            Binding current = accounts.current(playerId);
-            return new Projection(current, accounts.packs.getOrDefault(current.account, Pack.EMPTY), accounts.index);
-        }
-    }
-
-    private static String packKey(DataObject account) {
-        if (!account.values().containsKey(ControlPack.ACCOUNT_FIELD)) return null;
-        try {
-            return RootFiles.packName(account.getString(ControlPack.ACCOUNT_FIELD));
-        } catch (IllegalArgumentException invalid) {
-            return null;
         }
     }
 
@@ -309,7 +149,6 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     @Override
     protected Storage storage(boolean create) {
         Storage store;
-        Pack pack;
         synchronized (accounts) {
             UUID id = selected();
             store = accounts.stores.get(id);
@@ -319,9 +158,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
                 if (accounts.initial != null) store.init(accounts.initial);
                 accounts.stores.put(id, store);
             }
-            pack = accounts.packs.getOrDefault(id, Pack.EMPTY);
         }
-        pack.apply(store);
         checkAccess();
         return store;
     }
@@ -367,15 +204,6 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
     @Override
     public void putAccount(UUID accountId, DataObject account) {
-        writeAccount(accountId, account, false);
-    }
-
-    void restoreAccount(UUID accountId, DataObject account) {
-        checkOwner();
-        writeAccount(accountId, account, true);
-    }
-
-    private void writeAccount(UUID accountId, DataObject account, boolean restoring) {
         Objects.requireNonNull(accountId);
         account = DataObjectContents.readOnly(account);
         UUID player;
@@ -387,19 +215,11 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         } catch (NoSuchElementException missing) {
             throw new IllegalArgumentException("账号缺少 UUID 字段", missing);
         }
-        String key = packKey(account);
-        Pack pack = Pack.EMPTY;
-        Storage store = null;
         synchronized (accounts) {
             manage(player);
             DataObject previous = accounts.byAccount.get(accountId);
             if (previous != null && !player.equals(previous.get(PLAYER_ID, UUID.class))) {
                 throw new IllegalArgumentException("不能更改账号归属");
-            }
-            if (!restoring && account.values().containsKey(ControlPack.ACCOUNT_FIELD)) {
-                if (key == null) throw new IllegalArgumentException("控制包键无效");
-                if ((previous == null || !key.equals(packKey(previous))) && !accounts.canSelectForPlayer(player, key))
-                    throw new SecurityException("此玩家不能选择该控制包");
             }
             DataObject current = accounts.byPlayer.get(player);
             accounts.byAccount.put(accountId, account);
@@ -407,50 +227,14 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             if (current == previous) {
                 if (current == null) accounts.epochs.put(player, 1L);
                 accounts.byPlayer.put(player, account);
-                pack = accounts.select(accountId, accounts.allowed(player, account));
-                store = accounts.stores.get(accountId);
             }
             accounts.revision++;
         }
-        pack.apply(store);
-    }
-
-    @Override
-    public void selectControlPack(String key) {
-        Storage store;
-        Pack pack;
-        synchronized (accounts) {
-            UUID accountId = selected();
-            manage(binding.player);
-            if (key != null && RootFiles.packName(key) == null) throw new IllegalArgumentException("控制包键无效");
-            pack = changePack(binding.player, accountId, key);
-            store = accounts.stores.get(accountId);
-        }
-        pack.apply(store);
-    }
-
-    /** 调用者持有账号锁。重复选择也必须复核资格。 */
-    private Pack changePack(UUID player, UUID id, String key) {
-        var current = accounts.byAccount.get(id);
-        if (current == null || current != accounts.byPlayer.get(player)) throw new SecurityException("账号已切换");
-        if (key != null && !accounts.canSelectForPlayer(player, key)) throw new SecurityException("此玩家不能选择该控制包");
-        if (key == null ? current.values().containsKey(ControlPack.ACCOUNT_FIELD) : !key.equals(packKey(current))) {
-            var updated = key == null ? current.without(ControlPack.ACCOUNT_FIELD)
-                    : current.with(ControlPack.ACCOUNT_FIELD, key);
-            updated = DataObjectContents.readOnly(updated);
-            accounts.byAccount.put(id, updated);
-            accounts.byPlayer.put(player, updated);
-            accounts.revision++;
-        }
-        return accounts.select(id, key);
     }
 
     @Override
     public void bindAccount(UUID playerId, UUID accountId) {
         Storage previous;
-        Storage next;
-        Pack oldPack;
-        Pack nextPack;
         synchronized (accounts) {
             manage(Objects.requireNonNull(playerId));
             DataObject account = accounts.byAccount.get(Objects.requireNonNull(accountId));
@@ -461,19 +245,14 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             if (current == account) return;
             UUID previousId = current == null ? null : current.get(ACCOUNT_ID, UUID.class);
             previous = accounts.stores.get(previousId);
-            oldPack = accounts.select(previousId, null);
-            next = accounts.stores.get(accountId);
-            nextPack = accounts.select(accountId, accounts.allowed(playerId, account));
             accounts.epochs.merge(playerId, 1L, Long::sum);
             accounts.byPlayer.put(playerId, account);
             accounts.revision++;
         }
         // 先使旧绑定失效，再在账号锁外通知文件来源，避免回调反向获取账号锁。
         if (previous != null) {
-            oldPack.apply(previous);
             previous.removeExpiredWatches();
         }
-        nextPack.apply(next);
     }
 
     @Override
@@ -515,11 +294,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         List<Storage> existing;
         synchronized (accounts) {
             existing = List.copyOf(accounts.stores.values());
-            accounts.index = null;
-            accounts.connections.clear();
-            accounts.aiGrants.clear();
             accounts.stores.clear();
-            accounts.packs.clear();
             accounts.byPlayer.clear();
             accounts.byAccount.clear();
             accounts.epochs.clear();

@@ -44,7 +44,7 @@ public class FileDatabase implements FileModule {
         return new FileDatabase(selected, registry, children);
     }
 
-    /** 预热和文件分派只持有当前一代根，不跟随换包，也无权查找子项。 */
+    /** 预热和文件分派只持有当前一代根，不跟随存储切换，也无权查找子项。 */
     public final FileDatabase bound(RootFiles selected) {
         return new FileDatabase(() -> selected, null, null);
     }

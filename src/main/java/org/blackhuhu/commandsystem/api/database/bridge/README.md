@@ -36,7 +36,7 @@ try (DataHandle handle = database.open("entity:selection", request)) {
 
 ## 监听与关闭
 
-需要持续观察时，由页面或脚本会话在整个监听期间持有句柄和 [DirtyMarkTransfer](../DirtyMarkTransfer.java)。例如页面打开后订阅位置桥，`scheduleRefresh` 只安排后续刷新。
+需要持续观察时，由调用方在整个监听期间持有句柄和 [DirtyMarkTransfer](../DirtyMarkTransfer.java)。例如页面打开后订阅位置桥，`scheduleRefresh` 只安排后续刷新。
 
 ```java
 DataHandle handle = database.open("entity:selection", request);
@@ -48,16 +48,7 @@ DataObject positions = handle.call("entity:position", query, dirty);
 - 两参数调用和第三个参数传 `null` 都只执行一次，不改变已有监听。对普通桥传非空标记会在调用前抛出 `UnsupportedOperationException`，避免重放移动订单。
 - 页面或会话关闭时调用 `handle.close()`，自动解除此句柄所有桥的监听，包括仍在登记的项。迟到的通知和结果不能恢复订阅。关闭不影响其他句柄，也不会替调用方置净。
 
-## 已接入的 HTML 页面桥
-
-[HtmlLayerStore](../../../auto_register/database/HtmlLayerStore.java) 注册 `html:page`，申请数据是空对象。只有已绑定 HTML 层的原 GuiVM 能取得句柄。调用者不能通过 `guiVmId` 等业务字段选择其他页面。
-
-| 桥键 | 请求 | 结果 | 监听 |
-|---|---|---|---|
-| `data` | 空对象 | 本页面当前数据 | 支持。页面提交新数据或已发布字段显式变更后通知 |
-| `submit` | 本页完整的新数据 | 本次接受的页面数据 | 不支持。提交成功后才发布 |
-
-[HtmlCommands](../../../auto_register/html/HtmlCommands.java) 继续接受 `html data` 和 `html data {fields}`。监听指令由后端持有本次签发的句柄，在成功刷新、关闭界面或退订时主动释放。
+监听指令由后端持有本次签发的句柄，在成功刷新、关闭界面或退订时主动释放。
 
 ## 存储开发注意事项
 
@@ -85,7 +76,7 @@ DataObject positions = handle.call("entity:position", query, dirty);
 1. 来源由宿主确定，申请数据可以列出候选目标和代理对象，不能覆盖调用者、账号或所属端。每条桥都筛选自己的目标。没有可用目标的桥不放进映射，仍有可用桥就返回句柄。全部不可用时返回权限错误，不区分隐藏目标和不存在的目标。
 2. `scope(key)` 只展示对应桥的获准范围。执行昂贵计算前，应先检查所需的桥并按它的范围计算。申请后修改原始请求、把另一条桥的范围塞进数据或直接构造业务字段，都不能扩大权限。
 3. 宿主在取范围、调用、监听交付和根帧提交时核对原绑定及授权版本。权限变化后由对应存储重新筛选，只能移除目标。撤销后新获准的目标须重新申请。无法安全缩小范围时撤销对应桥。若变化影响已暂存的结果，丢弃相关帧，禁止悄悄更换目标。
-4. 句柄不持有跨线程的活动帧。跨 Lua 挂起时只保留原来源绑定和获准范围，恢复时由宿主验证来源并建立本次操作的活动帧。子指令不能借用父帧的桥绕过授权。跨端不得传输真实句柄、Java 方法或帧。
+4. 句柄不持有跨线程的活动帧。异步等待时只保留原来源绑定和获准范围，恢复时由宿主验证来源并建立本次操作的活动帧。子指令不能借用父帧的桥绕过授权。跨端不得传输真实句柄、Java 方法或帧。
 5. 关闭句柄、来源失效、模块释放或入口被替换时，撤销对应访问和监听。关闭不撤销已经交给当前帧的暂存结果，帧仍保留独立复核依据。只有显式绑定 `DataBridge.Watch` 的桥允许自动刷新，刷新时重验授权，防止重复执行有副作用的操作。
 
 ## 新增协议时要写明的内容

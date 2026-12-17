@@ -12,9 +12,7 @@ import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.database.command_system.FileRegistration;
 import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.util.version.Version;
-import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackImpl;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
@@ -124,24 +122,6 @@ public final class RegistrationPathCheck {
         DataObject file(FileSource.Snapshot source) { return empty.with("content", new String(source.bytes(), UTF_8)); }
     }
 
-    @Version("1") @RegisterFileMethod(parent = "controlPack", key = "ui", side = Side.COMMON)
-    public static final class PackUi extends Base {
-        public static final class Layout implements FileRegistration {
-            @Override public RegistrationPath directory(RegistrationPath parent) {
-                return new RegistrationPath(parent, "drone_selector");
-            }
-        }
-    }
-
-    @Version("1") @RegisterFileMethod(parent = "controlPack:ui", key = "folder", side = Side.COMMON)
-    public static final class Pages extends Base {
-        public static final class Layout implements FileRegistration {
-            @Override public RegistrationPath directory(RegistrationPath parent) {
-                return new RegistrationPath(parent, "pages");
-            }
-        }
-    }
-
     @Version("1") @RegisterFileMethod(parent = "localUI", key = "bad", side = Side.CLIENT)
     public static final class Invalid extends Base {
         public static final class Layout implements FileRegistration {
@@ -249,7 +229,7 @@ public final class RegistrationPathCheck {
             check(Files.notExists(root), "无效声明不能写盘");
             DatabasePaths.initialize(List.of());
             check(Files.isDirectory(root) && Files.notExists(root.resolve("design")), "无注册项时应只准备项目根和缓存");
-            var types = new Class<?>[]{Entry.class, Pages.class, Ui.class, Redirect.class, Skin.class, Old.class, PackUi.class};
+            var types = new Class<?>[]{Entry.class, Ui.class, Redirect.class, Skin.class, Old.class};
             var server = scan(Dist.DEDICATED_SERVER, types);
             DatabasePaths.initialize(server.directories());
             check(Files.notExists(root.resolve("design/shared/icons")), "独立服不能创建客户端专用目录");
@@ -258,17 +238,15 @@ public final class RegistrationPathCheck {
                 bridge.install(Side.CLIENT, db);
                 var empty = DataObjectTypeRegister.builtins().create().builder().build();
                 db.init(empty);
-                for (String path : List.of("custom", "builtin", "design/styles", "design/icons", "design/panels/presets"))
+                for (String path : List.of("design/styles", "design/icons", "design/panels/presets"))
                     check(Files.isDirectory(root.resolve(path)), "未创建额外目录 " + path);
                 var file = root.resolve("design/panels/themes/blue/base.txt");
                 Files.writeString(file, "leaf");
                 Files.writeString(root.resolve("design/shared/icons/mark.txt"), "custom");
                 db.init(empty);
                 check(calls.isEmpty() && Files.notExists(root.resolve("design/obsolete"))
-                        && Files.notExists(root.resolve("design/panels/icons")) && Files.notExists(root.resolve("drone_selector"))
+                        && Files.notExists(root.resolve("design/panels/icons"))
                         && Files.notExists(root.resolve("command_system")), "目录的版本、来源或惰性错误");
-                check(bridge.directory(Side.CLIENT, ControlPack.KEY, "folder").directory()
-                        .equals("drone_selector/pages/"), "虚拟根未继承");
                 check(bridge.directory(Side.CLIENT, LocalFiles.KEY, "entry").directory()
                         .equals("design/panels/themes/blue/"), "下属目录未继承磁盘根");
                 String key = "localUI:panels/themes/blue/base.txt";
@@ -297,7 +275,6 @@ public final class RegistrationPathCheck {
         var registry = new DatabaseMethodRegister();
         var all = new ArrayList<Class<?>>(List.of(types));
         all.add(LocalFiles.class);
-        all.add(ControlPackImpl.class);
         AutoRegistry.scan(VersionRegistrationCheck.read(all.toArray(Class<?>[]::new)), side, "test", Map.of(
                 RegisterDatabase.class.getName(), registry, RegisterFileMethod.class.getName(), registry));
         return registry;

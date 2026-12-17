@@ -9,7 +9,6 @@ import org.blackhuhu.commandsystem.api.AutoRegistry;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
-import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.auto_register.data_object_type_register.BuiltinCodecs;
@@ -32,9 +31,6 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
     private final Map<DataType, Entry<Declaration>> javaEntries = new LinkedHashMap<>();
     private final VersionManager<DataType, Declaration> javaVersions = new VersionManager<>("data/java", javaEntries);
 
-    private final Map<DataType, Entry<Declaration>> luaEntries = new LinkedHashMap<>();
-    private final VersionManager<DataType, Declaration> luaVersions = new VersionManager<>("data/lua", luaEntries);
-
     @Override
     public void register(ModFileScanData.AnnotationData data, Dist dist, String modId, String version)
             throws ClassNotFoundException {
@@ -49,21 +45,15 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
         DataCodecRegistryImpl.checkType(key);
         if (DataTypes.structural(key)) throw new IllegalArgumentException("不能覆盖协议结构 " + key);
 
-        boolean binary = JavaDataCodec.class.isAssignableFrom(type);
-        boolean lua = LuaDataCodec.class.isAssignableFrom(type);
-        if (!binary && !lua) throw new IllegalArgumentException("编解码接口与声明不符 " + type.getName());
-        Class<?> javaType = valueType(type, binary ? JavaDataCodec.class : LuaDataCodec.class);
-        if (binary && lua && valueType(type, LuaDataCodec.class) != javaType)
-            throw new IllegalArgumentException("同一转换器的 Java 类型不一致 " + key);
-        for (var entries : java.util.List.of(javaEntries, luaEntries)) {
-            var current = entries.get(key);
-            if (current != null && current.declaration().javaType() != javaType)
-                throw new IllegalArgumentException("同一数据类型的 Java 契约不一致 " + key);
-        }
+        if (!JavaDataCodec.class.isAssignableFrom(type))
+            throw new IllegalArgumentException("编解码接口与声明不符 " + type.getName());
+        Class<?> javaType = valueType(type, JavaDataCodec.class);
+        var current = javaEntries.get(key);
+        if (current != null && current.declaration().javaType() != javaType)
+            throw new IllegalArgumentException("同一数据类型的 Java 契约不一致 " + key);
         var declaration = new Declaration(javaType, spec.defaultForJava(), RegistrationFactory.factory(type));
         var entry = new Entry<>(version, provider, type.getName(), declaration);
-        if (binary) javaVersions.register(key, entry);
-        if (lua) luaVersions.register(key, entry);
+        javaVersions.register(key, entry);
     }
 
     private static Class<?> valueType(Class<?> type, Class<?> contract) {
@@ -96,11 +86,6 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
         javaEntries.forEach((key, entry) -> {
             var definition = entry.declaration();
             registry.registerLazyJava(key, definition.javaType(), Lazy.of(() -> (JavaDataCodec<?>) definition.factory().get()));
-            if (definition.isDefault()) registry.setJavaDefault(key);
-        });
-        luaEntries.forEach((key, entry) -> {
-            var definition = entry.declaration();
-            registry.registerLazyLua(key, definition.javaType(), Lazy.of(() -> (LuaDataCodec<?>) definition.factory().get()));
             if (definition.isDefault()) registry.setJavaDefault(key);
         });
         registry.freeze();

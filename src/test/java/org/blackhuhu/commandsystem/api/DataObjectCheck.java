@@ -6,7 +6,6 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
-import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.auto_register.data_object_type_register.BuiltinCodecs;
@@ -17,8 +16,6 @@ import org.blackhuhu.commandsystem.util.data_object.transport.TransferCheck;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.squiddev.cobalt.LuaValue;
-import org.squiddev.cobalt.ValueFactory;
 
 public final class DataObjectCheck {
     private static final AtomicInteger constructs = new AtomicInteger();
@@ -41,13 +38,6 @@ public final class DataObjectCheck {
         Old() { throw new AssertionError("落选实现不应构造"); }
     }
 
-    @Version("1.0") @RegisterDataCodec(id = "test:token")
-    private static final class TokenLua implements LuaDataCodec<Token> {
-        public Class<Token> javaType() { return Token.class; }
-        public LuaValue toLua(Token value) { return ValueFactory.valueOf(value.value()); }
-        public Token fromLua(LuaValue value) { return new Token(value.toInteger()); }
-    }
-
     @Version("1.0") @RegisterDataCodec(id = "test:token", version = 2)
     private static final class SecondFormat extends TokenCodec {}
 
@@ -56,7 +46,7 @@ public final class DataObjectCheck {
         Map<String, AutoRegistry.RegistryHandler> handlers = Map.of(RegisterDataCodec.class.getName(), types);
         AutoRegistry.scan(VersionRegistrationCheck.read(BuiltinCodecs.class.getDeclaredClasses()),
                 Dist.DEDICATED_SERVER, "commandsystem", handlers);
-        AutoRegistry.scan(VersionRegistrationCheck.read(Old.class, TokenCodec.class, TokenLua.class),
+        AutoRegistry.scan(VersionRegistrationCheck.read(Old.class, TokenCodec.class),
                 Dist.DEDICATED_SERVER, "extension", handlers);
         var codec = types.create();
         var registry = codec.registry();
@@ -66,8 +56,6 @@ public final class DataObjectCheck {
         check(constructs.get() == 0, "装配和类型推断必须保持懒加载");
         var source = codec.fromMap(Map.of("key", new Token(7)));
         check(constructs.get() == 0 && encodes.get() == 0, "本地读写不创建转换器");
-        check(registry.hasLua(type) && registry.toLua(source.get("key").orElseThrow()).toInteger() == 7
-                && constructs.get() == 0 && encodes.get() == 0, "Lua 直接读取本地值，不构造二进制实现");
         byte[] wire = codec.encode(source);
         codec.encode(source);
         check(encodes.get() == 1, "编码结果复用");
@@ -94,8 +82,8 @@ public final class DataObjectCheck {
         AutoRegistry.scan(VersionRegistrationCheck.read(SecondFormat.class), Dist.CLIENT, "extension", handlers);
         var versions = types.create().registry();
         var second = new DataType(type.id(), 2);
-        check(versions.hasJava(second) && !versions.hasLua(second) && versions.hasLua(type)
-                && versions.inferJavaType(new Token(1)).isEmpty(), "格式版本与两组转换应独立选版");
+        check(versions.hasJava(second) && versions.hasJava(type)
+                && versions.inferJavaType(new Token(1)).isEmpty(), "不同格式版本应独立登记");
         check(DataObjectTypeRegister.builtins().create().fromMap(Map.of("k", 1)).getInt("k") == 1, "独立装配");
         System.out.println("DataObjectCheck passed: FML, lazy factories, snapshots, binary, JSON/NBT, transfer");
     }

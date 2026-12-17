@@ -1,30 +1,24 @@
 # GuiVM 按键绑定
 
-下列 JSON 片段是 [GUI 入口](../config/README.md) 的 `keybindings` 字段值。无人机查当前包的 `drone` 键，H 键页查本地的 `selector` 键。页面和按键一起从 GUI 入口取得。单独修改按键表会取消旧手势并复用已有渲染层。
+通过 [GuiRegistry.create](../GuiRegistry.java) 创建界面时，把按键表写入 `DataObject` 的 [GuiVM.KEYBINDINGS](../GuiVM.java) 字段。下方用 JSON 表示表内数据。
 
 ## 用键盘触发按钮
 
 ```json
 {
-  "command_system:html.onclick": [
+  "example:open": [
     { "key": "G", "state": "press" }
   ]
 }
 ```
 
-```html
-<template>
-    <button text="向东" onclick="command.exec('drone move 8 0 0 500')"/>
-</template>
-```
-
-将鼠标移到按钮上按 G。GuiVM 将 `key.keyboard.g` 匹配为 `command_system:html.onclick`。HTML 找到目标按钮的 `onclick`，通过该节点已有的 Lua 入口执行一次。持续按住 G 和键盘自动重复都不会重复点击。键盘模拟点击使用起点坐标和 `button = 0`。显式改绑会替换该界面上 `onclick` 原有的默认触发方式。省略 `keybindings` 字段仍由 GuiVM 打包，鼠标按下即可触发默认点击。
+按 G 时，GuiVM 将物理按键 `key.keyboard.g` 匹配为 `example:open`。目标须提供这个行为的处理方法。
 
 ## 组合键和共享按键
 
 ```json
 {
-  "command_system:html.onclick": [
+  "example:open": [
     { "key": "MouseLeft", "state": "short" }
   ],
   "command_system:selector.box_select": [
@@ -37,7 +31,7 @@
 }
 ```
 
-这个例子沿用了旧包的选择器行为名。组件须实现对应的 [@GuiAction](GuiAction.java) 方法才能接手。文件只声明行为键和按键条件，不执行脚本或指令。`command_system:` 在这里是行为键的命名空间，文件读取仍走 `controlPack:`。
+目标通过 [GuiKeyTarget.action](GuiKeyTarget.java) 提供行为处理方法，也可以用 [@GuiAction](GuiAction.java) 声明方法。按键表本身只描述行为键和按键条件。
 
 - 顶层行为键采用完整的 `namespace:path`。每组恰有一个触发项，其余项只能为 `down` 或 `up`。数组内顺序不影响组合含义。
 - 物理键接受 Minecraft 键名、扫描码、字母和 `MouseLeft`、`MouseRight`、`MouseMiddle`。`Shift`、`Ctrl`、`Alt`、`Super` 匹配左右任一侧，兼容 `Control`、`Win` 和 `Meta`。
@@ -58,19 +52,18 @@
 
 ## 装载和分发
 
-1. GuiVM 从 [GuiConfig](../config/GuiConfig.java) 取得按键表，按 [DataObject](../../DataObject.java) 的原始字段名和声明顺序解析。文件入口不再另读按键文件。省略或空对象使用默认输入，首版配置无效时不接管相机。
-2. 按键与层配置一起发布。仅改绑时保留原层，切换前撤销旧手势和延迟单击。解析失败保留上次有效绑定。程序列表入口仍可用 `gui.create(layers, data.with(GuiVM.KEYBINDINGS, table))`。
+1. GuiVM 按 [DataObject](../../DataObject.java) 的原始字段名和声明顺序解析按键表。省略或传入空对象时使用默认输入。
+2. 宿主用 `gui.create(layers, data.with(GuiVM.KEYBINDINGS, table))` 为每个实例指定绑定。无效绑定在构造阶段被拒绝。
 3. 无论是否有绑定表，只有 GuiVM 接收 Minecraft 的原始键鼠回调。每个实例持有自己的按下集合、手势状态和操作编号，统一封装成 [GuiInputFrame](GuiInputFrame.java)。键盘、鼠标、字符和滚轮都进入最上方激活层的 [RenderLayer.onInput](../RenderLayer.java)。
 4. 层在同一份视图中通过 [GuiInputRouter.dispatch](GuiInputRouter.java) 提交指针命中链、焦点链以及默认事件处理方法。每个 [GuiKeyTarget](GuiKeyTarget.java) 提供稳定身份、可接收的行为、拖动阈值和可选采样器。GuiVM 按目标支持的行为确认手势，交付的帧带有行为键和阶段。若按钮只实现单击，同一按键在其他组件上的双击声明不会让按钮等待。
 5. 默认帧的手势为 `DEFAULT`，行为键为空。匹配行为已被接手或正在等待时不再触发默认处理。显式改绑的行为即使未命中当前按键也会屏蔽原触发方式。层不得再次识别手势或向下层转交。
-6. HTML 负责命中、焦点、样式、冒泡及 Lua 参数适配。默认事件和改绑事件都向 Lua 的首个变参提供 `input` 快照，保留原有形参顺序。按钮只在行为激活时调用一次，持续拖动可以接收完整过程。脚本沿用原 GuiVM 上下文和现有 Lua 调度器。
-7. 前台渲染周期即使没有移动也会推进长按和延迟短按。发布新树时，层在旧目标释放前用 `Control.remap` 交接同一身份的接收者。目标消失或禁用时取消相关手势。窗口失焦、切换层、界面被覆盖或关闭时取消原层的操作。旧按键的松开不会交给新层。V 的实际切换键和 Esc 优先保留给宿主。
+6. 前台渲染周期即使没有移动也会推进长按和延迟短按。发布新树时，层在旧目标释放前用 `Control.remap` 交接同一身份的接收者。目标消失或禁用时取消相关手势。窗口失焦、切换层、界面被覆盖或关闭时取消原层的操作。旧按键的松开不会交给新层。
 
 ## 新层接入
 
 只接收默认输入的层可在 `onInput` 中使用 `router.dispatch(List.of(), List.of(), this::onDefault)`。支持绑定行为时，把命中目标按从近到远的顺序放入第一组列表，焦点目标放入第二组。目标通过 `action(key)` 返回接收 [GuiInputFrame](GuiInputFrame.java) 的方法，未实现的键返回 `null`。简单界面可以让层自身同时实现 [GuiKeyTarget](GuiKeyTarget.java)。
 
-原先用 GuiEventListener 的渲染层需要把键鼠回调合并到 onInput。以前放在 api/sub_system/html/input 下的行为接口和注解都已迁至 api/gui_vm/input。下面的单目标层仅在指针命中时提供自身，键盘还可以使用它的焦点。
+下面的单目标层仅在指针命中时提供自身，键盘还可以使用它的焦点。
 
 ```java
 @Override
@@ -92,10 +85,4 @@ private boolean open(GuiInputFrame frame) {
 
 ## 游戏内自检
 
-当前运行版的 `-PkeyBindingsCheck=true` 仍使用独立按键文件。接入文件装配后，原有 13 条声明移入 GUI 入口的 `keybindings`，补测打开期间改绑和无效配置回滚。测试组件记录选择器和物品格的行为键、操作编号与阶段。页面按钮走实际的 Lua 事件和无人机移动指令。校验还覆盖默认输入帧、移开后的空白点击、热更新时延续或取消手势、文件名、冷启动时的解析错误和重新打开后的改绑。
-
-```powershell
-gradle --offline --no-configuration-cache -I src/test/gradle/database-client-check.gradle -PkeyBindingsCheck=true runDatabaseClientCheck
-```
-
-本轮报告位于 `build/database-client-check/<本轮编号>/result.txt`，成功时以 `PASS` 结束。
+执行 `gradle --offline --no-configuration-cache -I src/test/gradle/gui-client-check.gradle runGuiClientCheck`。报告位于 `build/gui-client-check/<本轮编号>/result.txt`。

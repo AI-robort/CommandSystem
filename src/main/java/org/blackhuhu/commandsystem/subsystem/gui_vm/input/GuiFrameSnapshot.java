@@ -77,7 +77,7 @@ record GuiFrameSnapshot(Type type, long timeNanos, Start origin, String actionKe
         return Collections.unmodifiableMap(args);
     }
 
-    /** Lua 事件可跨输入周期保留字段。对组件交来的可变表和列表在按下时取值。 */
+    /** 事件可跨输入周期保留字段。对组件交来的可变表和列表在按下时取值。 */
     static Object snapshot(Object value, int depth) {
         if (value == null || value instanceof Boolean || value instanceof String || value instanceof Byte
                 || value instanceof Short || value instanceof Integer || value instanceof Long

@@ -30,7 +30,7 @@ public final class CommandTransportCheck {
     private static final DataObject EMPTY = OBJECTS.builder().build();
     private static final CommandWire WIRE = new CommandWire(OBJECTS);
     private static final UUID SESSION = UUID.randomUUID(), QUERY = UUID.randomUUID(), SEND = UUID.randomUUID();
-    private static final Open OPEN = new Open(SESSION, 1, 3, 5);
+    private static final Open OPEN = new Open(SESSION, 1, 3);
     private static final CommandRoute GET = new CommandRoute("remote", "query <id>", Side.CLIENT, Side.SERVER, true);
     private static final CommandRoute SET = new CommandRoute("remote", "submit <id>", Side.CLIENT, Side.SERVER, false);
     private static final AtomicInteger executed = new AtomicInteger();
@@ -142,7 +142,7 @@ public final class CommandTransportCheck {
             inbound(backend, peer, link, exports);
             var old = backend.execute("query 1").toCompletableFuture();
             var sent = peer.take(Request.class);
-            var next = backend.connect(new Open(UUID.randomUUID(), 2, 4, 0), peer);
+            var next = backend.connect(new Open(UUID.randomUUID(), 2, 4), peer);
             code(old.join(), Code.UNAVAILABLE);
             check(link.state() == CommandChannel.State.CLOSED, "切号未关闭旧会话");
             next.receive(copy(receipt(sent, 0, backend.results.success(EMPTY))));

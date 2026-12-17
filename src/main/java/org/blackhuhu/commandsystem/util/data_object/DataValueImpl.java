@@ -4,7 +4,6 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
-import org.squiddev.cobalt.LuaValue;
 
 import java.util.Arrays;
 import java.util.ConcurrentModificationException;
@@ -24,15 +23,13 @@ final class DataValueImpl extends VersionNode implements DataValue {
         final DataType declared;
         final Form origin;
         volatile Slot<Object> java;
-        volatile Slot<LuaValue> lua;
         volatile Slot<byte[]> binary;
 
-        State(Stamp version, DataType type, Form origin, Object value, LuaValue script, byte[] bytes, State old) {
+        State(Stamp version, DataType type, Form origin, Object value, byte[] bytes, State old) {
             this.version = version;
             this.declared = type;
             this.origin = origin;
             java = value != null || old == null ? new Slot<>(value == null ? null : version, value) : old.java.stale();
-            lua = script != null || old == null ? new Slot<>(script == null ? null : version, script) : old.lua.stale();
             binary = bytes != null || old == null ? new Slot<>(bytes == null ? null : version, bytes) : old.binary.stale();
         }
     }
@@ -40,10 +37,10 @@ final class DataValueImpl extends VersionNode implements DataValue {
     final DataCodecRegistryImpl registry;
     private volatile State state;
 
-    DataValueImpl(DataCodecRegistryImpl registry, DataType type, Object value, LuaValue script, byte[] bytes) {
+    DataValueImpl(DataCodecRegistryImpl registry, DataType type, Object value, byte[] bytes) {
         this.registry = registry;
-        Form source = bytes != null ? Form.BINARY : script != null ? Form.LUA : Form.JAVA;
-        state = new State(stamp(), type, source, value, script, bytes, null);
+        Form source = bytes != null ? Form.BINARY : Form.JAVA;
+        state = new State(stamp(), type, source, value, bytes, null);
         children(child -> child.attach(this));
     }
 
@@ -52,18 +49,18 @@ final class DataValueImpl extends VersionNode implements DataValue {
         State s = current();
         DataValueImpl copy;
         if (DataTypes.NULL.equals(s.declared)) {
-            copy = new DataValueImpl(registry, s.declared, null, null, new byte[0]);
+            copy = new DataValueImpl(registry, s.declared, null, new byte[0]);
         } else if (DataTypes.OBJECT.equals(s.declared)) {
             Object data = DataObjectContents.readOnly((DataObject) javaValue());
-            copy = new DataValueImpl(registry, s.declared, data, null, null);
+            copy = new DataValueImpl(registry, s.declared, data, null);
         } else if (DataTypes.LIST.equals(s.declared)) {
             var fields = ((List<?>) javaValue()).stream().map(item -> ((DataValueImpl) item).readOnlyCopy()).toList();
-            copy = new DataValueImpl(registry, s.declared, fields, null, null);
+            copy = new DataValueImpl(registry, s.declared, fields, null);
         } else if (s.binary.value != null) {
-            copy = new DataValueImpl(registry, s.declared == null ? type(s) : s.declared, null, null, s.binary.value);
+            copy = new DataValueImpl(registry, s.declared == null ? type(s) : s.declared, null, s.binary.value);
         } else {
             Object value = javaValue();
-            copy = new DataValueImpl(registry, s.declared, registry.isolate(this, value), null, null);
+            copy = new DataValueImpl(registry, s.declared, registry.isolate(this, value), null);
         }
         check(s);
         copy.readOnly = true;
@@ -95,7 +92,6 @@ final class DataValueImpl extends VersionNode implements DataValue {
         State s = current();
         return Optional.ofNullable(switch (form) {
             case JAVA -> s.java.consumed;
-            case LUA -> s.lua.consumed;
             case BINARY -> s.binary.consumed;
         });
     }
@@ -121,11 +117,6 @@ final class DataValueImpl extends VersionNode implements DataValue {
         publish(List.of(this), field);
     }
 
-    @Override public void commitLua(DataType type, LuaValue value) {
-        writable();
-        publish(List.of(this), (DataValueImpl) registry.fromLua(type, value));
-    }
-
     @Override public void commitBytes(DataType type, byte[] bytes) {
         writable();
         publish(List.of(this), (DataValueImpl) registry.fromBytes(type, bytes));
@@ -144,11 +135,11 @@ final class DataValueImpl extends VersionNode implements DataValue {
     @Override void changed(Tick next, DataValueImpl replacement) {
         State old = state;
         if (replacement == null) {
-            state = new State(next, old.declared, Form.JAVA, old.java.value, null, null, old);
+            state = new State(next, old.declared, Form.JAVA, old.java.value, null, old);
         } else {
             children(child -> child.detach(this));
             State src = replacement.state;
-            state = new State(next, src.declared, src.origin, src.java.value, src.lua.value, src.binary.value, old);
+            state = new State(next, src.declared, src.origin, src.java.value, src.binary.value, old);
             children(child -> child.attach(this));
         }
     }
@@ -168,31 +159,15 @@ final class DataValueImpl extends VersionNode implements DataValue {
         synchronized (s) {
             if (s.java.value != null) return s.java.value;
             DataType type = type(s);
-            value = s.lua.value != null ? registry.decodeLua(type, s.lua.value) : registry.decodeBinary(type, s.binary.value);
+            value = registry.decodeBinary(type, s.binary.value);
             check(s);
             s.java = new Slot<>(s.version, Objects.requireNonNull(value));
             if (DataTypes.OBJECT.equals(type) || DataTypes.LIST.equals(type)) {
-                // Lua 表首次展开为 Java 容器时才出现反向边。
                 children(child -> child.attach(this));
             }
             check(s);
             return value;
         }
-    }
-
-    LuaValue luaValue() {
-        State s = current();
-        LuaValue value = s.lua.value;
-        if (value == null) synchronized (s) {
-            value = s.lua.value;
-            if (value == null) {
-                value = isNull() ? org.squiddev.cobalt.Constants.NIL : registry.encodeLua(type(s), javaValue(s));
-                check(s);
-                s.lua = new Slot<>(s.version, value);
-            }
-        }
-        check(s);
-        return LuaData.copy(value);
     }
 
     @Override public byte[] bytes() {
@@ -219,7 +194,6 @@ final class DataValueImpl extends VersionNode implements DataValue {
         return switch (a.origin) {
             case JAVA -> Objects.deepEquals(a.java.value, b.java.value);
             case BINARY -> Arrays.equals(a.binary.value, b.binary.value);
-            case LUA -> a.lua.value.equals(b.lua.value);
         };
     }
 
@@ -228,7 +202,6 @@ final class DataValueImpl extends VersionNode implements DataValue {
         return 31 * Objects.hashCode(s.declared) + switch (s.origin) {
             case JAVA -> s.java.value instanceof byte[] bytes ? Arrays.hashCode(bytes) : s.java.value.hashCode();
             case BINARY -> Arrays.hashCode(s.binary.value);
-            case LUA -> s.lua.value.hashCode();
         };
     }
 }

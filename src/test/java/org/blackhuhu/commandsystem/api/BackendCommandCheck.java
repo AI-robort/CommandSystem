@@ -1,13 +1,11 @@
 package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
-import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
 import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.Command;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
@@ -75,12 +73,6 @@ public final class BackendCommandCheck {
     @Version("1.1")
     @BackendMethod(key = "work", side = Side.SERVER)
     private static final class Work extends Probe {
-        @Command(template = "pack select <key:string>", side = Side.SERVER)
-        private DataObject select(ServerDatabaseRegistry database, DataObject args) {
-            database.selectControlPack(args.getString("key"));
-            return args;
-        }
-
         @Command(template = "unit set [items] {options}", side = Side.SERVER)
         private DataObject set(DataObject args) {
             check(initial != null, "先初始化再执行");
@@ -285,17 +277,6 @@ public final class BackendCommandCheck {
         disabled(backend, "discard 1");
         checkModuleKeys(backend, info);
         checkReplacement(backend, info, forward, empty);
-        try (var packs = new PackFixtures("Demo"); var server = new ServerDatabaseRegistryImpl()) {
-            UUID player = UUID.randomUUID(), account = UUID.randomUUID();
-            packs.install(server);
-            PackFixtures.connect(server, player);
-            server.putAccount(account, empty.with("playerId", player).with("accountId", account));
-            var commands = register.create(Side.SERVER, codec, () -> Side.SERVER, () -> server.forPlayer(player));
-            commands.init(empty);
-            run(commands, "pack select custom:Demo");
-            check(server.account(account).orElseThrow().getString(ControlPack.ACCOUNT_FIELD).equals("custom:Demo"),
-                    "后端只传包键，宿主绑定决定修改哪个账号");
-        }
         checkWatches();
         System.out.println("BackendCommandCheck passed");
     }

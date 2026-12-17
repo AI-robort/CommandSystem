@@ -3,7 +3,6 @@ package org.blackhuhu.commandsystem.subsystem.database.file_source;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
@@ -25,7 +24,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
 
-/** 某个存储范围的一代目录。换包直接废弃整代，异步操作永远不能跟到下一个目录。 */
+/** 一个存储范围内的目录及监听。关闭后停止交付在途读取。 */
 public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     private record Revision(long value) implements Stamp {
         @Override public boolean same(Stamp other) { return other != null && value == other.value(); }
@@ -45,28 +44,20 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     }
 
     private final String key;
-    private final String pack;
-    private final PackIndex packIndex;
-    private volatile Stamp stamp;
+    private final Stamp stamp;
     private final FileSources files;
-    private final TransferredFiles transferred;
     private final Cache cache;
     private final FileWatcherImpl watcher = new FileWatcherImpl();
     private final Map<String, Tracked> tracked = new HashMap<>();
     private final Map<Path, Set<Tracked>> watched = new HashMap<>();
     private volatile boolean closed;
 
-    public static String packName(String name) {
-        if (name != null && name.startsWith("custom:") && FileSources.validPack(name.substring(7))) return name;
-        return FileSources.validPack(name) || GameResources.pack(name) != null ? name : null;
-    }
-
     /** 注册目录和磁盘文件共用段名规则，额外拒绝可伪造 ZIP 根的目录名。 */
     public static boolean validFolder(String name) {
         return FileSources.validName(name) && !name.toLowerCase(java.util.Locale.ROOT).endsWith(".zip");
     }
 
-    /** 与普通配置的读取边界一致。注册子项不得在缓存、安装包或展示副本里生成文件夹。 */
+    /** 注册子项不能与私有目录重叠。 */
     public static boolean reservedFolder(String name) {
         return FileSources.reserved(name);
     }
@@ -78,9 +69,6 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
 
     private RootFiles(CacheImpl cache, String key, FileSources files) {
         this.key = key;
-        this.pack = null;
-        this.packIndex = null;
-        this.transferred = null;
         this.files = files;
         stamp = revision();
         this.cache = cache.observed(() -> {}, this::live);
@@ -88,50 +76,15 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
 
     String fullKey(String relative) { return key + ":" + relative; }
 
-    public RootFiles(CacheImpl cache, String key, String selected, GameResources resources) {
-        this.key = key;
-        var requested = ControlPack.KEY.equals(key) ? packName(selected) : null;
-        var remote = resources.remote(requested);
-        var index = resources.packs();
-        boolean indexed = index != null && index.selectable(requested);
-        // 历史键和本机同名文件都不能代替当前服务端的正式授权。
-        pack = indexed || remote != null ? requested : null;
-        packIndex = indexed ? index : null;
-        transferred = remote == null ? null : new TransferredFiles(pack, remote, cache);
-        if (indexed) files = new FileSources(resources.new Mount(pack));
-        else if (GameResources.source(key)) files = new FileSources(resources.new Mount(GameResources.BUILTIN.equals(key)));
-        else files = null;
-        stamp = revision();
-        this.cache = cache.observed(() -> {}, this::live);
-        if (indexed || GameResources.RESOURCE.equals(key)) resources.subscribe(this);
-    }
-
     private static Stamp revision() {
         var clock = new ProducerStamp();
         clock.now();
         return new Revision(clock.value());
     }
 
-    /** 同一份文件保留身份，失效缓存戳。所有相关根先完成换戳，再统一发送通知。 */
-    synchronized void resourceChanged(Set<DirtyMarkTransfer> marks) {
-        if (closed) return;
-        stamp = revision();
-        for (var file : tracked.values()) {
-            if (file.entry != null) file.entry.invalidate();
-            marks.addAll(file.marks.keySet());
-        }
-    }
-
     public boolean live() { return !closed; }
-    public boolean available() { return files != null || transferred != null; }
+    public boolean available() { return live(); }
     public Stamp stamp() { return stamp; }
-    public Optional<String> currentKey() { return Optional.ofNullable(pack); }
-
-    /** 仅已授权的服务端包根持有本代配置，客户端不能读取原始内容。 */
-    public Optional<BuildDocument> build() {
-        check();
-        return Optional.ofNullable(packIndex == null ? null : packIndex.build(pack));
-    }
 
     private void check() {
         if (closed) throw new CancellationException("文件根已切换");
@@ -139,19 +92,16 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
 
     @Override public List<String> fileKeys() {
         check();
-        if (transferred != null) return transferred.knownKeys();
         return listFiles();
     }
 
-    /** 只在数据库枚举工作线程调用。主线程的同步视图仅读已同步的列表。 */
+    /** 由数据库枚举工作线程读取当前文件根。 */
     public List<String> listFiles() {
         return fileKeys(ignored -> Optional.empty());
     }
 
     List<String> fileKeys(Function<String, Optional<Set<String>>> children) {
         check();
-        if (transferred != null) return transferred.syncKeys();
-        if (files == null) return List.of();
         try {
             var paths = files.fileKeys(folder -> {
                 check();
@@ -165,20 +115,17 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     }
 
     @Override public CompletionStage<Snapshot> readFile(String path, DirtyMarkTransfer dirty) {
-        if (transferred != null) return transferred.readFile(path, dirty);
         return request(path, dirty, cache::read);
     }
 
     @Override public <T> CompletionStage<T> bakeFile(String path, Cache.Baker<Snapshot, T> baker,
                                                      DirtyMarkTransfer dirty) {
-        if (transferred != null) return transferred.bakeFile(path, baker, dirty);
         return request(path, dirty, entry -> cache.bake(entry, baker));
     }
 
     /** 先记录原标记，后在后台检查路径并开始监听。调用方提前退订后，迟到结果不能恢复它。 */
     private <T> CompletionStage<T> request(String path, DirtyMarkTransfer dirty,
                                            Function<FileSources.Entry, CompletionStage<T>> call) {
-        if (files == null) return CompletableFuture.failedFuture(new IllegalStateException("当前没有选中的控制包"));
         Tracked file;
         FileSources.Entry ready;
         Listener listener;
@@ -233,7 +180,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
                         entry.forget();
                         throw new UncheckedIOException(failure);
                     }
-                    // 同一 ZIP 的多个已读条目共用外层文件监听。
+                    // 同一路径只注册一次监听。
                     file.watchPath = watchPath;
                     watched.computeIfAbsent(watchPath, ignored -> new HashSet<>()).add(file);
                 }
@@ -244,7 +191,6 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
     }
 
     @Override public synchronized void unwatchFile(String path, DirtyMarkTransfer dirty) {
-        if (transferred != null) transferred.unwatchFile(path, dirty);
         Tracked file = tracked.get(path);
         if (file != null) file.marks.remove(dirty);
     }
@@ -273,10 +219,7 @@ public final class RootFiles implements FileSource.Indexed, AutoCloseable {
         tracked.clear();
         watched.clear();
         watcher.close();
-        return () -> {
-            if (transferred != null) transferred.close();
-            changed.forEach(DirtyMarkTransfer::markDirty);
-        };
+        return () -> changed.forEach(DirtyMarkTransfer::markDirty);
     }
 
     @Override public void close() { retire().run(); }

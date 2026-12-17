@@ -1,6 +1,5 @@
 package org.blackhuhu.commandsystem.subsystem.database;
 
-import net.minecraft.server.packs.resources.ResourceManager;
 import net.neoforged.neoforge.common.util.Lazy;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
@@ -15,28 +14,12 @@ import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.command_system.CacheFiles;
 import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
-import org.blackhuhu.commandsystem.api.database.command_system.build_config.Build;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.selection.ControlPackCatalog;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
-import org.blackhuhu.commandsystem.api.sub_system.file_web.FileWebReader;
-import org.blackhuhu.commandsystem.auto_register.construction.ConstructionViewImpl;
-import org.blackhuhu.commandsystem.auto_register.file_web.FileWebImpl;
-import org.blackhuhu.commandsystem.auto_register.lua.LuaRefIndex;
 import org.blackhuhu.commandsystem.subsystem.database.cache.CacheImpl;
-import org.blackhuhu.commandsystem.subsystem.database.construction.ConstructionClient;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.BuildDocument;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.FileDatabase;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.GameResources;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.PackIndex;
 import org.blackhuhu.commandsystem.subsystem.database.file_source.RootFiles;
-import org.blackhuhu.commandsystem.subsystem.database.file_source.TransferredFiles;
 import org.blackhuhu.commandsystem.subsystem.database.path.PathTree;
-import org.blackhuhu.commandsystem.util.file_web.FileWebRuntime;
-import org.blackhuhu.commandsystem.util.file_web.FileWebView;
 import org.blackhuhu.commandsystem.util.infrastructure.RegistrationFactory;
 
 import java.nio.file.Path;
@@ -65,8 +48,6 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
         final FileSystemModule.Registry files = new FileSystemModule.Registry();
 
         final Set<String> common = ConcurrentHashMap.newKeySet();
-        volatile FileWebRuntime fileWeb;
-        volatile ConstructionClient construction;
         volatile boolean closed;
 
         Lazy<Class<? extends Module>> entry(String key) {
@@ -76,7 +57,6 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
     }
 
     private final Catalog catalog;
-    protected final GameResources resources;
     private final boolean owner;
     private final Storage local;
     private boolean initialized;
@@ -104,33 +84,18 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
     protected DatabaseRegistryImpl(boolean server) {
         catalog = new Catalog();
         owner = true;
-        resources = new GameResources(server);
         local = server ? null : newStorage(DatabasePaths.localCache());
     }
 
     /** 账号访问入口只共享声明，不能修改主表。 */
     protected DatabaseRegistryImpl(DatabaseRegistryImpl master) {
         catalog = master.catalog;
-        resources = master.resources;
         owner = false;
         local = null;
     }
 
-    /** 仅由本端宿主在初始装配和 Minecraft 资源重载完成时调用。 */
-    public final void reloadResources(ResourceManager manager) {
-        checkOwner();
-        resources.reload(manager);
-    }
-
     protected boolean valid() {
         return !catalog.closed;
-    }
-
-    /** 由宿主为主表装配一次。各账号仍按原流程懒加载自己的入口。 */
-    public final synchronized void attachFileWeb(FileWebRuntime runtime) {
-        checkOwner();
-        if (catalog.fileWeb != null) throw new IllegalStateException("文件网已装配");
-        catalog.fileWeb = Objects.requireNonNull(runtime);
     }
 
     /** 仅注册桥提供胜出项的声明。独立数据库也能在 init 时按本表补齐目录。 */
@@ -145,20 +110,14 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
         checkOwner();
         if (initialized) throw new IllegalStateException("文件根装配已结束");
         String relative = DatabasePaths.relative(directory);
-        if (!catalog.files.sources.containsKey(key) || relative.isEmpty() || ControlPack.KEY.equals(key)
-                || GameResources.source(key) || catalog.files.diskRoots.putIfAbsent(key, relative) != null) {
+        if (!catalog.files.sources.containsKey(key) || relative.isEmpty()
+                || catalog.files.diskRoots.putIfAbsent(key, relative) != null) {
             throw new IllegalArgumentException("文件根声明无效或重复 " + key);
         }
     }
 
     protected final Storage newStorage(Path directory) {
-        return new Storage(directory, resources, catalog.files);
-    }
-
-    public final synchronized void attachConstruction(ConstructionClient client) {
-        checkOwner();
-        if (local == null || catalog.construction != null) throw new IllegalStateException("施工视图仅在客户端装配一次");
-        catalog.construction = Objects.requireNonNull(client);
+        return new Storage(directory, catalog.files);
     }
 
     protected final void checkAccess() {
@@ -219,98 +178,6 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
     private BooleanSupplier storageBinding(Storage store) {
         CacheImpl cache = store.cache;
         return () -> valid() && store.cache == cache && !cache.isClosed();
-    }
-
-    /** 为本次账号和文件根提供 Lua 索引视图，后端不自行推算存档目录。 */
-    public final LuaRefIndex.View luaRefs() {
-        var store = storage(true);
-        var index = (LuaRefIndex) get(LuaRefIndex.KEY, Module.class).orElseThrow(
-                () -> new IllegalStateException("未登记 Lua Ref 索引"));
-        synchronized (store) {
-            checkAccess();
-            return index.bound(store.directory, storageBinding(store));
-        }
-    }
-
-    /** 文件网在图锁外一次捕获账号存储。每个入口再单独固定文件根，换包不撤销普通配置的图。 */
-    private final class FileSession implements FileWebRuntime.Session {
-        private final Storage store = storage(true);
-        private final BooleanSupplier valid = storageBinding(store);
-        private final Object scope = store.fileScope(valid);
-
-        @Override public boolean valid() { return valid.getAsBoolean(); }
-        @Override public Object scope() { return scope; }
-        @Override public boolean diskSource(String key) { return catalog.files.diskRoots.containsKey(key); }
-
-        @Override
-        public BooleanSupplier bind(String key) {
-            RootFiles root = store.root(prefix(key));
-            return root == null ? valid : () -> valid.getAsBoolean() && root.live();
-        }
-
-        @Override
-        public FileWebRuntime.Graph beginFileGraph(DirtyMarkTransfer dirty, BooleanSupplier bound) {
-            return store.files.beginGraph(dirty, bound);
-        }
-
-        @Override
-        public CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty, BooleanSupplier bound) {
-            return DatabaseRegistryImpl.this.files().readSource(key, dirty, bound);
-        }
-
-        @Override
-        public void unwatchFile(String path, DirtyMarkTransfer dirty, BooleanSupplier bound) {
-            store.files.unwatch(path, dirty, bound);
-        }
-    }
-
-    /** 显式申请的独立预览视图。普通数据库和其他页面不能凭带前缀的路径借用它。 */
-    protected final ControlPackPreview preview(ControlPackCatalog.Entry entry, ControlPackTransfer transfer,
-                                               BooleanSupplier active) {
-        var store = storage(true);
-        var bound = storageBinding(store);
-        var source = new TransferredFiles(entry.key(), transfer, store.cache);
-        class Preview implements ControlPackPreview, FileWebRuntime.Session {
-            final String prefix = KEY + ":" + entry.key() + "/";
-            volatile boolean closed;
-            final FileWebReader reader = new FileWebImpl().bound(catalog.fileWeb, this);
-            public boolean valid() { return !closed && active.getAsBoolean() && bound.getAsBoolean(); }
-            public Object scope() { return this; }
-            public boolean diskSource(String key) { return false; }
-            public String key() { return entry.key(); }
-            public DataObject manifest() { return entry.manifest(); }
-            public String fileKey(String path) {
-                if (!valid()) throw new IllegalStateException("预览已关闭");
-                try { PackIndex.validate(path, true); }
-                catch (SecurityException denied) { throw new IllegalArgumentException("非法预览路径", denied); }
-                return prefix + path;
-            }
-            public FileWebReader files() { return reader; }
-            private String relative(String key) {
-                if (!key.startsWith(prefix)) throw new SecurityException("预览不能跨包");
-                String path = key.substring(prefix.length());
-                PackIndex.validate(path, true);
-                return path;
-            }
-            public BooleanSupplier bind(String key) { relative(key); return this::valid; }
-            public FileWebRuntime.Graph beginFileGraph(DirtyMarkTransfer dirty, BooleanSupplier live) {
-                return store.files.beginGraph(dirty, live);
-            }
-            public CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty, BooleanSupplier live) {
-                String path = relative(key);
-                return store.files.read(key, "", dirty, live, source, () -> !valid(),
-                        () -> source.readFile(path, dirty), value -> value);
-            }
-            public void unwatchFile(String key, DirtyMarkTransfer dirty, BooleanSupplier live) {
-                store.files.unwatch(key, dirty, live);
-            }
-            public void close() {
-                closed = true;
-                source.close();
-                store.files.removeExpired();
-            }
-        }
-        return new Preview();
     }
 
     @Override
@@ -392,9 +259,8 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
         var slot = slot(store, prefix(key));
         var instance = slot.get(store.cache, this::valid);
         var bound = storageBinding(store);
-        var pack = store.control;
         var handle = view.issue(request, (frame, data) -> factory.open(instance, frame, data),
-                () -> bound.getAsBoolean() && store.control == pack && slot.loaded(instance));
+                () -> bound.getAsBoolean() && slot.loaded(instance));
         slot.track(handle, instance);
         return handle;
     }
@@ -403,14 +269,6 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
     public <T extends Module> void registerDataGetter(String key, DataGetter.Read<T, DataObject> method) {
         Objects.requireNonNull(method);
         this.<T>register(key, false, (s, a, d) -> CompletableFuture.completedFuture(method.read(s, a)));
-    }
-
-    /** 服务端在提交扫描任务前捕获本端胜出的包内配置类型，不捕获玩家或账号。 */
-    public final Class<? extends BuildDocument> packBuildType() {
-        checkOwner();
-        var children = catalog.files.children.get(ControlPack.KEY);
-        var type = children == null ? null : children.type(Build.KEY);
-        return type == null ? null : type.asSubclass(BuildDocument.class);
     }
 
     /** 注册桥已经合并校验父子路径。此处仅绑定本地方法的接收者，远端请求桩不持有子项。 */
@@ -423,8 +281,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
                                                       Supplier<Class<? extends Module>> type, List<String> paths) {
         checkOwner();
         if (initialized) throw new IllegalStateException("文件子模块装配已结束");
-        if (!catalog.files.sources.containsKey(root) || !(catalog.files.diskRoots.containsKey(root)
-                || ControlPack.KEY.equals(root) || GameResources.source(root))) {
+        if (!catalog.files.sources.containsKey(root) || !catalog.files.diskRoots.containsKey(root)) {
             throw new IllegalArgumentException("未登记的文件根 " + root);
         }
         for (String path : paths) {
@@ -547,11 +404,6 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
                 var selected = selectedRoot(store, key);
                 instance = rooted.bound(selected, this, slot.view(selected, () -> store.cache));
             }
-            if (instance instanceof FileWebView files) {
-                store.fileWeb = catalog.fileWeb;
-                instance = files.bound(store.fileWeb, new FileSession());
-            }
-            if (instance instanceof ConstructionViewImpl view) view.bind(catalog.construction);
         } catch (IllegalStateException failure) {
             throw new IllegalStateException("存储加载失败 " + key, failure);
         }
@@ -654,75 +506,37 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
         if (!owner) throw new SecurityException("账号入口不能关闭主表");
         if (catalog.closed) return;
         catalog.closed = true;
-        try {
-            closeStorages();
-        } finally {
-            try {
-                if (catalog.construction != null) catalog.construction.reset();
-            } finally {
-                if (catalog.fileWeb != null) catalog.fileWeb.close();
-            }
-        }
+        closeStorages();
     }
 
-    /** 先让本端存储完成保存和释放，最后再关闭它们共用的文件网。 */
     protected void closeStorages() {
         local.close();
     }
 
     /** 客户端保存登记的句柄。服务端只在首次命中具体键时创建账号自己的句柄。 */
     protected static final class Storage {
-        private Path directory;
         private final Map<String, StorageSlot> slots = new HashMap<>();
         final FileSubscriptions files = new FileSubscriptions();
         volatile CacheImpl cache;
         private final FileSystemModule.Registry declarations;
         private final Map<String, RootFiles> mounted = new ConcurrentHashMap<>();
-        private volatile RootFiles control;
-        private final GameResources resources;
-        private long packVersion = -1;
-        private volatile FileWebRuntime fileWeb;
-        private Object scope;
-        private BooleanSupplier scopeValid;
         private volatile DataObject initial;
 
-        private Storage(Path directory, GameResources resources, FileSystemModule.Registry declarations) {
-            this.resources = resources;
-            this.directory = directory;
+        private Storage(Path directory, FileSystemModule.Registry declarations) {
             this.declarations = declarations;
             cache = new CacheImpl(() -> declarations.persistence(directory));
-            control = new RootFiles(cache, ControlPack.KEY, null, resources);
         }
 
         /** 只为实际访问的文件根分配监听器。模块空闲释放不会撤销根上仍然有效的监听。 */
         RootFiles root(String key) {
-            if (ControlPack.KEY.equals(key)) return control;
             String folder = declarations.diskRoots.get(key);
-            if (folder == null && !GameResources.source(key)) return null;
+            if (folder == null) return null;
             RootFiles current = mounted.get(key);
             if (current != null) return current;
             synchronized (mounted) {
                 if (cache.isClosed()) throw new SecurityException("文件存储已关闭");
-                return mounted.computeIfAbsent(key, name -> folder == null
-                        ? new RootFiles(cache, name, null, resources) : RootFiles.directory(cache, name, folder));
+                return mounted.computeIfAbsent(key, name -> RootFiles.directory(cache, name, folder));
             }
-        }
-
-        /** 两端按同一个选包版本换根。同一轮内切走再切回同名包也会使旧请求失效。 */
-        public void selectPack(String key, long version) {
-            Runnable notify;
-            synchronized (this) {
-                if (cache.isClosed() || version <= packVersion) return;
-                var next = new RootFiles(cache, ControlPack.KEY, key, resources);
-                packVersion = version;
-                notify = control.retire();
-                control = next;
-            }
-            snapshot().forEach(StorageSlot::closeHandles);
-            notify.run();
-            cache.monitor().invalidate();
-            retireChildren(ControlPack.KEY);
-            removeExpiredWatches();
         }
 
         private void resetCache(Path directory) {
@@ -731,13 +545,9 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
             synchronized (this) {
                 synchronized (mounted) {
                     previous = cache;
-                    this.directory = directory;
                     var next = new CacheImpl(() -> declarations.persistence(directory));
                     mounted.forEach((key, files) -> notifications.put(key, files.retire()));
                     mounted.clear();
-                    notifications.put(ControlPack.KEY, control.retire());
-                    packVersion = -1;
-                    control = new RootFiles(next, ControlPack.KEY, null, resources);
                     cache = next;
                 }
             }
@@ -754,16 +564,6 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
 
         public void pollFileChanges() {
             mounted.values().forEach(RootFiles::poll);
-            control.poll();
-        }
-
-        private synchronized Object fileScope(BooleanSupplier valid) {
-            if (!valid.getAsBoolean()) throw new SecurityException("文件访问绑定已过期");
-            if (scope == null || !scopeValid.getAsBoolean()) {
-                scope = new Object();
-                scopeValid = valid;
-            }
-            return scope;
         }
 
         private synchronized StorageSlot slot(String key, Class<? extends Module> type, Catalog catalog) {
@@ -802,12 +602,9 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
 
         public void removeExpiredWatches() {
             files.removeExpired();
-            FileWebRuntime web = fileWeb;
-            if (web != null) web.removeExpired();
         }
 
         public void close() {
-            control.close();
             cache.close();
             List<RootFiles> roots;
             synchronized (mounted) {

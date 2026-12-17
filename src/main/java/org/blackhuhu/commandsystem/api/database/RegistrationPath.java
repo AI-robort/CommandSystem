@@ -9,7 +9,7 @@ import java.util.Objects;
  * {@link FileRegistration} 返回的目录树节点。构造参数依次为已解析的上级与本层单段名称。
  * 空名称继承上级目录。注册桥按胜出声明逐层解析，目录只用于定位文件和派生相对模板。
  * 直属文件来源的 {@link RegisterFileMethod#key()} 决定读取前缀。
- * 顶层从空相对路径开始，动态来源在访问时绑定。目录声明不保存账号、包名或物理路径。
+ * 顶层从空相对路径开始，目录声明不保存账号或物理路径。
  */
 public class RegistrationPath {
     private final RegistrationPath parent;

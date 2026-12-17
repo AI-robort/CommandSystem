@@ -57,8 +57,7 @@ public final class CommandConnection implements CommandChannel.Peer, AutoCloseab
     }
 
     private static boolean matches(Open open, Versions versions) {
-        return open != null && versions != null && open.accountEpoch() == versions.epoch()
-                && open.packVersion() == versions.pack();
+        return open != null && versions != null && open.accountEpoch() == versions.epoch();
     }
 
     @Override public boolean active() {
@@ -89,7 +88,7 @@ public final class CommandConnection implements CommandChannel.Peer, AutoCloseab
         Versions current = versions.get();
         if (player != null && current != null && player().isPresent() && !matches(binding, current)) {
             long generation = binding == null ? 1 : binding.generation() + 1;
-            bind(new Open(UUID.randomUUID(), generation, current.epoch(), current.pack()));
+            bind(new Open(UUID.randomUUID(), generation, current.epoch()));
         }
         if (player == null) tryPending(current);
         if (channel != null) channel.tick();

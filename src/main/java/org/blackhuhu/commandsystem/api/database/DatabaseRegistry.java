@@ -8,8 +8,6 @@ import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.preview.ControlPackPreview;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer;
 
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
@@ -33,17 +31,16 @@ import java.util.function.Supplier;
  * 同一来源的读取、烘焙和直接访问共用当前范围内的同一个句柄。
  *
  * <p>每个公开文件来源通过自己的注册键提供读取入口。例如
- * {@code readFile("CustomGuiSetting:pages/main.html", dirty)} 由 CustomGuiSetting 读取
- * {@code config/command_system/custom_gui_setting/pages/main.html}。磁盘文件根下任意深度的普通文件
+ * {@code readFile("docs:pages/main.txt", dirty)} 从注册为 docs 的目录下取得
+ * {@code pages/main.txt}。磁盘文件根下任意深度的普通文件
  * 均可直接取得原文，无需为每个子目录或文件登记处理方法。下属模块沿用所属系统的前缀。
  *
  * <p>{@code read("role:health", args, dirty)} 按 {@link DataGetter} 声明读取业务快照。
- * {@code readFile("controlPack:pages/main.html", dirty)} 调用本地 {@link DataGetter.File}，
+ * {@code readFile("docs:pages/main.txt", dirty)} 调用本地 {@link DataGetter.File}，
  * 只向来源传入内部键和原标记。两种获取方法独立校验类型和权限，不互相回退。
- * 跨端业务查询只允许访问显式导出的 COMMON 数据获取方法。客户端控制包来源另经数据库的
- * {@link ControlPackTransfer} 分别取得正式包的公开文件或详情预览文件，不向网络开放任意文件键或本地处理方法。
+ * 跨端业务查询只允许访问显式导出的 COMMON 数据获取方法，不向网络开放任意文件键或本地处理方法。
  *
- * <p>文件处理方法用同一 {@code read} 入口，例如 {@code read("CustomGuiSetting:pages/main.html", empty, dirty)}。
+ * <p>文件处理方法用同一 {@code read} 入口，例如 {@code read("docs:pages/main.txt", empty, dirty)}。
  * 文件路径直接来自读取键，参数对象必须为空。未命中处理方法时拒绝请求，不自动返回原文。
  * 带 {@link Bake} 时自动复用同版成品。命中也须通过所属来源登记原标记，
  * 由调用方应用后确认。解除监听使用完整文件键和原标记，和 {@link #readFile} 共用关联。
@@ -58,7 +55,7 @@ import java.util.function.Supplier;
  * 不要求客户端登记对应的本地存储。
  *
  * <p>主表初始化时先创建并初始化 {@link CommandSystemFiles}，由它准备项目目录和固定子目录。
- * 目录就绪后再安装默认页面、扫描控制包并更新已有业务句柄。目录准备不依赖世界或账号，
+ * 目录就绪后更新已有业务句柄。目录准备不依赖世界或账号，
  * 也不构造文件处理项。重复初始化只补缺，路径冲突或无法创建时拒绝本次初始化。
  * 登记、初始化、查询进度和取得缓存均不会
  * 为烘焙创建存储。只有实际访问使某个存储产生新实例且首次初始化成功，才触发该实例的
@@ -96,11 +93,10 @@ public interface DatabaseRegistry extends Module, FileSource {
     Cache cache();
 
     /**
-     * 获取本端已登记的独立磁盘文件根或当前选包根的只读视图。
-     * {@code fileRoot("CustomGuiSetting")} 列出该模块目录及其各级子目录下的文件。
+     * 获取本端已登记的独立磁盘文件根的只读视图。
+     * 通过 {@code fileRoot("docs").files()} 枚举该来源及其各级子目录下的文件。
      * 枚举结果相对于对应的根，不加载正文，不提前构造存储。
-     * 未知来源、普通业务模块、路径或选包键抛出 {@link IllegalArgumentException}。
-     * 打开详情不会切换此根。预览只能从对应的 {@link ControlPackPreview#files()} 进入。
+     * 未知来源、普通业务模块或路径抛出 {@link IllegalArgumentException}。
      * 访问已失效绑定抛出 {@link SecurityException}。
      *
      * @param source 文件来源注册键，不带冒号
@@ -109,8 +105,8 @@ public interface DatabaseRegistry extends Module, FileSource {
     FileRoot fileRoot(String source);
 
     /**
-     * 按模块注册键查询本轮烘焙进度，例如 {@code bakeProgress("controlPack")}。
-     * 初次加载或换包后按需补烘时，仅在确有未命中项需要计算且本轮尚未结束时返回进度。
+     * 按模块注册键查询本轮烘焙进度，例如 {@code bakeProgress("docs")}。
+     * 初次加载或按需补烘时，仅在确有未命中项需要计算且本轮尚未结束时返回进度。
      * 全部命中、尚未加载、绑定失效或本轮结束时
      * 返回空，界面无需显示进度条。只读当前授权范围，不触发类解析、读盘或任务调度。
      */
@@ -122,7 +118,6 @@ public interface DatabaseRegistry extends Module, FileSource {
      * 登记期间不调用类型提供方，不创建句柄或实例。需要判断接口或创建句柄时只解析目标类型。
      * 文件系统的下属项由 {@link RegisterFileMethod} 装配。每个公开来源只绑定一个
      * {@link DataGetter.File} 入口，文件系统本身不导出前缀。注册桥不生成远端文件访问能力。
-     * 控制包传输由数据库宿主绑定到当前选包或独立授权的预览。登记来源不会自动打开预览。
      *
      * @param key 存储类的注册键
      * @param type 依据本地注册声明延迟解析的存储类型，不捕获实例或账号
@@ -136,15 +131,11 @@ public interface DatabaseRegistry extends Module, FileSource {
      * 越出所属文件根。缺少前缀、来源未知、文件缺失或越界时异常完成，不回退到项目目录或其他系统。
      * {@link #bakeFile} 和 {@link #unwatchFile} 使用相同的文件键和来源。
      *
-     * <p>文件网通过本入口读取根和获准引用的依赖，重试和缓存命中也须携带原标记。
+     * <p>需要持续监听时，重试和缓存命中也须携带原标记。
      * 数据库不判断文件之间的引用关系，不会将本地直读能力作为跨端查询导出。
-     * 客户端的 {@code controlPack:} 读取由本地模块异步核对服务端公开版本并按需取得字节，
-     * 交付本地身份和版本戳。服务端接收方只处理获准的包内相对键，不转发任意前缀。
-     * {@code controlPackPreview:} 仅在数据库为该次详情建立的访问范围内有效。
-     * 普通视图即使收到完整预览键也必须拒绝，不能据此创建预览或借用其他页面的授权。
      *
-     * @param key 完整文件键，例如 {@code CustomGuiSetting:main.html} 或 {@code shared:lib/math.lua}
-     * @param dirty 原标记，只有文件网以外的单次无监听读取可传 null
+     * @param key 完整文件键，例如 {@code docs:pages/main.txt}
+     * @param dirty 调用方持有的原标记，单次无监听读取可传 null
      * @return 经来源和版本复核的文件快照
      */
     @Override
@@ -205,9 +196,8 @@ public interface DatabaseRegistry extends Module, FileSource {
      *
      * <p>此方法只由调用方显式调用，读取和烘焙完成时不会自动调用。即使已脏也要记录后续变更。
      * 只有整组文件都已覆盖最近的变更，调用方才能通过此方法将原标记原子置净。
-     * 文件网的一组是一个调用方持有的一个根和该根本轮的全部可达文件。
-     * 只有这一组的图成功发布、应用且仍为最新才能确认。远端文件也须覆盖本端收到的最新变更，
-     * 服务端本地标记置净不会代替客户端确认。任何一项未覆盖、失败、取消，
+     * 使用同一个标记登记的文件构成一组。
+     * 任何一项未覆盖、失败、取消，
      * 或从本轮开始到确认之间收到过新通知，均不得清除。确认只作用于传入的原标记。
      * 同一标记只用于本数据库中一起刷新的文件，同一组各轮刷新不得重叠。
      *

@@ -4,9 +4,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.Tag;
-import org.blackhuhu.commandsystem.subsystem.database.PackFixtures;
-import org.blackhuhu.commandsystem.api.sub_system.control_pack.ControlPack;
-import org.blackhuhu.commandsystem.auto_register.control_pack.ControlPackImpl;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 
 import java.io.ByteArrayInputStream;
@@ -17,12 +14,6 @@ import java.util.UUID;
 /** 用原版压缩 NBT 往返验证多账号绑定，无需创建真实世界。 */
 public final class AccountSavedDataCheck {
     public static void main(String[] args) throws IOException {
-        try (var packs = new PackFixtures("PackA")) {
-            verify(packs);
-        }
-    }
-
-    private static void verify(PackFixtures packs) throws IOException {
         var objects = DataObjectTypeRegister.builtins().create();
         var data = new AccountSavedData(objects, null);
         var first = data.database();
@@ -37,9 +28,7 @@ public final class AccountSavedDataCheck {
         try (var old = new AccountSavedData(objects, legacy).database()) {
             check(old.forPlayer(player).account().getInt("level") == 21);
         }
-        packs.install(first);
-        PackFixtures.connect(first, player);
-        first.forPlayer(player).selectControlPack("custom:PackA");
+        first.putAccount(b, first.account(b).orElseThrow().with("flag", true));
         check(data.isDirty());
         var bytes = new ByteArrayOutputStream();
         NbtIo.writeCompressed(data.save(new CompoundTag(), null), bytes);
@@ -53,23 +42,16 @@ public final class AccountSavedDataCheck {
         var loaded = new AccountSavedData(objects, tag);
         var second = loaded.database();
         try {
-            second.forPlayer(player).fileRoot(ControlPack.KEY);
+            second.forPlayer(player).fileRoot("missing");
             throw new AssertionError("未注册的来源不应提供文件根");
         } catch (IllegalArgumentException expected) {}
-        second.registerFileSource(ControlPack.KEY, () -> ControlPackImpl.class);
         check(!loaded.isDirty());
         check(second.accountByPlayer(player).orElseThrow() == second.account(b).orElseThrow());
         check(second.forPlayer(player).account().getInt("level") == 21);
-        check(second.forPlayer(player).account().getString(ControlPack.ACCOUNT_FIELD).equals("custom:PackA"));
-        check(!second.forPlayer(player).fileRoot(ControlPack.KEY).available());
-        packs.install(second);
-        check(!second.forPlayer(player).fileRoot(ControlPack.KEY).available());
-        PackFixtures.connect(second, player);
-        check(second.forPlayer(player).fileRoot(ControlPack.KEY).available());
+        check(second.forPlayer(player).account().getBoolean("flag"));
         check(second.account(a).orElseThrow().revision().equals(snapshot.revision()));
         second.bindAccount(player, a);
         check(loaded.isDirty() && second.forPlayer(player).account().getInt("level") == 9);
-        check(!second.forPlayer(player).fileRoot(ControlPack.KEY).available());
         var savedAgain = loaded.save(new CompoundTag(), null).getList("accounts", Tag.TAG_COMPOUND);
         check(savedAgain.size() == 2);
         for (int i = 0; i < savedAgain.size(); i++) {

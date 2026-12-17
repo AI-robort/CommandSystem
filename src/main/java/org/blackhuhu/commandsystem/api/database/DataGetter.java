@@ -32,14 +32,14 @@ import java.util.concurrent.CompletionStage;
  * 在上述调用中得到 {@code id = "10086"}。与调用方传入的字段重名时拒绝读取。
  *
  * <p>本地文件处理方法由签名识别，声明为
- * {@code DataObject html(FileSource.Snapshot file)}，放在实现 {@link FileSource} 的文件根
+ * {@code DataObject text(FileSource.Snapshot file)}，放在实现 {@link FileSource} 的文件根
  * 或 {@link FileModule} 的下属模块上。子模块由所属文件根提供文件快照。
- * 例如 {@code @DataGetter(key = "pages/<name>.html", side = Side.CLIENT)}。
- * 调用 {@code database.read("CustomGuiSetting:pages/main.html", empty, dirty)} 时传空参数对象，
+ * 例如 {@code @DataGetter(key = "pages/<name>.txt", side = Side.CLIENT)}。
+ * 调用 {@code database.read("docs:pages/main.txt", empty, dirty)} 时传空参数对象，
  * 冒号后的具体路径即来源内的规范文件键。仅限 CLIENT 或 SERVER 本地方法。
- * 每次调用均须按声明的逻辑端分派，并向来源传递原标记。读取文件本身不检查 import 权限。
+ * 每次调用均须按声明的逻辑端分派，并向来源传递原标记。
  * 方法只处理传入的不可变快照，不读取其他可变状态。标注 {@link Bake} 后由数据库自动缓存成品。
- * {@code database.readFile("CustomGuiSetting:pages/main.html", dirty)} 仍只返回文件原文。
+ * {@code database.readFile("docs:pages/main.txt", dirty)} 仍只返回文件原文。
  *
  * <p>注册时使用未绑定的方法引用，例如 {@code RoleStorage::health}。函数的首参是调用时
  * 才确定的接收实例，即业务方法中的 {@code this}。服务端注册表负责校验账号绑定并选择实例，
@@ -77,10 +77,8 @@ public @interface DataGetter {
 
     /**
      * 本地文件获取方法，绑定 {@link FileSource#readFile} 的未绑定方法引用。
-     * 文件网只能经 {@link DatabaseRegistry#readFile} 调用它。每次都核对来源路径和当前绑定，
-     * 调用本端来源时传递原标记对象，不包装为业务监听的转发标记。客户端控制包来源通过
-     * {@link org.blackhuhu.commandsystem.api.sub_system.control_pack.transfer.ControlPackTransfer}
-     * 取得公开文件，原标记保留在本端。远端不直接调用此方法或客户端的文件处理方法。
+     * 通过 {@link DatabaseRegistry#readFile} 调用时核对来源路径和当前绑定。
+     * 调用本端来源时传递原标记对象，不包装为业务监听的转发标记。
      *
      * @param <T> 提供文件快照的存储类型
      */
@@ -89,7 +87,7 @@ public @interface DataGetter {
         /**
          * @param storage 本次已获授权的存储实例
          * @param internalKey 完整键中第一个冒号之后的全部内容
-         * @param dirty 调用方原标记，文件网调用时必须非空
+         * @param dirty 调用方原标记，单次无监听读取可传 null
          * @return 同一文件版本的内容和戳
          */
         CompletionStage<FileSource.Snapshot> read(T storage, String internalKey, DirtyMarkTransfer dirty);
@@ -100,7 +98,7 @@ public @interface DataGetter {
      * 接收 {@link FileSource.Snapshot} 的文件方法从本项在文件根内的相对目录起算。
      * 根上的模板直接匹配冒号后的路径，磁盘根名不参与匹配。下属项自动继承各层目录，
      * 无需在模板重复声明。普通业务查询的键始终从存储前缀后起算。
-     * 固定段逐字匹配，{@code <name>} 匹配一个非空段，{@code <name>.html} 提取去掉后缀的名称。
+     * 固定段逐字匹配，{@code <name>} 匹配一个非空段，{@code <name>.txt} 提取去掉后缀的名称。
      * {@code **} 可在末段前出现一次，匹配零到多级目录，不产生参数。
      * 空段、点段、父目录、反斜杠、非法占位符和重复参数名均拒绝。
      * 参数名由字母、数字或下划线组成。同形模板即使参数名不同也视为冲突。

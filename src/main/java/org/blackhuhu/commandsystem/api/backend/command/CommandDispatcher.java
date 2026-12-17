@@ -10,8 +10,7 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * 逻辑服务端的指令分发入口。各来源共用本服的有界根请求队列和 {@link CommandFrameStore}。
- * 主线程按入队顺序处理，只在完整指令之间检查每刻预算。Lua 调用帧仍由本端多个工作线程调度，
- * 不占用指令帧等待脚本恢复或异步结果。
+ * 主线程按入队顺序处理，只在完整指令之间检查每刻预算。
  */
 public interface CommandDispatcher extends AutoCloseable {
     /** 服务端网络入站扩展。跨端请求与本服请求共用原有队列和执行预算。 */

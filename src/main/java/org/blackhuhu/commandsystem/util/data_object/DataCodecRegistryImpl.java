@@ -8,9 +8,6 @@ import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
-import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
-import org.blackhuhu.commandsystem.api.sub_system.lua.lua_value.LuaValues;
-import org.squiddev.cobalt.*;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -36,15 +33,6 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry {
     }
 
     private final Map<DataType, JavaBinding> java = new HashMap<>();
-    private record LuaBinding(Class<?> javaType, Lazy<? extends LuaDataCodec<?>> factory) {
-        LuaDataCodec<?> codec() {
-            var codec = factory.get();
-            if (codec.javaType() != javaType) throw new IllegalArgumentException("Lua 转换器声明类型不一致 " + javaType);
-            return codec;
-        }
-    }
-
-    private final Map<DataType, LuaBinding> lua = new HashMap<>();
     private final Map<DataType, Class<?>> types = new HashMap<>();
     private final Set<DataType> defaults = new HashSet<>();
     private final Map<Class<?>, DataType> inferred = new HashMap<>();
@@ -90,23 +78,7 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry {
 
     private void bindType(DataType type, Class<?> javaType) {
         var prior = types.putIfAbsent(type, Objects.requireNonNull(javaType));
-        if (prior != null && prior != javaType) throw new IllegalArgumentException("两组转换的 Java 类型不同 " + type);
-    }
-
-    @Override public void registerLua(DataType type, LuaDataCodec<?> codec) {
-        registerLazyLua(type, codec.javaType(), Lazy.of(() -> codec));
-    }
-
-    public void registerLazyLua(DataType type, Class<?> javaType, Lazy<? extends LuaDataCodec<?>> factory) {
-        writable(type);
-        bindType(type, javaType);
-        if (lua.putIfAbsent(type, new LuaBinding(javaType, Objects.requireNonNull(factory))) != null)
-            throw new IllegalArgumentException("重复的 Lua 转换 " + type);
-    }
-
-    @Override public boolean hasLua(DataType type) {
-        codec();
-        return structural(type) || lua.containsKey(type);
+        if (prior != null && prior != javaType) throw new IllegalArgumentException("同一数据类型的 Java 类型不同 " + type);
     }
 
     @Override public void setJavaDefault(DataType type) {
@@ -181,7 +153,7 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry {
         if (value instanceof byte[] bytes) value = checked(bytes);
         if (value instanceof String text && com.google.common.base.Utf8.encodedLength(text) > codec.limits().valueBytes())
             throw new IllegalArgumentException("字段超出字节限额");
-        return new DataValueImpl(this, type, value, null, null);
+        return new DataValueImpl(this, type, value, null);
     }
 
     private byte[] checked(byte[] bytes) {
@@ -196,17 +168,7 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry {
         byte[] data = checked(bytes);
         if (NULL.equals(type) && data.length != 0) throw new IllegalArgumentException("空值不能携带内容");
         Object object = OBJECT.equals(type) ? codec.decode(data) : LIST.equals(type) ? codec.decodeList(data) : null;
-        return new DataValueImpl(this, type, object, null, data);
-    }
-
-    @Override public DataValue fromLua(DataType type, LuaValue value) {
-        codec();
-        checkType(type);
-        LuaValue copy = LuaData.copy(value);
-        if (NULL.equals(type) != copy.isNil()) throw new IllegalArgumentException("Lua nil 与字段类型不符");
-        if ((OBJECT.equals(type) || LIST.equals(type)) && !(copy instanceof LuaTable))
-            throw new IllegalArgumentException("结构类型需要 Lua 表");
-        return new DataValueImpl(this, type, null, copy, null);
+        return new DataValueImpl(this, type, object, data);
     }
 
     /** 按原字段所属的映射读取嵌套数据。显式交给另一份注册表转换仍需走协议。 */
@@ -245,11 +207,6 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry {
         return Objects.requireNonNull(safe.copy(safe.javaType().cast(value)));
     }
 
-    @Override public LuaValue toLua(DataValue value) {
-        codec();
-        return localField(value).luaValue();
-    }
-
     private static <T> T coerce(Class<T> type, Object value) {
         if (type == Long.class && (value instanceof Byte || value instanceof Short || value instanceof Integer)) {
             value = ((Number) value).longValue();
@@ -261,12 +218,6 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry {
     private JavaDataCodec<?> binary(DataType type) {
         var binding = java.get(type);
         if (binding == null) throw new IllegalArgumentException("缺少 Java 与二进制的转换 " + type);
-        return binding.codec();
-    }
-
-    private LuaDataCodec<?> script(DataType type) {
-        var binding = lua.get(type);
-        if (binding == null) throw new IllegalArgumentException("缺少 Java 与 Lua 的转换 " + type);
         return binding.codec();
     }
 
@@ -288,48 +239,11 @@ public final class DataCodecRegistryImpl implements DataCodecRegistry {
         return binary(type).decodeJava(bytes.clone());
     }
 
-    private static <T> LuaValue encode(LuaDataCodec<T> encoder, Object value) {
-        return LuaData.copy(encoder.toLua(coerce(encoder.javaType(), value)));
-    }
-
-    LuaValue encodeLua(DataType type, Object value) {
-        if (!structural(type)) return encode(script(type), value);
-        LuaTable table = new LuaTable();
-        if (value instanceof DataObject object) {
-            for (var entry : object.values().entrySet()) {
-                try {
-                    table.rawset(LuaValues.toValue(entry.getKey()), ownerOf(entry.getValue()).toLua(entry.getValue()));
-                } catch (LuaError | IllegalArgumentException error) {
-                    throw new IllegalArgumentException(entry.getKey() + " → Lua " + error.getMessage(), error);
-                }
-            }
-        } else if (value instanceof List<?> list) {
-            int i = 1;
-            for (Object item : list) {
-                try { table.rawset(i, ownerOf((DataValue) item).toLua((DataValue) item)); }
-                catch (IllegalArgumentException error) { throw new IllegalArgumentException("[" + i + "] → Lua " + error.getMessage(), error); }
-                i++;
-            }
-        }
-        return table;
-    }
-
-    Object decodeLua(DataType type, LuaValue value) {
-        if (!structural(type)) return script(type).fromLua(LuaData.copy(value));
-        try {
-            Object source = LuaValues.toObject(value);
-            if (OBJECT.equals(type) && source instanceof List<?> list && list.isEmpty()) source = Map.of();
-            return ((DataValueImpl) fromJava(type, source)).javaValue();
-        } catch (LuaError e) {
-            throw new IllegalArgumentException("无法还原 Lua 数据 " + type, e);
-        }
-    }
-
     DataValue raw(DataType type, byte[] bytes) { return fromBytes(type, bytes); }
     DataValue nullValue() { return fromBytes(NULL, new byte[0]); }
 
     DataValue container(DataType type, byte[] bytes, Object parsed) {
-        return new DataValueImpl(this, type, parsed, null, bytes);
+        return new DataValueImpl(this, type, parsed, bytes);
     }
 
     DataObject object(DataValue value) {

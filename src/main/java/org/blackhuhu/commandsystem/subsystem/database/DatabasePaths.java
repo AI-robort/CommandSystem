@@ -19,7 +19,7 @@ import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
 
-/** 数据库和文件网共用游戏实例的配置目录。存档路径只用于区分缓存，不作为写入位置。 */
+/** 数据库使用游戏实例的配置目录。存档路径只用于区分缓存，不作为写入位置。 */
 public final class DatabasePaths {
     private DatabasePaths() {}
 
@@ -97,7 +97,7 @@ public final class DatabasePaths {
         }
     }
 
-    /** 扫包和安装页面前重新校验固定目录，拒绝文件、目录链接和重解析点。 */
+    /** 创建或使用目录前核验路径，拒绝文件、目录链接和重解析点。 */
     public static void requireDirectory(Path path) throws IOException {
         var attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         var actual = path.toRealPath();
