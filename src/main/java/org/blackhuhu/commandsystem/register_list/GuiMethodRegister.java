@@ -10,7 +10,7 @@ import org.blackhuhu.commandsystem.api.gui_vm.RegisterRenderLayer;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderLayer;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
-import org.blackhuhu.commandsystem.subsystem.gui_vm.GuiRegistryImpl;
+import org.blackhuhu.commandsystem.gui_vm.GuiRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.infrastructure.RegistrationFactory;
 import org.blackhuhu.commandsystem.version.VersionManager;

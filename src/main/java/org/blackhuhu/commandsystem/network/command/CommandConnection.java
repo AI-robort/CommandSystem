@@ -9,7 +9,7 @@ import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage.Open;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.network.ObjectParts;
-import org.blackhuhu.commandsystem.subsystem.database.DatabaseProtocol.Versions;
+import org.blackhuhu.commandsystem.database.DatabaseProtocol.Versions;
 import org.blackhuhu.commandsystem.util.data_object.transport.DataObjectTransferImpl;
 
 import java.util.Optional;

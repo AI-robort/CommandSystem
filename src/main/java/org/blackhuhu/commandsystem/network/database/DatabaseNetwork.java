@@ -1,11 +1,9 @@
 package org.blackhuhu.commandsystem.network.database;
 
-import com.google.common.hash.Hashing;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -29,21 +27,18 @@ import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry;
 import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
-import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.backend.command.ServerBackend;
-import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
-import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.database.server.AccountSavedData;
-import org.blackhuhu.commandsystem.subsystem.database.server.DatabaseSession;
-import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.gui_vm.GuiRegistryImpl;
+import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
+import org.blackhuhu.commandsystem.backend.ServerBackend;
+import org.blackhuhu.commandsystem.database.client.ClientDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.database.server.AccountSavedData;
+import org.blackhuhu.commandsystem.database.server.DatabaseSession;
+import org.blackhuhu.commandsystem.database.server.ServerDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.gui_vm.GuiRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.nio.file.Path;
 import java.util.IdentityHashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -195,7 +190,6 @@ public final class DatabaseNetwork {
 
         void tick() {
             ((ServerBackend) backend).tick();
-            database.pollFileChanges();
             var iterator = peers.values().iterator();
             while (iterator.hasNext()) {
                 ServerPeer peer = iterator.next();
@@ -274,30 +268,9 @@ public final class DatabaseNetwork {
         void connect(ICommonPacketListener listener) {
             if (channel != null && channel.listener == listener) return;
             disconnect(null);
-            database.connect(cacheDirectory(listener));
+            database.connect();
             commands = new CommandConnection(listener, backend, objects, database::commandBinding, null);
             channel = new DatabaseChannel(listener, DatabasePayload.TO_SERVER, objects);
-        }
-
-        /** 本地连接按实际存档隔离。跨端连接只把服务器地址摘要用作目录名。 */
-        private static Path cacheDirectory(ICommonPacketListener listener) {
-            Connection connection = listener.getConnection();
-            Path client = DatabasePaths.clientCache();
-            if (connection.isMemoryConnection()) {
-                var server = net.minecraft.client.Minecraft.getInstance().getSingleplayerServer();
-                if (server != null) {
-                    return client.resolve(DatabasePaths.worldId(server.getWorldPath(LevelResource.ROOT)));
-                }
-            }
-            var info = listener instanceof net.minecraft.client.multiplayer.ClientPacketListener packets
-                    ? packets.getServerData() : null;
-            String address = info == null ? null : info.ip;
-            if (address == null || address.isBlank()) {
-                var remote = connection.getRemoteAddress();
-                address = remote == null ? UUID.randomUUID().toString() : remote.toString();
-            }
-            String id = Hashing.sha256().hashUnencodedChars(address.strip().toLowerCase(Locale.ROOT)).toString();
-            return client.resolve(id);
         }
 
         void disconnect(Connection connection) {

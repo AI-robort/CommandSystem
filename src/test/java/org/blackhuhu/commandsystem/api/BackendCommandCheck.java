@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.Command;
+import org.blackhuhu.commandsystem.api.backend.command.CommandDispatcher;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.module.Module;
@@ -12,11 +13,12 @@ import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
-import org.blackhuhu.commandsystem.subsystem.backend.command.BackendBinding;
-import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.backend.command.CommandWatch;
-import org.blackhuhu.commandsystem.subsystem.database.DirtyListeners;
-import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.backend.BackendBinding;
+import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
+import org.blackhuhu.commandsystem.backend.ServerBackend;
+import org.blackhuhu.commandsystem.backend.command.CommandWatch;
+import org.blackhuhu.commandsystem.database.DirtyListeners;
+import org.blackhuhu.commandsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.lang.invoke.MethodHandle;
@@ -278,7 +280,33 @@ public final class BackendCommandCheck {
         checkModuleKeys(backend, info);
         checkReplacement(backend, info, forward, empty);
         checkWatches();
+        checkServerDispatcher((ServerBackend) backend);
         System.out.println("BackendCommandCheck passed");
+    }
+
+    private static void checkServerDispatcher(ServerBackend backend) {
+        var codec = DataObjectTypeRegister.builtins().create();
+        var other = new ServerBackend(codec, () -> Side.SERVER, () -> { throw new AssertionError("多余注入"); });
+        other.init(codec.builder().build());
+        var dispatcher = backend.dispatcher();
+        check(dispatcher == backend.dispatcher() && dispatcher != other.dispatcher(), "分发器必须按服务端隔离");
+        var foreign = dispatcher.execute(other.system(), "remote demo", null);
+        check(foreign.toCompletableFuture().isDone(), "其他服务端签发的来源不能入队");
+        reply(foreign, Code.FORBIDDEN);
+
+        var request = dispatcher.execute(backend.system(), "remote demo", null);
+        var abandoned = other.dispatcher().execute(other.system(), "unused", null);
+        check(!request.toCompletableFuture().isDone() && !abandoned.toCompletableFuture().isDone(), "请求应等待本服调度");
+        other.saveOnRelease();
+        check(other.dispatcher().state() == CommandDispatcher.State.CLOSED
+                && other.termination().toCompletableFuture().isDone(), "后端释放后应结束本服分发");
+        check(abandoned.toCompletableFuture().isDone(), "关闭时必须结束排队请求");
+        reply(abandoned, Code.UNAVAILABLE);
+        check(dispatcher.state() == CommandDispatcher.State.OPEN && !request.toCompletableFuture().isDone(),
+                "关闭其他服务端干扰了本服请求");
+        backend.tick();
+        check(request.toCompletableFuture().isDone() && success(request).getBoolean("forwarded"), "本服队列未正常执行");
+        backend.saveOnRelease();
     }
 
     private static void checkWatches() throws Exception {

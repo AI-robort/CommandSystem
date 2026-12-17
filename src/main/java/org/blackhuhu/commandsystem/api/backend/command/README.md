@@ -2,6 +2,12 @@
 
 [数据库句柄与桥协议](../../database/bridge/README.md) 说明签发键、请求、逐桥授权和业务返回值。[跨端指令与回执](transport/README.md) 说明双向路由、会话切换、回执配对与退订。
 
+## 后端与指令的分工
+
+[BackendRegistryImpl](../../../backend/BackendRegistryImpl.java) 按模块键保存句柄，负责初始化、查询、[绑定宿主](../../../backend/BackendBinding.java)和释放。直接查询与指令调用使用同一份句柄。
+
+[CommandRuntime](../../../backend/command/CommandRuntime.java) 管理指令树、调用帧、订阅和跨端通道。同键替换模块时，在指令匹配锁内发布新句柄并禁用旧入口。已匹配的调用保留原方法和原句柄。
+
 ## 一次调用
 
 1. [BackendRegistry](../BackendRegistry.java) 匹配完整模板并绑定业务参数。[分发器](CommandDispatcher.java) 固定[原调用者](CommandSource.java)和[调用信息](CommandContext.java)，先建帧，再核验入口、发起端和原绑定。内部调用和监听刷新各自建帧。客户端本地调用核对原界面，服务端从实际连接或宿主取得身份。
@@ -11,7 +17,7 @@
 
 ## 执行边界
 
-- 运行中的逻辑服务端通过 [ServerBackend](../../../subsystem/backend/command/ServerBackend.java) 接收宿主签发的来源。每服最多保留 1024 个排队或等待回执的请求，每刻处理至多 64 个根请求，在完整请求之间检查 2 毫秒预算。
+- [ServerBackend](../../../backend/ServerBackend.java) 绑定服务器与数据库，签发本服调用来源。[ServerCommandDispatcher](../../../backend/command/ServerCommandDispatcher.java) 管理本服队列，最多保留 1024 个排队或等待回执的请求，每刻处理至多 64 个根请求，在完整请求之间检查 2 毫秒预算。
 - 内部调用使用同端同步方法，根帧深度为零，最大深度 32，整棵调用树共用 1024 次子调用预算。并行模式下分支使用同一基线，并在主线程按输入顺序合并，不在工作线程并发访问世界。
 - [DataHandleCheck](../../../../../../../../test/java/org/blackhuhu/commandsystem/api/DataHandleCheck.java) 验证授权筛选、旧桥失效、监听与关闭、串并行子调用、提交后动作和故障恢复。可用 `gradle --offline --no-configuration-cache dataHandleCheck` 单独运行。
 

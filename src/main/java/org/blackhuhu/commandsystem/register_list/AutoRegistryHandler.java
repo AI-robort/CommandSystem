@@ -8,11 +8,9 @@ import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
-import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
-import org.blackhuhu.commandsystem.api.database.RegistrationPath;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
-import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.gui_vm.GuiRegistryImpl;
+import org.blackhuhu.commandsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.gui_vm.GuiRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectCodecImpl;
 
@@ -53,18 +51,12 @@ public final class AutoRegistryHandler {
         DATABASES.install(side, registry);
     }
 
-    public static RegistrationPath databaseDirectory(Side side, String root, String child) {
-        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
-        return DATABASES.directory(side, root, child);
-    }
-
     /** 由 {@link AutoRegistry#init()} 手动装配。只登记独立注册项，桥接方法由所属实例绑定。 */
     public static void registerAll() {
         // 双端通用规则（包括单人游戏的内置服务端）
         AutoRegistry.registerVersionedHandler(RegisterDataCodec.class, DATA_TYPES);
         AutoRegistry.registerVersionedHandler(BackendMethod.class, BACKENDS);
         AutoRegistry.registerVersionedHandler(RegisterDatabase.class, DATABASES);
-        AutoRegistry.registerVersionedHandler(RegisterFileMethod.class, DATABASES);
 
         if (FMLEnvironment.dist == Dist.CLIENT) {
             // 物理端筛选先于注册桥的加载，独立服务端不解析 GUI 的胜出类。

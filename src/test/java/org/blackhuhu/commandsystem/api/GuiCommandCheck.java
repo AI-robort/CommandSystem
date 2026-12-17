@@ -11,7 +11,7 @@ import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
-import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
+import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.Map;

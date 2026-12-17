@@ -53,7 +53,7 @@ DataObject positions = handle.call("entity:position", query, dirty);
 ## 存储开发注意事项
 
 - 签发方法会在调用及提交时再次执行以复核授权，须保持轻量、无业务副作用，不能在桥中捕获活动帧。绑定时只捕获授权范围内的数据和必要引用。权限列表收窄后由新绑定替换旧处理方法，无法确认是原范围子集时撤销该桥。
-- 需要参与整帧提交的状态使用 [BridgeValue](../../../subsystem/database/bridge/BridgeValue.java)。在桥内用 `get()` 查看本帧值，`set(next)` 暂存隔离数据。安装回调只更新可恢复的状态，失败时会收到原值以恢复。通知和外部动作放到发布回调里。直接修改外部 Java 对象或 Minecraft 世界不受回滚保护。
+- 需要参与整帧提交的状态使用 [BridgeValue](../../../database/bridge/BridgeValue.java)。在桥内用 `get()` 查看本帧值，`set(next)` 暂存隔离数据。安装回调只更新可恢复的状态，失败时会收到原值以恢复。通知和外部动作放到发布回调里。直接修改外部 Java 对象或 Minecraft 世界不受回滚保护。
 - 业务输入无效可抛出 `IllegalArgumentException`，越过授权范围时抛出 `SecurityException`。桥执行期间出错会阻止当前帧发布，即使上层捕获异常也不能提交部分结果。
 
 ## 示例协议 · entity:selection

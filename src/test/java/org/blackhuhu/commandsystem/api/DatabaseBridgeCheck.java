@@ -3,17 +3,14 @@ package org.blackhuhu.commandsystem.api;
 import net.neoforged.api.distmarker.Dist;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.database.FileSource;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
-import org.blackhuhu.commandsystem.api.database.RegisterFileMethod;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
-import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
-import org.blackhuhu.commandsystem.subsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.Map;
@@ -50,32 +47,6 @@ public final class DatabaseBridgeCheck {
         @Override public <T> Optional<T> get(String key, Class<T> type, Class<?>... required) { return Optional.empty(); }
         @Override public void saveOnRelease() {}
         @Override public boolean release(String key) { return false; }
-    }
-
-    /** 测试通过父类和 Indexed 间接实现 FileSource，装配期间不应访问任何文件。 */
-    private abstract static class Files extends Storage implements FileSource.Indexed {
-        @Override public Iterable<String> fileKeys() { throw new AssertionError("登记时不能枚举文件"); }
-        @Override public CompletionStage<Snapshot> readFile(String key, DirtyMarkTransfer dirty) {
-            throw new AssertionError("登记时不能读取文件");
-        }
-        @Override public <T> CompletionStage<T> bakeFile(String key, Cache.Baker<Snapshot, T> baker,
-                                                         DirtyMarkTransfer dirty) {
-            throw new AssertionError("登记时不能烘焙文件");
-        }
-        @Override public void unwatchFile(String key, DirtyMarkTransfer dirty) {}
-    }
-
-    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "files", side = Side.COMMON)
-    private static final class UnusedFiles extends Files {
-        @Bake @DataGetter(key = "docs/**/<name>.txt", side = Side.SERVER)
-        private DataObject one(Snapshot file) { throw new AssertionError("未访问的来源不预热"); }
-
-        @Bake(preload = false, persistent = false, version = 2)
-        @DataGetter(key = "preview/<name>.txt", side = Side.CLIENT)
-        private DataObject two(Snapshot file) { throw new AssertionError("未访问的来源不预热"); }
-
-        @DataGetter(key = "license.txt", side = Side.SERVER)
-        private DataObject three(Snapshot file) { throw new AssertionError("未访问的来源不读取"); }
     }
 
     @Version("1") @RegisterDatabase(key = "role", side = Side.COMMON)
@@ -188,14 +159,6 @@ public final class DatabaseBridgeCheck {
         CompletionStage<String> a(DataObject args) { return CompletableFuture.completedFuture("bad"); }
     }
 
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.COMMON)
-    private static final class ExportFile extends Storage {
-        @DataGetter(key = "file", side = Side.COMMON)
-        CompletionStage<FileSource.Snapshot> readFile(String key, DirtyMarkTransfer dirty) {
-            throw new AssertionError("文件快照不能导出为跨端业务读取");
-        }
-    }
-
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
     private static final class Raw extends Storage {
         @SuppressWarnings("rawtypes")
@@ -247,48 +210,18 @@ public final class DatabaseBridgeCheck {
         DataObject read(DataObject args) { return args; }
     }
 
-    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
-    private static final class BadTemplate extends Files {
-        @DataGetter(key = "valid.txt", side = Side.SERVER)
-        DataObject valid(Snapshot file) { return initial; }
-        @DataGetter(key = "docs/<file.txt", side = Side.SERVER)
-        DataObject bad(Snapshot file) { return initial; }
-    }
-
-    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
-    private static final class BlankTemplate extends Files {
-        @DataGetter(key = "  ", side = Side.SERVER)
-        DataObject read(Snapshot file) { return initial; }
+    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
+    private static final class BadTemplate extends Storage {
+        @DataGetter(key = "valid", side = Side.SERVER)
+        DataObject valid(DataObject args) { return args; }
+        @DataGetter(key = "roles/<id", side = Side.SERVER)
+        DataObject bad(DataObject args) { return args; }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
-    private static final class NotFileSource extends Storage {
-        @DataGetter(key = "file.txt", side = Side.SERVER)
-        DataObject read(FileSource.Snapshot file) { return initial; }
-    }
-
-    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.COMMON)
-    private static final class ExportProcessor extends Files {
-        @DataGetter(key = "file.txt", side = Side.COMMON)
-        DataObject read(Snapshot file) { return initial; }
-    }
-
-    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
-    private static final class StaticProcessor extends Files {
-        @DataGetter(key = "file.txt", side = Side.SERVER)
-        static DataObject read(Snapshot file) { throw new AssertionError(); }
-    }
-
-    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
-    private static final class AsyncProcessor extends Files {
-        @DataGetter(key = "file.txt", side = Side.SERVER)
-        CompletionStage<DataObject> read(Snapshot file) { return CompletableFuture.completedFuture(initial); }
-    }
-
-    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
-    private static final class WatchProcessor extends Files {
-        @DataGetter(key = "file.txt", side = Side.SERVER)
-        DataObject read(Snapshot file, DirtyMarkTransfer dirty) { return initial; }
+    private static final class BlankTemplate extends Storage {
+        @DataGetter(key = "  ", side = Side.SERVER)
+        DataObject read(DataObject args) { return args; }
     }
 
     @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
@@ -305,28 +238,8 @@ public final class DatabaseBridgeCheck {
         DataObject other(DataObject args) { return args; }
     }
 
-    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
-    private static final class DuplicateProcessor extends Files {
-        @DataGetter(key = "docs/<file>.txt", side = Side.SERVER)
-        DataObject file(Snapshot file) { return initial; }
-        @DataGetter(key = "docs/<name>.txt", side = Side.SERVER)
-        DataObject business(DataObject args) { return args; }
-    }
-
-    @Version("1") @RegisterFileMethod(parent = CommandSystemFiles.KEY, key = "bad", side = Side.SERVER)
-    private static final class ZeroVersion extends Files {
-        @Bake(version = 0) @DataGetter(key = "file.txt", side = Side.SERVER)
-        DataObject read(Snapshot file) { return initial; }
-    }
-
-    @Version("1") @RegisterDatabase(key = "bad", side = Side.SERVER)
-    private static final class NegativeVersion extends Storage {
-        @Bake(version = -1)
-        CompletionStage<Void> prepare(Cache cache) { return CompletableFuture.completedFuture(null); }
-    }
-
     public static void main(String[] args) throws Exception {
-        var bridge = scan(Dist.CLIENT, Remote.class, Local.class, Old.class, ServerOnly.class, UnusedFiles.class);
+        var bridge = scan(Dist.CLIENT, Remote.class, Local.class, Old.class, ServerOnly.class);
         var client = new DatabaseRegistryImpl();
         var server = new DatabaseRegistryImpl();
         var thread = Thread.currentThread();
@@ -349,12 +262,6 @@ public final class DatabaseBridgeCheck {
         check(client.supportsWatch("role:watch") && client.supportsWatch("role:asyncWatch"), "代理须采用服务端胜出版本");
         check(server.isCommon("secret:watch") && !client.supportsWatch("secret:watch"), "同名内部键应按所属存储区分");
         check(server.bakeProgress("secret").isEmpty(), "未访问存储不能出现烘焙进度");
-        check(server.bakeProgress("files").isEmpty() && client.bakeProgress("files").isEmpty()
-                && !server.isCommon("files:docs/index.txt"), "文件处理方法不能提前预热或跨端导出");
-        check(server.supportsWatch("files:docs/index.txt") && server.supportsWatch("files:docs/help/index.txt")
-                && server.supportsWatch("files:license.txt") && client.supportsWatch("files:preview/index.txt")
-                && !client.supportsWatch("files:preview/help/index.txt") && !client.supportsWatch("files:docs/index.txt")
-                && !server.supportsWatch("files:preview/index.txt"), "仅在声明端对完整匹配的文件提供监听");
         check(!server.isCommon("role:plain") && server.isCommon("role:async") && server.isCommon("role:watch"), "跨端可见性");
         check(server.isCommon("role:actors/42/health") && client.supportsWatch("role:actors/42/health")
                 && !server.isCommon("role:actors/admin/health") && !server.supportsWatch("role:actors/admin/health"),
@@ -364,8 +271,6 @@ public final class DatabaseBridgeCheck {
         unknown(server, "role:removed", empty);
         unknown(server, "plain", empty);
         unknown(client, "role:role:local", empty);
-        unknown(client, "files:docs/index.txt", empty);
-        unknown(server, "files:preview/index.txt", empty);
         unknown(server, "role:actors/42/health", empty.with("id", "42"));
         unknown(server, "role:actors/42/report.log.txt", empty.with("owner", "other"));
         unknown(server, "role:actors/42/health/more", empty);
@@ -389,12 +294,10 @@ public final class DatabaseBridgeCheck {
         paths(server, empty);
         check(clientLoader.requested.equals(Set.of(Local.class.getName())), "客户端只能解析自己的胜出类");
         check(serverLoader.requested.equals(Set.of(Remote.class.getName())), "服务端只能解析访问过的胜出类");
-        for (Class<?> bad : new Class<?>[]{Account.class, AccountWatch.class, Static.class, WrongReturn.class, ExportFile.class,
+        for (Class<?> bad : new Class<?>[]{Account.class, AccountWatch.class, Static.class, WrongReturn.class,
                 Raw.class, WrongSide.class, Duplicate.class, InvalidKey.class, StaticBake.class, RawBake.class,
                 WrongBakeResult.class, WrongBakeArgument.class, Mixed.class, BadTemplate.class, BlankTemplate.class,
-                NotFileSource.class, ExportProcessor.class, StaticProcessor.class, AsyncProcessor.class,
-                WatchProcessor.class, RepeatedParameter.class, RepeatedShape.class, DuplicateProcessor.class,
-                ZeroVersion.class, NegativeVersion.class}) {
+                RepeatedParameter.class, RepeatedShape.class}) {
             var invalid = scan(Dist.DEDICATED_SERVER, bad);
             var invalidLoader = new TrackingLoader(original);
             var table = new DatabaseRegistryImpl();
@@ -421,8 +324,6 @@ public final class DatabaseBridgeCheck {
                         "保留本地路径，冲突的整组请求桩均不发布");
             }
         }
-        FileModuleCheck.run();
-        RegistrationPathCheck.run();
         System.out.println("DatabaseBridgeCheck passed");
     }
 
@@ -442,14 +343,14 @@ public final class DatabaseBridgeCheck {
         check(field.getString("who").equals("42") && field.getString("field").equals("info.TXT"), "后缀区分大小写");
         for (var path : new String[]{"records/main.html", "records/a/b/main.html"}) {
             var data = server.read("role:" + path, empty).toCompletableFuture().join();
-            check(data.values().size() == 1 && data.getString("name").equals("main"), "递归目录不产生参数");
+            check(data.values().size() == 1 && data.getString("name").equals("main"), "递归匹配不产生参数");
         }
     }
 
     private static DatabaseMethodRegister scan(Dist dist, Class<?>... types) throws Exception {
         var bridge = new DatabaseMethodRegister();
         AutoRegistry.scan(VersionRegistrationCheck.read(types), dist, "test",
-                Map.of(RegisterDatabase.class.getName(), bridge, RegisterFileMethod.class.getName(), bridge));
+                Map.of(RegisterDatabase.class.getName(), bridge));
         return bridge;
     }
 

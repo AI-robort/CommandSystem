@@ -13,10 +13,10 @@ import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
-import org.blackhuhu.commandsystem.subsystem.backend.command.ServerBackend;
-import org.blackhuhu.commandsystem.subsystem.database.DirtyListeners;
-import org.blackhuhu.commandsystem.subsystem.database.bridge.BridgeValue;
-import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.backend.ServerBackend;
+import org.blackhuhu.commandsystem.database.DirtyListeners;
+import org.blackhuhu.commandsystem.database.bridge.BridgeValue;
+import org.blackhuhu.commandsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.*;

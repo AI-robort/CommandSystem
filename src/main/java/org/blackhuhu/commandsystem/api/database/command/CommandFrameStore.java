@@ -6,7 +6,7 @@ import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 
 /**
  * 每个逻辑服务端由 Database 提供给 {@link CommandDispatcher} 的帧存储入口。
- * 仅宿主在服务端主线程管理生命周期，不作为文件模块、数据获取方法或脚本入口公开。
+ * 仅宿主在服务端主线程管理生命周期，不作为数据获取方法或脚本入口公开。
  * 存储只对参与帧的暂存数据负责，无法撤销业务自行执行的外部操作。
  */
 public interface CommandFrameStore {

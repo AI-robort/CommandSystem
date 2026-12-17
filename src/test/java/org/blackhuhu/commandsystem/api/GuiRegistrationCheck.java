@@ -8,14 +8,12 @@ import org.blackhuhu.commandsystem.api.gui_vm.RegisterGuiModule;
 import org.blackhuhu.commandsystem.api.gui_vm.RegisterRenderLayer;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderLayer;
-import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputFrame;
-import org.blackhuhu.commandsystem.api.gui_vm.input.GuiInputRouter;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.GuiMethodRegister;
-import org.blackhuhu.commandsystem.subsystem.backend.command.BackendRegistryImpl;
+import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.List;
@@ -52,10 +50,6 @@ public final class GuiRegistrationCheck {
             layers++;
             return new RenderLayer() {
                 @Override public void render(GuiGraphics graphics, int x, int y, float partialTick) {}
-                @Override public boolean isActive() { return false; }
-                @Override public void setActive(boolean active) {}
-                @Override public boolean isMouseOver(double x, double y) { return false; }
-                @Override public boolean onInput(GuiInputFrame frame, GuiInputRouter router) { return false; }
                 @Override public void close() {}
             };
         }

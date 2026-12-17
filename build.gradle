@@ -56,22 +56,18 @@ tasks.named('check') { dependsOn backendCommandCheck }
 
 def previousDatabaseCheck = backendCommandCheck
 [
-    commandTransportCheck: 'subsystem.backend.command.CommandTransportCheck',
+    commandTransportCheck: 'backend.command.CommandTransportCheck',
     guiRegistrationCheck: 'api.GuiRegistrationCheck',
     guiCommandCheck: 'api.GuiCommandCheck',
-    guiVMCheck: 'subsystem.gui_vm.GuiVMCheck',
+    guiVMCheck: 'gui_vm.GuiVMCheck',
     databaseBridgeCheck: 'api.DatabaseBridgeCheck',
     dataHandleCheck: 'api.DataHandleCheck',
     databaseCheck: 'api.DatabaseCheck',
     databaseBakeCheck: 'api.DatabaseBakeCheck',
-    databaseFileCheck: 'api.DatabaseFileCheck',
-    patternGetterCheck: 'api.PatternGetterCheck',
     cacheCheck: 'api.CacheCheck',
-    accountSavedDataCheck: 'subsystem.database.server.AccountSavedDataCheck',
+    accountSavedDataCheck: 'database.server.AccountSavedDataCheck',
     databasePayloadCheck: 'network.database.DatabasePayloadCheck',
-    fileWatcherCheck: 'util.infrastructure.file_watch.FileWatcherCheck',
-    fileSourcesCheck: 'subsystem.database.file_source.FileSourcesCheck',
-    fileRootCheck: 'api.FileRootCheck'
+    fileWatcherCheck: 'util.infrastructure.file_watch.FileWatcherCheck'
 ].each { taskName, entry ->
     def previous = previousDatabaseCheck
     def verification = tasks.register(taskName, JavaExec) {

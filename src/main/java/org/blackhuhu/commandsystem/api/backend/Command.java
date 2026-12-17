@@ -26,9 +26,7 @@ import java.util.concurrent.CompletionStage;
  * {@link org.blackhuhu.commandsystem.api.gui_vm.RenderContext}。宿主注入发起指令的界面上下文，
  * 不占用模板参数。缺少来源界面时返回 {@link BackendRegistry.Code#FORBIDDEN}，
  * 来源已失效时返回 {@link BackendRegistry.Code#UNAVAILABLE}，均不执行该方法。
- * 跨层指令由处理方法按目标层的注册键取得客户端的
- * {@link org.blackhuhu.commandsystem.api.gui_vm.RenderLayerStore}，使用注入的原上下文提交数据。
- * 存储按原界面实例键定位记录并校验归属。缺层或来源失效时停止投递，不能选择其他界面。
+ * 跨层指令须使用原上下文核对目标层，缺层或来源失效时停止投递，不能选择其他界面。
  * 同名业务字段不能覆盖 guiVmId，跨端请求也不传递客户端界面身份。
  *
  * <p>宿主为每次调用创建带来源的 {@link CommandFrame}。

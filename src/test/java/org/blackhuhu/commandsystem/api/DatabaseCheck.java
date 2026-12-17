@@ -7,11 +7,10 @@ import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
-import org.blackhuhu.commandsystem.subsystem.database.DatabasePaths;
-import org.blackhuhu.commandsystem.subsystem.database.DirtyListeners;
-import org.blackhuhu.commandsystem.subsystem.database.client.ClientDatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.database.server.DatabaseSession;
-import org.blackhuhu.commandsystem.subsystem.database.server.ServerDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.database.DirtyListeners;
+import org.blackhuhu.commandsystem.database.client.ClientDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.database.server.DatabaseSession;
+import org.blackhuhu.commandsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 
 import java.lang.ref.Reference;
@@ -91,6 +90,7 @@ public final class DatabaseCheck {
 
     public static void main(String[] args) {
         dirtyTransitions();
+        ordinaryStorageKeys();
         localReads();
         listenerCallbacks();
         accounts();
@@ -101,6 +101,23 @@ public final class DatabaseCheck {
         duringFirstRead();
         unsubscribe();
         System.out.println("DatabaseCheck OK");
+    }
+
+    private static void ordinaryStorageKeys() {
+        try (var client = new ClientDatabaseRegistryImpl(CODEC, message -> {
+            throw new AssertionError("本地读取不发送网络请求");
+        })) {
+            for (String key : new String[]{"command_system", "cache"}) {
+                check(!client.has(key, Module.class), "未注册的键不能自动提供存储");
+                client.registerDatabaseMethod(key, () -> Role.class);
+                client.registerDataGetter(key + ":id", Role::identity);
+            }
+            client.init(EMPTY);
+            var first = result(client.read("command_system:id", EMPTY)).getInt("instance");
+            var second = result(client.read("cache:id", EMPTY)).getInt("instance");
+            check(first != second, "各注册键应独立持有实例");
+            check(client.release("command_system") && client.release("cache"), "所有注册键应支持正常释放");
+        }
     }
 
     private static void localReads() {
@@ -476,7 +493,7 @@ public final class DatabaseCheck {
         check(tag != null && tag.equals(server.accountTag(player)), "首个绑定应与服务端一致");
         client.disconnect();
         check(client.accountTag() == null, "断连时撤销绑定");
-        client.connect(DatabasePaths.clientCache().resolve("reconnect"));
+        client.connect();
         link.session.receive(EMPTY.with("op", "hello"));
         link.pump();
         check(client.accountTag() != tag && client.accountTag().equals(tag), "同账号重连不能复活旧授权");

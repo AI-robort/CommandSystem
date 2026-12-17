@@ -5,7 +5,6 @@ import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
 import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
-import org.blackhuhu.commandsystem.api.database.command_system.CommandSystemFiles;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 
@@ -18,35 +17,13 @@ import java.util.function.Supplier;
  * 客户端使用一份本地表。服务端各账号共享主表的声明，独立持有已访问的模块句柄。
  *
  * <p>数据库读取键统一写作 {@code 前缀:内部键}，区分大小写。以第一个冒号为界，
- * 两段都不得为空白。普通业务前缀匹配 {@link RegisterDatabase#key()}，
- * 文件前缀匹配 {@link CommandSystemFiles} 下公开文件来源的 {@link RegisterFileMethod#key()}。
- * 两者在同一读取命名空间内不得冲突。私有文件项不参与前缀分派。
- * 业务查询用内部键在该存储的路径树中按 {@link DataGetter#key()} 完整匹配。
- * 文件模板只补齐注册根以内的下属相对目录，
- * {@link FileModule} 各级子模块的读取方法均登记到所属存储的树中。
- * 子模块键仅在父模块上查找，不作为额外前缀或路径段。没有默认前缀。
- * {@link Module#has}、{@link Module#get} 和 {@link Module#release}
- * 只查询本级直属注册键。先取 {@link CommandSystemFiles#KEY} 再向文件系统查询具体来源。
- * 本表的文件操作直接委托给同一绑定的文件系统，不需要调用方手工解析前缀。
- * 同一来源的读取、烘焙和直接访问共用当前范围内的同一个句柄。
- *
- * <p>每个公开文件来源通过自己的注册键提供读取入口。例如
- * {@code readFile("docs:pages/main.txt", dirty)} 从注册为 docs 的目录下取得
- * {@code pages/main.txt}。磁盘文件根下任意深度的普通文件
- * 均可直接取得原文，无需为每个子目录或文件登记处理方法。下属模块沿用所属系统的前缀。
- *
- * <p>{@code read("role:health", args, dirty)} 按 {@link DataGetter} 声明读取业务快照。
- * {@code readFile("docs:pages/main.txt", dirty)} 调用本地 {@link DataGetter.File}，
- * 只向来源传入内部键和原标记。两种获取方法独立校验类型和权限，不互相回退。
- * 跨端业务查询只允许访问显式导出的 COMMON 数据获取方法，不向网络开放任意文件键或本地处理方法。
- *
- * <p>文件处理方法用同一 {@code read} 入口，例如 {@code read("docs:pages/main.txt", empty, dirty)}。
- * 文件路径直接来自读取键，参数对象必须为空。未命中处理方法时拒绝请求，不自动返回原文。
- * 带 {@link Bake} 时自动复用同版成品。命中也须通过所属来源登记原标记，
- * 由调用方应用后确认。解除监听使用完整文件键和原标记，和 {@link #readFile} 共用关联。
+ * 两段都不得为空白。前缀匹配 {@link RegisterDatabase#key()}，内部键按 {@link DataGetter#key()}
+ * 完整匹配。例如 {@code read("role:health", args, dirty)} 返回角色的业务快照。
+ * {@link Module#has}、{@link Module#get} 和 {@link Module#release} 只查询本级直属注册键。
+ * 同一存储的读取、烘焙和直接访问共用当前授权范围内的同一个句柄。
  *
  * <p>注册桥按 {@link DataGetter} 的方法签名选择普通或带监听的同步、异步入口。
- * 四种登记与文件处理方法共用同一棵树，手工登记也接受完整路径模板。不同存储允许同名内部键。
+ * 四种登记共用所属存储的查询树，手工登记也接受完整路径模板。不同存储允许同名内部键。
  * 键格式非法、模板终点重复、所属存储未登记或签名、归属端不合法时，
  * 拒绝登记并抛出 {@link IllegalArgumentException}。
  * 主表只保存未绑定的读取函数，不得捕获存储实例。
@@ -54,22 +31,17 @@ import java.util.function.Supplier;
  * 只传具体键和原始业务参数。服务端按完整路径匹配后检查公开范围，再绑定路径参数。
  * 不要求客户端登记对应的本地存储。
  *
- * <p>主表初始化时先创建并初始化 {@link CommandSystemFiles}，由它准备项目目录和固定子目录。
- * 目录就绪后更新已有业务句柄。目录准备不依赖世界或账号，
- * 也不构造文件处理项。重复初始化只补缺，路径冲突或无法创建时拒绝本次初始化。
- * 登记、初始化、查询进度和取得缓存均不会
- * 为烘焙创建存储。只有实际访问使某个存储产生新实例且首次初始化成功，才触发该实例的
- * 独立 {@link Bake} 方法及启用预热的文件处理方法。并发首次访问只创建一个可用实例，只触发一轮。
- *
- * <p>其余业务存储按需加载。首次访问通过权限和类型检查后，按注册键原子取得或
+ * <p>初始化时更新已有业务句柄。登记、初始化、查询进度和取得缓存均不会为烘焙创建存储。
+ * 存储实例首次初始化成功后才触发一轮 {@link Bake}。并发首次访问共用同一实例和同一轮烘焙。
+ * 首次访问通过权限和类型检查后，按注册键原子取得或
  * 创建句柄，新句柄先接收最近一次成功的初始化快照。检查和释放不补建存储，
  * 释放未加载的实例返回 false。进行中的异步调用持有句柄直至实际工作结束。
  */
-public interface DatabaseRegistry extends Module, FileSource {
+public interface DatabaseRegistry extends Module {
     /**
      * 业务句柄注册扩展。宿主统一收集方法，向调用者只提供 {@link DataHandle.Access}。
-     * {@link DataHandle.Access#open} 只返回句柄。现有文件读取、烘焙和快照接口保持独立，
-     * 不得用 read 或 readFile 调用句柄入口，也不得用 open 直接取得存储实例。
+     * {@link DataHandle.Access#open} 只返回句柄。烘焙和快照接口保持独立，
+     * 不得用 read 调用句柄入口，也不得用 open 直接取得存储实例。
      */
     interface WithHandles extends DatabaseRegistry, DataHandle.Access {
         /**
@@ -93,22 +65,10 @@ public interface DatabaseRegistry extends Module, FileSource {
     Cache cache();
 
     /**
-     * 获取本端已登记的独立磁盘文件根的只读视图。
-     * 通过 {@code fileRoot("docs").files()} 枚举该来源及其各级子目录下的文件。
-     * 枚举结果相对于对应的根，不加载正文，不提前构造存储。
-     * 未知来源、普通业务模块或路径抛出 {@link IllegalArgumentException}。
-     * 访问已失效绑定抛出 {@link SecurityException}。
-     *
-     * @param source 文件来源注册键，不带冒号
-     * @return 只读根视图，实际读取使用 {@link #readFile}
-     */
-    FileRoot fileRoot(String source);
-
-    /**
      * 按模块注册键查询本轮烘焙进度，例如 {@code bakeProgress("docs")}。
      * 初次加载或按需补烘时，仅在确有未命中项需要计算且本轮尚未结束时返回进度。
      * 全部命中、尚未加载、绑定失效或本轮结束时
-     * 返回空，界面无需显示进度条。只读当前授权范围，不触发类解析、读盘或任务调度。
+     * 返回空，界面无需显示进度条。只读当前授权范围，不触发类解析或任务调度。
      */
     Optional<Bake.Progress> bakeProgress(String moduleKey);
 
@@ -116,30 +76,12 @@ public interface DatabaseRegistry extends Module, FileSource {
      * 注册桥按本端胜出的 {@link RegisterDatabase} 类登记一次。用扫描元数据校验并索引
      * {@link Bake} 和 {@link DataGetter} 声明，自动登记的读取函数延迟解析目标方法。
      * 登记期间不调用类型提供方，不创建句柄或实例。需要判断接口或创建句柄时只解析目标类型。
-     * 文件系统的下属项由 {@link RegisterFileMethod} 装配。每个公开来源只绑定一个
-     * {@link DataGetter.File} 入口，文件系统本身不导出前缀。注册桥不生成远端文件访问能力。
      *
      * @param key 存储类的注册键
      * @param type 依据本地注册声明延迟解析的存储类型，不捕获实例或账号
      * @throws IllegalArgumentException 键为空白、含冒号、在本端重复或烘焙函数签名非法
      */
     void registerDatabaseMethod(String key, Supplier<Class<? extends Module>> type);
-
-    /**
-     * 按前缀找到所属系统登记的 {@link DataGetter.File}，用根内相对路径取得原文和文件戳。
-     * 读取原文不要求命中 {@link DataGetter#key()} 模板。禁止通过父目录、符号链接或目录连接
-     * 越出所属文件根。缺少前缀、来源未知、文件缺失或越界时异常完成，不回退到项目目录或其他系统。
-     * {@link #bakeFile} 和 {@link #unwatchFile} 使用相同的文件键和来源。
-     *
-     * <p>需要持续监听时，重试和缓存命中也须携带原标记。
-     * 数据库不判断文件之间的引用关系，不会将本地直读能力作为跨端查询导出。
-     *
-     * @param key 完整文件键，例如 {@code docs:pages/main.txt}
-     * @param dirty 调用方持有的原标记，单次无监听读取可传 null
-     * @return 经来源和版本复核的文件快照
-     */
-    @Override
-    CompletionStage<FileSource.Snapshot> readFile(String key, DirtyMarkTransfer dirty);
 
     /**
      * 登记同步普通读取，例如 {@code registerDataGetter("role:name", RoleStorage::name)}。
@@ -165,7 +107,7 @@ public interface DatabaseRegistry extends Module, FileSource {
      * 均在实例化前拒绝，带监听的读取也遵守本约定。
      *
      * @param key 本端可见的完整读取键，例如 {@code role:health}
-     * @param args 业务参数，不能与路径参数重名，不用于选择账号。文件处理传空对象
+     * @param args 业务参数，不能与路径参数重名，不用于选择账号
      * @return 授权范围内的数据快照。键无效、拒绝访问、请求过期或读取失败时异常完成
      */
     CompletionStage<DataObject> read(String key, DataObject args);
@@ -189,19 +131,4 @@ public interface DatabaseRegistry extends Module, FileSource {
      *         以 {@link UnsupportedOperationException} 异常完成
      */
     CompletionStage<DataObject> read(String key, DataObject args, DirtyMarkTransfer dirty);
-
-    /**
-     * 确认本轮文件刷新。调用方按自身周期检查 {@link DirtyMarkTransfer#isDirty()}，
-     * 用原键和原标记重新读取整组文件，成功应用后再调用本方法。失败或取消时保留脏状态。
-     *
-     * <p>此方法只由调用方显式调用，读取和烘焙完成时不会自动调用。即使已脏也要记录后续变更。
-     * 只有整组文件都已覆盖最近的变更，调用方才能通过此方法将原标记原子置净。
-     * 使用同一个标记登记的文件构成一组。
-     * 任何一项未覆盖、失败、取消，
-     * 或从本轮开始到确认之间收到过新通知，均不得清除。确认只作用于传入的原标记。
-     * 同一标记只用于本数据库中一起刷新的文件，同一组各轮刷新不得重叠。
-     *
-     * @return 确认时全部为最新版本且标记已净时为 true，否则保留脏状态并返回 false
-     */
-    boolean markCleanIfCurrent(DirtyMarkTransfer dirty);
 }

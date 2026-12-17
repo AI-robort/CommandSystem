@@ -67,7 +67,7 @@
 
 ## 接入与验收
 
-[BackendMethodRegister](../../../../register_list/BackendMethodRegister.java) 按端选版并扫描声明。[CommandConnection](../../../../network/command/CommandConnection.java) 绑定原玩家连接，[CommandLink](../../../../subsystem/backend/command/CommandLink.java) 管理清单和请求历史，[CommandWire](../../../../network/command/CommandWire.java) 负责完整消息与 DataObject 的转换。
+[BackendMethodRegister](../../../../register_list/BackendMethodRegister.java) 按端选版并扫描声明。[CommandConnection](../../../../network/command/CommandConnection.java) 绑定原玩家连接，[CommandLink](../../../../backend/command/CommandLink.java) 管理清单和请求历史，[CommandWire](../../../../network/command/CommandWire.java) 负责完整消息与 DataObject 的转换。
 
 `commandTransportCheck` 使用真实对象编解码并控制消息顺序，检查重发、同号异文、旧会话、超时、不可编码回执的提交保护和权限撤销。运行下列命令时请使用项目的 JDK 21 和 Gradle 8.8。
 

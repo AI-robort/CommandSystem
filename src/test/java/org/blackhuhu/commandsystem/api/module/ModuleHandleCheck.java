@@ -2,7 +2,7 @@ package org.blackhuhu.commandsystem.api.module;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
-import org.blackhuhu.commandsystem.subsystem.module.ModuleChain;
+import org.blackhuhu.commandsystem.module.ModuleChain;
 
 import java.util.ArrayList;
 import java.util.List;
