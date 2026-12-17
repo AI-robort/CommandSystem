@@ -6,10 +6,12 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
 import org.blackhuhu.commandsystem.api.backend.command.CommandSource;
-import org.blackhuhu.commandsystem.api.database.command.CommandDataFrame;
+import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
+import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
-import org.blackhuhu.commandsystem.database.bridge.BridgeFrames;
+import org.blackhuhu.commandsystem.database.bridge.BridgeTransaction;
+import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.util.*;
@@ -37,13 +39,14 @@ final class CommandFrameImpl implements CommandFrame {
     private final List<CommandFrameImpl> completed = new ArrayList<>();
 
     CallOrigin origin() { return origin; }
-    private final BridgeFrames store;
+    private final CommandFrameStoreImpl store;
     private final Set<DataObject> receipts = Collections.newSetFromMap(new IdentityHashMap<>());
     private List<CommandFrameImpl> branches;
     private int remaining = MAX_CALLS;
     private String input;
     private DataObject args;
-    private BridgeFrames.View view;
+    private DatabaseIdentityImpl identity;
+    private BridgeTransaction view;
     private State state = State.CHECKING;
     private Failure failure;
     private Supplier<? extends CompletionStage<DataObject>> action;
@@ -85,14 +88,29 @@ final class CommandFrameImpl implements CommandFrame {
     @Override public State state() { return state; }
     @Override public Optional<Failure> failure() { return Optional.ofNullable(failure); }
 
-    @Override public CommandDataFrame database() {
-        if (view == null) throw new IllegalStateException("帧已结束");
-        if (!view.issuingHere()) view.check();
-        return view;
+    DatabaseIdentityImpl boundIdentity() { return identity; }
+
+    @Override public DatabaseIdentity identity() {
+        checkActive();
+        if (identity == null) throw new SecurityException("本次指令没有数据库身份");
+        return identity;
+    }
+
+    @Override public DataHandle.Access database() {
+        checkActive();
+        return view::open;
+    }
+
+    private void checkActive() {
+        if (state != State.OPEN || view == null || failure != null) throw new IllegalStateException("帧不可用");
+        view.check();
     }
 
     private void fail(Code code, String message) {
-        if (failure == null) failure = new Failure(code, message);
+        if (failure == null) {
+            failure = new Failure(code, message);
+            if (view != null) view.reject();
+        }
     }
 
     private Abort abort(Code code) {
@@ -205,8 +223,8 @@ final class CommandFrameImpl implements CommandFrame {
             if (parent != null && (!target.synchronousChild() || parent.readOnly && !target.watchable()))
                 throw abort(Code.FORBIDDEN);
             state = State.OPEN;
+            identity = parent == null ? origin.identity() : parent.identity;
             view = store.open(this);
-            view.bind(origin.database, origin.gui, origin::live, origin.host);
             var invoked = view.within(() -> target.invoke(this, origin.host, owner, args, origin.account, origin.gui, subscription));
             var future = invoked.toCompletableFuture();
             if (failure != null) throw new Abort(failure.code());
@@ -233,11 +251,12 @@ final class CommandFrameImpl implements CommandFrame {
                     catch (RuntimeException invalid) { throw abort(Code.EXECUTION_FAILED); }
                 }
             }
-            if (origin.remote != null) retainPermissions(origin, input, target, args, view);
             if (parent == null) {
                 if (origin.remote != null && !origin.remote.canRun()) throw abort(Code.UNAVAILABLE);
                 state = State.COMMITTING;
                 store.commit(this);
+                // 只交接原证和已使用的桥授权，异步回执无需重建调用栈。
+                if (origin.remote != null) origin.remote.checks.addAll(view.permissions());
                 state = State.COMMITTED;
                 if (subscription != null && future.isDone()) subscription.replaceHandles(view.opened());
                 if (action != null) startAction();
@@ -274,25 +293,6 @@ final class CommandFrameImpl implements CommandFrame {
         return CompletableFuture.completedFuture(reply);
     }
 
-    private static void retainPermissions(CallOrigin caller, String input, CommandTarget target,
-                                          DataObject args, BridgeFrames.View executed) {
-        executed.onPublished(checks -> caller.remote.checks.add(() -> {
-            if (!caller.live()) return false;
-            // 重新签发时只运行存储授权逻辑，不调用指令或桥，不保留原来的调用栈。
-            var probe = new CommandFrameImpl(caller, null, input, target, args);
-            probe.state = State.OPEN;
-            probe.view = probe.store.open(probe);
-            probe.view.bind(caller.database, caller.gui, caller::live, caller.host);
-            try {
-                checks.forEach(check -> check.accept(probe.view));
-                return true;
-            } finally {
-                probe.discard();
-                probe.clear();
-            }
-        }));
-    }
-
     private void startAction() {
         var start = action;
         var result = terminal;
@@ -311,6 +311,7 @@ final class CommandFrameImpl implements CommandFrame {
         receipts.clear();
         parent = null;
         origin = null;
+        identity = null;
         input = null;
         args = null;
         view = null;

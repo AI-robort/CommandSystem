@@ -16,7 +16,7 @@ import org.blackhuhu.commandsystem.api.gui_vm.*;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.network.database.DatabaseNetwork;
-import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.io.IOException;
@@ -176,7 +176,7 @@ public final class GuiClientCheck {
         check(info != null && info.order() == 20 && "1.10".equals(info.implementationVersion())
                 && factories == 0, "automatic registration or eager factory");
         shared = gui.get(TOP, Module.class).orElseThrow();
-        var data = AutoRegistryHandler.createDataObjects().builder().put("x", 8).build();
+        var data = DataObjectTypeRegister.createDataObjects().builder().put("x", 8).build();
         a = gui.create(List.of(TOP, BASE), data);
         b = gui.create(List.of(BASE, TOP), data.with("x", 48));
         check(a.id() != b.id() && factories == 2, "factory reuse or GUI identity");

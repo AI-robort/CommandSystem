@@ -1,25 +1,25 @@
-package org.blackhuhu.commandsystem.api.database.command;
+package org.blackhuhu.commandsystem.api.backend.command;
 
-import org.blackhuhu.commandsystem.api.backend.command.CommandDispatcher;
-import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
+import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 
 /**
- * 每个逻辑服务端由 Database 提供给 {@link CommandDispatcher} 的帧存储入口。
- * 仅宿主在服务端主线程管理生命周期，不作为数据获取方法或脚本入口公开。
- * 存储只对参与帧的暂存数据负责，无法撤销业务自行执行的外部操作。
+ * 指令系统管理本端调用帧及其暂存数据的内部契约。仅指令宿主在所属端主线程调用。
+ * 帧参数仅在本次操作中使用，按帧标识关联暂存数据。数据库只接收身份证和独立的数据操作，
+ * 不接收帧或持有指向帧的回调。只有参与暂存的修改可以回滚，外部操作不受保护。
  */
 public interface CommandFrameStore {
-    /** 本服务端最近一次完整发布的只读版本戳，与单个字段的生产戳独立。 */
+    /** 本端最近一次完整发布的只读版本戳，与单个字段的生产戳独立。 */
     Stamp committedStamp();
 
     /**
-     * 为已核验来源和入口的指令帧打开数据库视图。由该视图在签发句柄时核对具体访问权限。
+     * 为已核验来源和入口的指令帧建立暂存视图。返回的入口仅在该帧活动期间可用，
+     * 只能使用原调用者的身份证。没有数据库身份的指令仍可执行，但不能借用其他身份。
      * 一次只处理一个根请求，其子帧继承根的基准版本。串行子帧可见此前已合并的修改，
      * 并行子帧共享分支开始前的只读基线。未修改的隔离值可复用。
      * @throws Exception 无法建立一致的数据视图，释放本次临时状态
      */
-    CommandDataFrame open(CommandFrame frame) throws Exception;
+    DataHandle.Access open(CommandFrame frame) throws Exception;
 
     /**
      * 将成功子帧的读写记录、授权依据与候选状态交给直接父帧，子帧进入 MERGED。

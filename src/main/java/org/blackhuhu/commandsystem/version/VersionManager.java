@@ -35,6 +35,13 @@ public final class VersionManager<K, T> {
         this.entries = Objects.requireNonNull(entries, "注册声明表");
     }
 
+    /** 自动扫描分发前和内置编解码器独立装配时检查类级版本。正式登记仍严格校验完整条目。 */
+    public static boolean hasVersion(String version, String provider, String member) {
+        if (version != null && !version.isBlank()) return true;
+        LOGGER.warn("跳过缺少有效 @Version 的注册类 {} ({})", member, provider);
+        return false;
+    }
+
     /** 只查询原表，不创建业务实例。 */
     public Optional<String> currentVersion(K key) {
         synchronized (entries) {

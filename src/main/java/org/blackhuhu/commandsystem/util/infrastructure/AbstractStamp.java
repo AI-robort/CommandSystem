@@ -2,6 +2,8 @@ package org.blackhuhu.commandsystem.util.infrastructure;
 
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 
+import java.util.concurrent.atomic.AtomicLongFieldUpdater;
+
 /**
  * AbstractStamp —— 戳的公共数据面：一个刻度值 + 比对实现。
  *
@@ -15,12 +17,11 @@ import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
  */
 public abstract class AbstractStamp implements Stamp {
 
-    /**
-     * 戳数据缓存。
-     *
-     * <p>{@code volatile}：写入（数据方）与比对（消费方）可能不同线程，可见性由它保；
-     * 全单线程访问时成本可忽略。
-     */
+    // 同一更新器作用于各自的实例字段，每个戳仍只存一个 long。
+    private static final AtomicLongFieldUpdater<AbstractStamp> VALUE =
+            AtomicLongFieldUpdater.newUpdater(AbstractStamp.class, "value");
+
+    /** 读操作直接取得可见快照。构造后的更新统一走 advanceTo。 */
     protected volatile long value;
 
     /**
@@ -34,6 +35,12 @@ public abstract class AbstractStamp implements Stamp {
         this.value = initial;
     }
 
+    /** 多个线程同时发布时保留最大刻度，晚到的旧值不能覆盖新值。 */
+    final void advanceTo(long tick) {
+        // 已采纳过的版本无需写入。参与更新时仍须与最新值原子地取最大值。
+        if (tick > value) VALUE.accumulateAndGet(this, tick, Math::max);
+    }
+
     @Override
     public long value() { return value; }
 
@@ -45,7 +52,7 @@ public abstract class AbstractStamp implements Stamp {
      */
     @Override
     public boolean same(Stamp other) {
-        return other != null && value == other.value();
+        return other == this || other != null && value == other.value();
     }
 
     @Override

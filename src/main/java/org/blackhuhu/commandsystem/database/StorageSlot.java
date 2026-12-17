@@ -12,7 +12,9 @@ import org.blackhuhu.commandsystem.database.cache.CacheImpl;
 import org.blackhuhu.commandsystem.module.ModuleChain;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -23,6 +25,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /** 一份存储的句柄和持续监听。查询以参数内容区分，快照的修订号不参与去重。 */
 final class StorageSlot extends ModuleChain {
@@ -39,6 +42,7 @@ final class StorageSlot extends ModuleChain {
     }
 
     private final String key;
+    private final Supplier<List<Method>> bakes;
     private volatile BakeBatch batch;
     private final Map<DirtyMarkTransfer, Map<Query, Watch>> watches = new WeakHashMap<>();
     private volatile Module loaded;
@@ -59,9 +63,10 @@ final class StorageSlot extends ModuleChain {
         handles.clear();
     }
 
-    StorageSlot(String key, ModuleHandle<?> handle) {
+    StorageSlot(String key, ModuleHandle<?> handle, Supplier<List<Method>> bakes) {
         super(null, handle);
         this.key = key;
+        this.bakes = bakes;
     }
 
     void init(DataObject data) {
@@ -92,7 +97,7 @@ final class StorageSlot extends ModuleChain {
         BakeBatch first;
         synchronized (treeLock) {
             if (loaded == instance) return;
-            first = new BakeBatch(key, cache, instance, () -> !cache.isClosed() && valid.getAsBoolean());
+            first = new BakeBatch(key, cache, bakes.get(), () -> !cache.isClosed() && valid.getAsBoolean());
             batch = first;
             loaded = instance;
         }

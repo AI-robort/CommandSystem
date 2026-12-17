@@ -11,6 +11,7 @@ import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage.
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
+import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
@@ -75,16 +76,17 @@ public final class CommandTransportCheck {
 
         @Command(template = "protected <id>", side = Side.SERVER)
         DataObject change(CommandFrame frame, DataObject args) {
-            try (var handle = frame.database().open("local:only", EMPTY)) {
+            try (var handle = frame.database().open(frame.identity(), "local:only", EMPTY)) {
                 var data = handle.call("apply", args);
                 if (args.getString("id").equals("invalid")) return data.with("unregistered", new Object());
                 return data;
             }
         }
 
-        DataHandle open(CommandFrame frame, DataObject request) {
+        DataHandle open(DatabaseIdentity identity, DataObject request, DataHandle.Builder builder) {
             if (!allowed) throw new SecurityException("已撤权");
-            return frame.database().handle().bind("apply", EMPTY, data -> {
+            check(identity.side() == Side.CLIENT, "远端调用必须使用执行端身份证");
+            return builder.bind("apply", EMPTY, data -> {
                 stored.set(data);
                 return data;
             }).build();

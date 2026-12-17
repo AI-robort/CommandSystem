@@ -4,6 +4,7 @@ import net.neoforged.api.distmarker.Dist;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
@@ -13,6 +14,9 @@ import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
 import org.blackhuhu.commandsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -20,6 +24,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 /** 使用 FML 实际扫描结果验证版本选择、延迟加载、读取与烘焙签名及客户端代理声明。 */
 public final class DatabaseBridgeCheck {
@@ -27,6 +32,15 @@ public final class DatabaseBridgeCheck {
 
     private static final class TrackingLoader extends ClassLoader {
         final Set<String> requested = ConcurrentHashMap.newKeySet();
+        final Map<String, Integer> scans = new HashMap<>();
+
+        @Override public InputStream getResourceAsStream(String name) {
+            if (name.endsWith(".class")) {
+                String type = name.substring(0, name.length() - 6).replace('/', '.');
+                if (type.startsWith(DatabaseBridgeCheck.class.getName() + "$")) scans.merge(type, 1, Integer::sum);
+            }
+            return super.getResourceAsStream(name);
+        }
 
         TrackingLoader(ClassLoader parent) {
             super(parent);
@@ -238,8 +252,73 @@ public final class DatabaseBridgeCheck {
         DataObject other(DataObject args) { return args; }
     }
 
+    @Version("1") @RegisterDatabase(key = "recipes", side = Side.COMMON)
+    private static final class Retired extends Storage {
+        @Bake static int obsolete() { throw new AssertionError("落选实现不能烘焙"); }
+    }
+
+    @Version("2") @RegisterDatabase(key = "recipes", side = Side.COMMON)
+    private static final class SharedRecipes extends Storage {
+        final CompletableFuture<Cache> prepared = new CompletableFuture<>();
+        final CompletableFuture<Cache> indexed = new CompletableFuture<>();
+        @Bake private CompletionStage<Void> prepare(Cache cache) {
+            prepared.complete(cache);
+            return CompletableFuture.completedFuture(null);
+        }
+        @Bake private CompletionStage<Void> index(Cache cache) {
+            indexed.complete(cache);
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    @Version("3") @RegisterDatabase(key = "recipes", side = Side.CLIENT)
+    private static final class ClientRecipes extends Storage {
+        final CompletableFuture<Cache> warmed = new CompletableFuture<>();
+        @Bake private CompletionStage<Void> warm(Cache cache) {
+            warmed.complete(cache);
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    private static void bakeRegistration(DataObject empty) throws Exception {
+        var bridge = new DatabaseMethodRegister();
+        var rules = AutoRegistry.rules(() -> AutoRegistry.registerVersionedHandler(RegisterDatabase.class, bridge,
+                Map.of(DataGetter.class, bridge::scanGetters, RegisterDataHandle.class, bridge::scanHandles,
+                        Bake.class, bridge::scanBakeMethods)));
+        AutoRegistry.scan(VersionRegistrationCheck.read(Retired.class), Dist.CLIENT, "old", rules);
+        AutoRegistry.scan(VersionRegistrationCheck.read(SharedRecipes.class, ClientRecipes.class), Dist.CLIENT, "new", rules);
+        var thread = Thread.currentThread();
+        var original = thread.getContextClassLoader();
+        var loader = new TrackingLoader(original);
+        int before = created;
+        try (var client = new DatabaseRegistryImpl(); var server = new DatabaseRegistryImpl();
+             var second = new DatabaseRegistryImpl()) {
+            thread.setContextClassLoader(loader);
+            AutoRegistry.registerMembers(rules, Dist.CLIENT);
+            check(loader.scans.equals(Map.of(SharedRecipes.class.getName(), 1, ClientRecipes.class.getName(), 1)),
+                    "应只读取各胜出存储的字节码一次 " + loader.scans);
+            loader.scans.clear();
+            bridge.install(Side.CLIENT, client);
+            bridge.install(Side.SERVER, server);
+            bridge.install(Side.SERVER, second);
+            for (var db : List.of(client, server, second)) db.init(empty);
+            check(loader.scans.isEmpty() && loader.requested.isEmpty() && before == created,
+                    "装配时重复扫描或提前初始化了存储");
+            var local = (ClientRecipes) client.get("recipes", Module.class).orElseThrow();
+            check(local.warmed.get(5, TimeUnit.SECONDS) != null && local.initial != null, "未触发本端烘焙方法");
+            var a = (SharedRecipes) server.get("recipes", Module.class).orElseThrow();
+            var b = (SharedRecipes) second.get("recipes", Module.class).orElseThrow();
+            check(a.prepared.get(5, TimeUnit.SECONDS) == a.indexed.get(5, TimeUnit.SECONDS)
+                    && b.prepared.get(5, TimeUnit.SECONDS) == b.indexed.get(5, TimeUnit.SECONDS)
+                    && a != b && a.prepared.join() != b.prepared.join(), "烘焙表丢失方法或不同运行时共享了实例");
+        } finally {
+            thread.setContextClassLoader(original);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         var bridge = scan(Dist.CLIENT, Remote.class, Local.class, Old.class, ServerOnly.class);
+        members(bridge, Dist.CLIENT);
         var client = new DatabaseRegistryImpl();
         var server = new DatabaseRegistryImpl();
         var thread = Thread.currentThread();
@@ -303,7 +382,7 @@ public final class DatabaseBridgeCheck {
             var table = new DatabaseRegistryImpl();
             try {
                 thread.setContextClassLoader(invalidLoader);
-                invalid.install(Side.SERVER, table);
+                members(invalid, Dist.DEDICATED_SERVER);
                 throw new AssertionError("不该接受无效声明 " + bad);
             } catch (IllegalArgumentException expected) {
                 check(expected.getMessage().contains(bad.getName()), "失败应保留错误类名");
@@ -317,13 +396,21 @@ public final class DatabaseBridgeCheck {
         try (var table = new DatabaseRegistryImpl()) {
             var conflicting = scan(Dist.CLIENT, ClientPaths.class, ServerPaths.class);
             try {
-                conflicting.install(Side.CLIENT, table);
+                members(conflicting, Dist.CLIENT);
                 throw new AssertionError("请求桩和本地方法不能占用同形路径");
             } catch (IllegalArgumentException expected) {
-                check(table.supportsWatch("collision:42/health") && !table.supportsWatch("collision:first"),
-                        "保留本地路径，冲突的整组请求桩均不发布");
+                check(expected.getCause() != null && expected.getCause().getMessage().contains("读取路径冲突"),
+                        "未识别请求桩路径冲突");
+                try {
+                    conflicting.install(Side.CLIENT, table);
+                    throw new AssertionError("二段扫描失败后仍可装配");
+                } catch (IllegalStateException stopped) {
+                    check(!table.has("collision", Module.class) && !table.supportsWatch("collision:first"),
+                            "二段扫描失败不能发布本地存储或部分请求桩");
+                }
             }
         }
+        bakeRegistration(empty);
         System.out.println("DatabaseBridgeCheck passed");
     }
 
@@ -345,6 +432,12 @@ public final class DatabaseBridgeCheck {
             var data = server.read("role:" + path, empty).toCompletableFuture().join();
             check(data.values().size() == 1 && data.getString("name").equals("main"), "递归匹配不产生参数");
         }
+    }
+
+    private static void members(DatabaseMethodRegister bridge, Dist dist) {
+        bridge.scanBakeMethods(Bake.class, dist);
+        bridge.scanHandles(RegisterDataHandle.class, dist);
+        bridge.scanGetters(DataGetter.class, dist);
     }
 
     private static DatabaseMethodRegister scan(Dist dist, Class<?>... types) throws Exception {

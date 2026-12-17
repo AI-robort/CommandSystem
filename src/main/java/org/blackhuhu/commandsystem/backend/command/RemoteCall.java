@@ -7,7 +7,6 @@ import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.BooleanSupplier;
 
 /** 已受理的单次网络调用。只保留校验依据和冻结回执，不保留执行中的指令帧。 */
 final class RemoteCall {
@@ -15,7 +14,7 @@ final class RemoteCall {
     final Request request;
     final long started = System.nanoTime();
     final long revision;
-    final List<BooleanSupplier> checks = new ArrayList<>();
+    final List<Runnable> checks = new ArrayList<>();
     Reply reply;
     int bytes;
     private DataObject prepared;
@@ -38,7 +37,7 @@ final class RemoteCall {
     boolean visible() {
         if (!channel.live() || !channel.publicEntry(request.routeId())) return false;
         try {
-            for (var check : checks) if (!check.getAsBoolean()) return false;
+            checks.forEach(Runnable::run);
             return true;
         } catch (RuntimeException unavailable) {
             return false;

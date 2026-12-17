@@ -23,7 +23,7 @@ public interface CommandContext {
     /** 实际匹配的完整 {@link Command#template()}。 */
     String template();
 
-    /** 原始调用者。数据库用此身份核验代理关系并分别筛选各桥的目标。 */
+    /** 宿主核验指令入口使用的原始来源。申请数据句柄使用 {@link CommandFrame#identity()}。 */
     CommandSource source();
 
     /** 服务端帧所属的服务器。客户端本地帧为空。 */

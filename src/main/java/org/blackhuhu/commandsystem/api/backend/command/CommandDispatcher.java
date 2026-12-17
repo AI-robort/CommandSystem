@@ -4,7 +4,6 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.database.command.CommandFrameStore;
 
 import java.util.concurrent.CompletionStage;
 
@@ -47,7 +46,7 @@ public interface CommandDispatcher extends AutoCloseable {
     /**
      * 可跨线程提交。出队确认原连接或宿主身份，匹配入口、绑定参数后立即创建 CHECKING 帧。
      * 复核来源、逻辑端和入口，通过后进入 OPEN。是否声明帧参数只影响注入。
-     * 调用数据库时，宿主把当前帧交给签发方法，由存储逐桥筛选目标。未申请句柄不能调用桥。
+     * 调用数据库时使用原绑定的身份证，由存储逐桥筛选目标。帧的建立、合并和结束均由指令系统负责。
      * 根帧与子帧在一次主线程任务中完成，禁止持有帧跨越异步等待。
      *
      * <p>提交前复核根帧和已合并子帧各自的原绑定、所用桥的授权目标和依赖版本。

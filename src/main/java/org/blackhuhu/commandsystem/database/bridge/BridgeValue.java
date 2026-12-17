@@ -7,7 +7,7 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * 桥所属存储的一个数据项。通过当前帧读写，只有根提交时才安装新值。
+ * 桥所属存储的一个数据项。独立读取已发布值，事务内的修改只在提交时安装。
  * install 只替换状态，可用原值恢复；对外通知和不可撤销的动作留给 published。
  */
 public final class BridgeValue {
@@ -22,11 +22,11 @@ public final class BridgeValue {
     }
 
     public DataObject get() {
-        return BridgeFrames.activeBridge().read(this);
+        return BridgeTransaction.activeBridge().read(this);
     }
 
     public void set(DataObject next) {
-        BridgeFrames.activeBridge().stage(this, DataObjectContents.readOnly(next));
+        BridgeTransaction.activeBridge().stage(this, DataObjectContents.readOnly(next));
     }
 
     public DataObject committed() { return value; }

@@ -2,32 +2,37 @@ package org.blackhuhu.commandsystem.api.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 
 import java.util.Map;
 
 /**
  * 某个调用者对一次申请中获准目标的访问句柄。每条桥独立保存已筛选的目标范围。
- * 句柄与桥都绑定原来源、逻辑端、存储和注册版本，不能作为业务字段传给其他调用方。
- * 仅宿主能把原来源绑定到新的调用帧，不能跨线程保存或重用原帧。
+ * 句柄与桥都绑定原身份证、存储和注册版本，不能转交给其他调用方。
+ * 后续操作由句柄复核原身份证，调用方无需重复传证。当前访问身份与原身份不符时拒绝访问。
  */
 public interface DataHandle extends AutoCloseable {
-    /** 调用方持有的数据库入口。宿主在调用时透明注入当前帧。 */
+    /** 调用方持有的数据库入口。申请和读取只需要有效的身份及对应的数据访问范围。 */
     @FunctionalInterface
     interface Access {
         /**
+         * 数据库先验证身份证属于本入口的原绑定，再定位存储并调用签发方法。
+         * 返回句柄前再次核验原绑定及本次签发结果。只能访问本人数据，业务参数不能改变归属。
+         *
+         * @param identity 数据库签发的调用方身份证
          * @param key 完整签发键，例如 {@code entity:selection}
          * @param request 该入口定义的申请数据，不能指定受信任的调用者
          * @return 含至少一条可用桥的句柄。部分目标无权时仅保留授权部分
          * @throws IllegalArgumentException 申请键或请求格式无效
-         * @throws SecurityException 来源无效或全部目标均无权
-         * @throws IllegalStateException 缺少当前调用帧或数据库已关闭
+         * @throws SecurityException 身份无效、与入口不符、签发结果不属于本次申请或全部目标均无权
+         * @throws IllegalStateException 数据库或本次访问入口已关闭
          */
-        DataHandle open(String key, DataObject request);
+        DataHandle open(DatabaseIdentity identity, String key, DataObject request);
     }
 
     /**
      * 当前可用桥的只读映射。值由宿主包装，直接调用或提前保存的桥仍须逐次检查
-     * 当前帧、原绑定和权限版本。已撤销的桥不能因重新登记同名键而恢复。
+     * 原身份证、访问范围和注册版本。已撤销的桥不能因重新登记同名键而恢复。
      */
     Map<String, DataBridge> bridges();
 
@@ -42,7 +47,7 @@ public interface DataHandle extends AutoCloseable {
      * 按桥键投递一次数据，等同于 {@code call(key, data, null)}。
      * 与从 {@link #bridges()} 取得受控桥再调用的检查和返回值相同，不新增或取消监听。
      * @throws SecurityException 未获准使用此桥或请求越过该桥的授权范围
-     * @throws IllegalStateException 句柄已关闭或当前帧失效
+     * @throws IllegalStateException 句柄或访问入口已关闭
      * @see DataBridge#call
      */
     DataObject call(String key, DataObject data);
@@ -52,8 +57,8 @@ public interface DataHandle extends AutoCloseable {
      * 由本句柄管理监听。数据源在变更提交后置脏，调用方自行安排刷新和置净。
      * 同一句柄、桥键、请求快照和标记对象的重复调用复用监听，不重复登记。
      *
-     * <p>监听覆盖本次结果对应版本之后的变更。根帧成功结束后激活新增监听，
-     * 补发登记期间的变更通知。调用失败或帧丢弃时撤销本次新增监听，保留仍有效的旧监听。
+     * <p>监听覆盖本次结果对应版本之后的变更。独立读取成功后激活新增监听，
+     * 参与事务时延至提交后激活，并补发登记期间的变更通知。失败时只撤销本次新增监听。
      * 刷新和交付时重新核验原绑定及授权范围，失去权限的目标立即停止监听。
      *
      * @param key 当前句柄内的桥键
@@ -62,7 +67,7 @@ public interface DataHandle extends AutoCloseable {
      * @return 与 {@link #call(String, DataObject)} 相同的业务数据
      * @throws UnsupportedOperationException 非空标记用于普通桥，在执行桥方法前拒绝
      * @throws SecurityException 未获准使用此桥或请求越过该桥的授权范围
-     * @throws IllegalStateException 句柄已关闭或当前帧失效
+     * @throws IllegalStateException 句柄或访问入口已关闭
      */
     DataObject call(String key, DataObject data, DirtyMarkTransfer dirty);
 

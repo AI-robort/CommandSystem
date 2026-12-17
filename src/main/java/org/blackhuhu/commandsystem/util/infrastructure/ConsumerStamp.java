@@ -62,10 +62,7 @@ public final class ConsumerStamp extends AbstractStamp {
         if (other == null || other == this) {
             return;
         }
-        long incoming = other.value();
-        if (incoming > value) {
-            value = incoming;
-        }
+        advanceTo(other.value());
     }
 
     /**
@@ -75,8 +72,6 @@ public final class ConsumerStamp extends AbstractStamp {
      * 避免出现"从外部塞一个更小的值让消费戳回退"这种破坏单调性的用法。
      */
     public void accept(long tick) {
-        if (tick > value) {
-            value = tick;
-        }
+        advanceTo(tick);
     }
 }

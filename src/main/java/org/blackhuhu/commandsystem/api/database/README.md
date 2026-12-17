@@ -12,10 +12,10 @@
 
 ## 句柄与授权
 
-[RegisterDataHandle](bridge/RegisterDataHandle.java) 登记句柄签发方法。调用方通过 [DataHandle.Access](bridge/DataHandle.java) 申请授权范围内的操作。签发键与查询键独立，逐次授权和失效条件见[数据句柄和桥接方法](bridge/README.md)。
+已绑定的数据库入口通过 `identity()` 提供[数据库身份证](identity/DatabaseIdentity.java)。调用方用 `database.open(identity, key, request)` 申请本人数据的句柄。数据库核验身份和账号归属后，才调用 [RegisterDataHandle](bridge/RegisterDataHandle.java) 登记的签发方法。签发键与查询键独立，具体用法见[数据句柄与桥协议](bridge/README.md)。
 
 ## 缓存与烘焙
 
 通过 `database.cache()` 获取当前范围的 [Cache](cache/Cache.java)。原始快照按来源对象和版本戳复用，成品还须匹配烘焙器实例。同版并发请求共享计算，缓存随存储范围释放。可选的 `Cache.KeyedSource` 只提供进度归类所需的业务键。
 
-存储可用 [Bake](cache/Bake.java) 标注签名为 `CompletionStage<Void> prepare(Cache cache)` 的实例方法。首次初始化成功后，数据库在后台调度这些方法。读取和预热共享内存结果，释放后重建的实例会重新调度。通过 `bakeProgress(moduleKey)` 查询当前模块的进度。
+存储可用 [Bake](cache/Bake.java) 标注签名为 `CompletionStage<Void> prepare(Cache cache)` 的实例方法。第二阶段将胜出类的烘焙方法按端和存储键登记到独立的 [BakeRegistry](../../database/BakeRegistry.java)。首次初始化成功后，数据库按清单在后台调度这些方法。手工注册的存储没有预先扫描的清单，首次使用时才解析烘焙方法。读取和预热共享内存结果，释放后重建的实例会重新调度。通过 `bakeProgress(moduleKey)` 查询当前模块的进度。

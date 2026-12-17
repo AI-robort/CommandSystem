@@ -31,7 +31,7 @@ import java.util.concurrent.CompletionStage;
  *
  * <p>宿主为每次调用创建带来源的 {@link CommandFrame}。
  * 指令可在 DataObject 前声明帧参数，同步操作可使用 {@link CommandFrame#database()} 申请句柄。
- * 数据库自动将当前帧交给签发方法，按请求分别筛选每条桥的授权范围。指令无需列出数据库路径。
+ * 申请时使用 {@link CommandFrame#identity()} 提供的数据库身份证。帧只交给指令方法。
  * 帧参数不占模板参数，不与其他注入上下文混用。现有客户端指令签名保留。
  * 使用帧的异步业务须通过 {@link CommandFrame#afterCommit} 交付后续结果。
  *

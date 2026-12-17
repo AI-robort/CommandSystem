@@ -6,6 +6,8 @@ import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.database.DatabaseProtocol.Tag;
 import org.blackhuhu.commandsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
+import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.util.HashMap;
@@ -44,6 +46,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     private final Binding binding;
     private final boolean storageOnly;
     private final BooleanSupplier connected;
+    private final Object session;
 
     /** 宿主持有的主表可管理账号，本身不代表任何玩家。 */
     public ServerDatabaseRegistryImpl() {
@@ -52,25 +55,37 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         binding = null;
         storageOnly = false;
         connected = () -> true;
+        session = accounts;
     }
 
     private ServerDatabaseRegistryImpl(ServerDatabaseRegistryImpl master, Binding binding, boolean storageOnly,
-                                       BooleanSupplier connected) {
+                                       BooleanSupplier connected, Object session) {
         super(master);
         this.accounts = master.accounts;
         this.binding = binding;
         this.storageOnly = storageOnly;
         this.connected = connected;
+        this.session = session;
     }
 
     /** 宿主从实际会话取玩家 UUID。未选账号时允许首次建号，不能读取存储。 */
     public ServerDatabaseRegistry forPlayer(UUID playerId) {
-        return new ServerDatabaseRegistryImpl(this, current(playerId), false, () -> true);
+        return new ServerDatabaseRegistryImpl(this, current(playerId), false, () -> true, accounts);
     }
 
     /** 指令来源捕获原连接，切号或断开后旧视图不可续用。 */
     public ServerDatabaseRegistryImpl forConnection(UUID playerId, BooleanSupplier connected) {
-        return new ServerDatabaseRegistryImpl(this, current(playerId), false, Objects.requireNonNull(connected));
+        return forConnection(playerId, connected, new Object());
+    }
+
+    public ServerDatabaseRegistryImpl forConnection(UUID playerId, BooleanSupplier connected, Object session) {
+        return new ServerDatabaseRegistryImpl(this, current(playerId), false, Objects.requireNonNull(connected),
+                Objects.requireNonNull(session));
+    }
+
+    @Override protected DatabaseIdentityImpl bindingIdentity() {
+        if (binding == null || storageOnly) throw new SecurityException("管理入口不能代玩家领取身份证");
+        return issueIdentity(session, Side.SERVER, binding.player, binding.account, this::bindingLive);
     }
 
     public boolean boundTo(ServerDatabaseRegistryImpl master) {
@@ -96,7 +111,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
     private ServerDatabaseRegistryImpl bound(Binding selected, BooleanSupplier connected) {
         checkOwner();
-        return new ServerDatabaseRegistryImpl(this, selected, true, connected);
+        return new ServerDatabaseRegistryImpl(this, selected, true, connected, accounts);
     }
 
     CompletionStage<DataObject> readCommon(Binding selected, BooleanSupplier connected, String key,

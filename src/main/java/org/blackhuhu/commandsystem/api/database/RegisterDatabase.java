@@ -21,7 +21,9 @@ import java.lang.annotation.Target;
  * 使用 {@link RegisterDataHandle} 标注签发方法，完整键由存储键和方法键组成。
  *
  * <p>自动注册按逻辑端及模块键选择 {@link org.blackhuhu.commandsystem.api.util.version.Version}
- * 胜出类。注册桥只向本端 {@link DatabaseRegistry} 主表登记一次。
+ * 胜出类。全部模组选版完成后，只从胜出类登记 {@link DataGetter}、{@link RegisterDataHandle}
+ * 和 {@link Bake} 的方法声明。注册桥将这些声明装配到本端 {@link DatabaseRegistry} 主表，
+ * 选版与下属扫描期间不执行读取、签发或烘焙。
  * 业务 {@link ModuleHandle} 的归属和创建时机如下。
  * <ul>
  *     <li>客户端按需创建，每个注册键一份，供本客户端的界面和本地方法共用。</li>

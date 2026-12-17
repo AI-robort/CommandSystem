@@ -7,8 +7,10 @@ import org.blackhuhu.commandsystem.api.backend.command.transport.CommandChannel;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.database.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -30,9 +32,21 @@ final class CallOrigin implements CommandSource {
     final CommandLink outbound;
     final RemoteCall remote;
 
+    DatabaseIdentityImpl identity() {
+        if (database == null) return null;
+        Object scope = gui != null ? gui : remote != null ? remote.channel : host.identityScope;
+        var card = database.identity();
+        if (!Objects.equals(accountId, card.accountId().orElse(null))
+                || kind == Kind.PLAYER && !Objects.equals(id, card.playerId().orElse(null)))
+            throw new SecurityException("数据库与调用来源不符");
+        return card.restrict(scope, valid);
+    }
+
     CallOrigin remote(RemoteCall request) {
+        var channel = request.channel;
+        var original = valid;
         return new CallOrigin(host, side, kind, id, accountId, database, account, gui, server, player,
-                () -> live() && request.channel.state() != CommandChannel.State.CLOSED, request);
+                () -> original.getAsBoolean() && channel.state() != CommandChannel.State.CLOSED, request);
     }
 
     CallOrigin(CommandRuntime host, Side side, Kind kind, UUID id, UUID accountId,
@@ -56,16 +70,17 @@ final class CallOrigin implements CommandSource {
         this.gui = gui;
         this.server = server;
         this.player = player;
-        this.valid = valid;
+        // 身份证只保留原绑定的存活检查，避免间接保留整次指令和回执。
+        this.valid = () -> {
+            try {
+                return (gui == null || gui.isOpen()) && valid.getAsBoolean();
+            } catch (SecurityException | IllegalStateException expired) {
+                return false;
+            }
+        };
     }
 
-    boolean live() {
-        try {
-            return (gui == null || gui.isOpen()) && valid.getAsBoolean();
-        } catch (SecurityException | IllegalStateException expired) {
-            return false;
-        }
-    }
+    boolean live() { return valid.getAsBoolean(); }
 
     @Override public Side side() { return side; }
     @Override public Kind kind() { return kind; }

@@ -21,6 +21,7 @@ import org.blackhuhu.commandsystem.database.DirtyListeners;
 import org.blackhuhu.commandsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
+import java.io.InputStream;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -70,6 +71,9 @@ public final class BackendCommandCheck {
     private static final class Old extends Probe {
         @Command(template = "old <name>", side = Side.SERVER)
         private DataObject old(DataObject args) { throw new AssertionError("旧指令被保留"); }
+
+        @Command(template = "unit set", side = Side.CLIENT)
+        static int invalid() { throw new AssertionError("落选类不应参与二段扫描"); }
     }
 
     @Version("1.1")
@@ -115,6 +119,15 @@ public final class BackendCommandCheck {
 
         @Command(template = "work echo <code> <message> <data>", side = Side.SERVER)
         private DataObject echo(DataObject args) { return args; }
+    }
+
+    @Version("1") @BackendMethod(key = "screen", side = Side.CLIENT)
+    private static final class ClientCommands extends Probe {
+        @Command(template = "open screen", side = Side.SERVER)
+        private DataObject open(DataObject args) { throw new AssertionError("独立服务端执行了客户端实现"); }
+
+        @Command(template = "local screen", side = Side.CLIENT)
+        private DataObject open(DataObject args, DirtyMarkTransfer dirty) { return args; }
     }
 
     private static final class Replacement extends Probe {
@@ -163,12 +176,16 @@ public final class BackendCommandCheck {
 
     public static void main(String[] args) throws Exception {
         var register = new BackendMethodRegister();
-        AutoRegistry.scan(VersionRegistrationCheck.read(Old.class, Work.class), Dist.DEDICATED_SERVER,
-                "example", Map.of(BackendMethod.class.getName(), register));
+        var rules = AutoRegistry.rules(() -> AutoRegistry.registerVersionedHandler(BackendMethod.class, register,
+                Map.of(Command.class, register::scanCommands)));
+        AutoRegistry.scan(VersionRegistrationCheck.read(Old.class), Dist.DEDICATED_SERVER, "base", rules);
+        AutoRegistry.scan(VersionRegistrationCheck.read(Work.class), Dist.DEDICATED_SERVER, "addon", rules);
+        AutoRegistry.registerMembers(rules, Dist.DEDICATED_SERVER);
         var codec = DataObjectTypeRegister.builtins().create();
         var empty = codec.builder().build();
         var caller = new AtomicReference<>(Side.SERVER);
-        var backend = register.create(Side.SERVER, codec, caller::get, () -> { throw new AssertionError("多余注入"); });
+        var backend = new ServerBackend(codec, caller::get, () -> { throw new AssertionError("多余注入"); });
+        register.install(Side.SERVER, backend);
         check(backend.has("work", Module.class) && !backend.release("work"), "登记后应能查到类型");
         var signature = MethodType.methodType(DataObject.class, DataObject.class);
         var info = MethodHandles.lookup().findVirtual(Work.class, "info", signature);
@@ -213,9 +230,10 @@ public final class BackendCommandCheck {
                 MethodHandles.constant(DataObject.class, invalidReply), 0, DataObject.class));
         reject(backend, "remote invalid", Code.EXECUTION_FAILED);
 
-        var brokenContext = register.create(Side.SERVER, codec, () -> {
+        var brokenContext = new ServerBackend(codec, () -> {
             throw new IllegalStateException("内部上下文详情");
         }, () -> { throw new AssertionError("多余注入"); });
+        register.install(Side.SERVER, brokenContext);
         brokenContext.init(empty);
         var internal = reject(brokenContext, "unit set", Code.INTERNAL);
         check(internal.getString("message").equals("指令系统内部错误"), "内部故障只公开通用消息");
@@ -280,8 +298,47 @@ public final class BackendCommandCheck {
         checkModuleKeys(backend, info);
         checkReplacement(backend, info, forward, empty);
         checkWatches();
-        checkServerDispatcher((ServerBackend) backend);
+        checkServerDispatcher(backend);
+        checkRemoteDeclarations();
         System.out.println("BackendCommandCheck passed");
+    }
+
+    private static void checkRemoteDeclarations() throws Exception {
+        var bridge = new BackendMethodRegister();
+        var rules = AutoRegistry.rules(() -> AutoRegistry.registerVersionedHandler(BackendMethod.class, bridge,
+                Map.of(Command.class, bridge::scanCommands)));
+        AutoRegistry.scan(VersionRegistrationCheck.read(ClientCommands.class), Dist.DEDICATED_SERVER, "example", rules);
+        var loader = Thread.currentThread().getContextClassLoader();
+        var reads = new AtomicInteger();
+        var name = ClientCommands.class.getName();
+        var resource = name.replace('.', '/') + ".class";
+        Thread.currentThread().setContextClassLoader(new ClassLoader(loader) {
+            @Override protected Class<?> loadClass(String requested, boolean resolve) throws ClassNotFoundException {
+                if (requested.equals(name)) throw new AssertionError("服务端尝试加载客户端业务类");
+                return super.loadClass(requested, resolve);
+            }
+            @Override public InputStream getResourceAsStream(String path) {
+                if (resource.equals(path)) reads.incrementAndGet();
+                return super.getResourceAsStream(path);
+            }
+        });
+        try {
+            AutoRegistry.registerMembers(rules, Dist.DEDICATED_SERVER);
+            check(reads.get() == 1, "未在第二阶段索引对端声明");
+            var codec = DataObjectTypeRegister.builtins().create();
+            for (int i = 0; i < 2; i++) {
+                var server = new ServerBackend(codec, () -> Side.SERVER, () -> null);
+                bridge.install(Side.SERVER, server);
+                server.init(codec.builder().build());
+                reject(server, "local screen", Code.UNKNOWN_COMMAND);
+                // 转发桩已登记，但没有真实玩家连接，不可投递。
+                reject(server, "open screen", Code.FORBIDDEN);
+                server.saveOnRelease();
+            }
+            check(reads.get() == 1, "装配新的运行时不应重新扫描对端方法");
+        } finally {
+            Thread.currentThread().setContextClassLoader(loader);
+        }
     }
 
     private static void checkServerDispatcher(ServerBackend backend) {
@@ -311,8 +368,9 @@ public final class BackendCommandCheck {
 
     private static void checkWatches() throws Exception {
         var register = new BackendMethodRegister();
-        AutoRegistry.scan(VersionRegistrationCheck.read(Query.class), Dist.DEDICATED_SERVER,
+        AutoRegistry.scan(VersionRegistrationCheck.read(Query.class), Dist.CLIENT,
                 "example", Map.of(BackendMethod.class.getName(), register));
+        register.scanCommands(Command.class, Dist.CLIENT);
         var codec = DataObjectTypeRegister.builtins().create();
         var empty = codec.builder().build();
         try (var server = new ServerDatabaseRegistryImpl()) {
@@ -320,7 +378,8 @@ public final class BackendCommandCheck {
             var account = empty.with("playerId", player).with("accountId", first);
             server.putAccount(first, account);
             server.putAccount(second, account.with("accountId", second));
-            var backend = register.create(Side.SERVER, codec, () -> Side.SERVER, () -> server.forPlayer(player));
+            var backend = new ServerBackend(codec, () -> Side.SERVER, () -> server.forPlayer(player));
+            register.install(Side.SERVER, backend);
             backend.init(empty);
             var watch = (CommandWatch) backend;
             check(!run(backend, "inspect test").getBoolean("watch"), "普通查询不应创建监听");
@@ -398,11 +457,13 @@ public final class BackendCommandCheck {
     private static void checkAccountWatches(BackendMethodRegister register, ServerDatabaseRegistryImpl server,
                                             UUID player, UUID next) {
         var codec = DataObjectTypeRegister.builtins().create();
-        var backend = (BackendRegistryImpl) register.create(Side.SERVER, codec, () -> Side.CLIENT,
+        var backend = new ServerBackend(codec, () -> Side.CLIENT,
                 () -> { throw new AssertionError("显式绑定不应读取默认账号"); });
+        register.install(Side.SERVER, backend);
         backend.init(codec.builder().build());
         var bound = server.forPlayer(player);
-        var client = (BackendRegistryImpl) register.create(Side.CLIENT, codec, () -> Side.CLIENT, () -> bound);
+        var client = new BackendRegistryImpl(Side.CLIENT, codec, () -> Side.CLIENT, () -> bound);
+        register.install(Side.CLIENT, client);
         reply(client.executeForAccount(bound, "write", null), Code.FORBIDDEN);
         var denied = new DirtyMarkTransfer();
         reply(backend.executeForAccount(server, "write", denied), Code.FORBIDDEN);

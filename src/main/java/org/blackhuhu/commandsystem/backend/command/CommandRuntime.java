@@ -17,7 +17,6 @@ import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.database.DatabaseRegistryImpl;
-import org.blackhuhu.commandsystem.database.bridge.BridgeFrames;
 import org.blackhuhu.commandsystem.database.client.ClientDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
@@ -80,6 +79,11 @@ public final class CommandRuntime implements CommandWatch, AutoCloseable {
         }
     }
 
+    /** 自动注册在发布前使用与运行时相同的模板规则检查路径冲突。 */
+    public static List<String> templatePath(String template) {
+        return List.copyOf(Template.parse(template).path());
+    }
+
     private final class Node {
         final Map<String, Node> children = new HashMap<>();
         CommandTarget target;
@@ -113,7 +117,8 @@ public final class CommandRuntime implements CommandWatch, AutoCloseable {
     private volatile CommandLink clientLink;
     private volatile long routesVersion;
     final CommandResults results;
-    final BridgeFrames frames = new BridgeFrames();
+    final CommandFrameStoreImpl frames = new CommandFrameStoreImpl();
+    final Object identityScope = new Object();
     private DatabaseRegistryImpl local;
     private BlockableEventLoop<?> clientThread;
     private volatile boolean failed;

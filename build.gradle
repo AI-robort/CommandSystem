@@ -67,6 +67,7 @@ def previousDatabaseCheck = backendCommandCheck
     cacheCheck: 'api.CacheCheck',
     accountSavedDataCheck: 'database.server.AccountSavedDataCheck',
     databasePayloadCheck: 'network.database.DatabasePayloadCheck',
+    stampCheck: 'util.infrastructure.StampCheck',
     fileWatcherCheck: 'util.infrastructure.file_watch.FileWatcherCheck'
 ].each { taskName, entry ->
     def previous = previousDatabaseCheck

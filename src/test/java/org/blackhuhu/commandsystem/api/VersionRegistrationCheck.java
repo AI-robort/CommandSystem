@@ -4,12 +4,21 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.modscan.ModClassVisitor;
 import net.neoforged.neoforge.common.util.Lazy;
 import net.neoforged.neoforgespi.language.ModFileScanData;
+import org.blackhuhu.commandsystem.api.backend.BackendMethod;
+import org.blackhuhu.commandsystem.api.backend.Command;
+import org.blackhuhu.commandsystem.api.database.cache.Bake;
+import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
+import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.gui_vm.RegisterGuiModule;
+import org.blackhuhu.commandsystem.api.gui_vm.RegisterRenderLayer;
 import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.version.VersionManager;
 import org.blackhuhu.commandsystem.version.VersionManager.Entry;
 import org.blackhuhu.commandsystem.version.VersionManager.Result;
 import org.objectweb.asm.ClassReader;
 
+import java.lang.annotation.Annotation;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -36,15 +45,15 @@ public final class VersionRegistrationCheck {
 
     @Retention(RetentionPolicy.RUNTIME)
     @Target(ElementType.TYPE)
-    private @interface Plain {}
+    private @interface Secondary {}
 
-    @Version("1.9") @Module @Plain
+    @Version("1.9") @Module @Secondary
     static class Old {
         Old() { throw new AssertionError("落选类不应实例化"); }
         void follow() {}
     }
 
-    @Module @Plain @Version("1.10")
+    @Module @Secondary @Version(" 1.10 ")
     static class New {
         @Module void patrol() {}
     }
@@ -52,13 +61,28 @@ public final class VersionRegistrationCheck {
     @Module @Version("1.10.0")
     static class Equal {}
 
-    @Module @Plain
+    @Module @Secondary
     static class Missing extends Old {}
 
-    @Version("  ") @Module
+    @Version("") @Module @Secondary
+    static class Empty {}
+
+    @Version("  ") @Module @Secondary
     static class Blank {}
 
+    // 键刻意无效。独立服务端应由各处理器先排除客户端声明，不能进入版本表。
+    @Version("99") @RegisterGuiModule(key = "") @RegisterRenderLayer(key = "", order = 1)
+    @RegisterDatabase(key = "", side = Side.CLIENT)
+    static class ClientOnly {}
+
+    // 未声明版本的上级必须在分发前整体跳过，不能解析实现类或登记键。
+    @BackendMethod(key = "", side = Side.COMMON) @RegisterDatabase(key = "", side = Side.COMMON)
+    @RegisterDataCodec(id = "test:missing") @RegisterGuiModule(key = "") @RegisterRenderLayer(key = "", order = 0)
+    static class Unversioned {}
+
     public static void main(String[] args) throws Exception {
+        registrationRules();
+        memberPhase();
         check(Arrays.equals(Version.class.getAnnotation(Target.class).value(),
                 new ElementType[]{ElementType.TYPE}), "版本只能标在类上");
 
@@ -67,9 +91,11 @@ public final class VersionRegistrationCheck {
         var versions = new VersionManager<>("server/backend", entries);
         check(versions.currentVersion("entity").isEmpty(), "空注册表");
         List<Result> results = new ArrayList<>();
-        Map<String, String> plain = new HashMap<>();
+        List<String> received = new ArrayList<>();
+        List<String> secondary = new ArrayList<>();
         AutoRegistry.VersionedRegistryHandler versioned = (data, dist, modId, version) -> {
             String name = data.clazz().getClassName();
+            received.add(version);
             Lazy<Object> factory = Lazy.of(() -> {
                 constructions.incrementAndGet();
                 try {
@@ -80,14 +106,20 @@ public final class VersionRegistrationCheck {
             });
             results.add(versions.register("entity", new Entry<>(version, modId, name, factory)));
         };
-        Map<String, AutoRegistry.RegistryHandler> handlers = Map.of(
-                Module.class.getName(), versioned,
-                Plain.class.getName(), (data, dist, modId) -> plain.put("entity", data.clazz().getClassName()));
+        var handlers = AutoRegistry.rules(() -> {
+            AutoRegistry.registerVersionedHandler(Module.class, versioned);
+            AutoRegistry.registerVersionedHandler(Secondary.class,
+                    (data, dist, modId, version) -> secondary.add(data.clazz().getClassName()));
+        });
 
         AutoRegistry.scan(read(Old.class, Missing.class), Dist.DEDICATED_SERVER, "base", handlers);
-        check(plain.get("entity").equals(Missing.class.getName()), "普通注册忽略版本，保留最后一项");
-        AutoRegistry.scan(read(New.class, Blank.class, Equal.class), Dist.DEDICATED_SERVER, "addon", handlers);
+        check(secondary.equals(List.of(Old.class.getName())), "子类不能继承上级注册版本");
+        AutoRegistry.scan(read(Empty.class, New.class, Blank.class, Equal.class), Dist.DEDICATED_SERVER, "addon", handlers);
         AutoRegistry.scan(read(Old.class), Dist.DEDICATED_SERVER, "base", handlers);
+        check(received.equals(List.of("1.9", "1.10", "1.10.0", "1.9")),
+                "上级处理器只能收到有效且已去除首尾空白的版本 " + received);
+        check(secondary.equals(List.of(Old.class.getName(), New.class.getName(), Old.class.getName())),
+                "无版本类的所有注册注解都应跳过 " + secondary);
         check(results.equals(List.of(Result.INSERTED, Result.REPLACED, Result.SKIPPED_EQUAL, Result.SKIPPED_LOWER)),
                 "版本顺序、缺失或空版本、方法过滤、同版本继续扫描 " + results);
         check(versions.currentVersion("entity").orElseThrow().equals("1.10"), "同版不能改写原声明");
@@ -101,6 +133,67 @@ public final class VersionRegistrationCheck {
         check(methods.equals(List.of("patrol")), "旧类的 follow 不应留在新实例中");
         check(versions.compare("1.0-beta", "1.0") < 0, "预发布版本应低于正式版本");
         System.out.println("VersionRegistrationCheck passed");
+    }
+
+    private static void registrationRules() throws Exception {
+        var rules = AutoRegistry.rules();
+        for (var annotation : List.of(RegisterDataCodec.class, BackendMethod.class, RegisterDatabase.class,
+                RegisterGuiModule.class, RegisterRenderLayer.class)) {
+            String name = annotation.getName();
+            check(rules.containsKey(name), "版本化规则缺失 " + name);
+        }
+        AutoRegistry.scan(read(ClientOnly.class), Dist.DEDICATED_SERVER, "server", rules);
+        AutoRegistry.scan(read(Unversioned.class), Dist.CLIENT, "client", rules);
+        AutoRegistry.registerMembers(rules, Dist.CLIENT);
+        check(!AutoRegistry.isReady(), "登记规则不能提前发布扫描结果");
+        try {
+            AutoRegistry.registerVersionedHandler(Module.class, (data, dist, modId, version) -> {});
+            throw new AssertionError("登记结束后仍可追加规则");
+        } catch (IllegalStateException expected) {
+            // 注册窗口在扫描前关闭。
+        }
+    }
+
+    private static void memberPhase() throws Exception {
+        var entries = new HashMap<String, Entry<String>>();
+        var versions = new VersionManager<>("server/test", entries);
+        var seen = new ArrayList<String>();
+        Map<Class<? extends Annotation>, AutoRegistry.MemberHandler> members = new HashMap<>();
+        members.put(Command.class, (type, dist) -> {
+            check(!AutoRegistry.isReady() && type == Command.class && dist == Dist.CLIENT, "二段回调的上下文错误");
+            seen.add(entries.get("work").member());
+        });
+        var rules = AutoRegistry.rules(() -> {
+            AutoRegistry.registerVersionedHandler(Module.class, (data, dist, mod, version) -> {
+                var name = data.clazz().getClassName();
+                versions.register("work", new Entry<>(version, mod, name, name));
+            }, members);
+            AutoRegistry.registerVersionedHandler(Secondary.class, (data, dist, mod, version) -> {},
+                    Map.of(Bake.class, (type, dist) -> seen.add(type.getName())));
+            AutoRegistry.registerVersionedHandler(RegisterGuiModule.class, (data, dist, mod, version) -> {}, null);
+            AutoRegistry.registerVersionedHandler(RegisterRenderLayer.class, (data, dist, mod, version) -> {}, Map.of());
+        });
+        members.clear();
+        AutoRegistry.scan(read(Old.class), Dist.CLIENT, "first", rules);
+        AutoRegistry.scan(read(New.class, Missing.class, Blank.class), Dist.CLIENT, "last", rules);
+        check(seen.isEmpty(), "扫描单个模组时抢先注册了下属方法");
+        AutoRegistry.registerMembers(rules, Dist.CLIENT);
+        check(seen.equals(List.of(New.class.getName(), Bake.class.getName())), "二段顺序、次数或映射快照错误");
+
+        var failure = new IllegalArgumentException("失败原因");
+        var failing = AutoRegistry.rules(() -> {
+            AutoRegistry.registerVersionedHandler(Module.class, (data, dist, mod, version) -> {},
+                    Map.of(Command.class, (type, dist) -> { throw failure; }));
+            AutoRegistry.registerVersionedHandler(Secondary.class, (data, dist, mod, version) -> {},
+                    Map.of(Bake.class, (type, dist) -> seen.add("unexpected")));
+        });
+        try {
+            AutoRegistry.registerMembers(failing, Dist.DEDICATED_SERVER);
+            throw new AssertionError("忽略了下属注册失败");
+        } catch (RuntimeException stopped) {
+            check(stopped.getCause() == failure && seen.size() == 2 && !AutoRegistry.isReady(),
+                    "下属注册失败后必须停止并保留失败原因");
+        }
     }
 
     private static Object concurrentFirstUse(Lazy<Object> factory) throws Exception {

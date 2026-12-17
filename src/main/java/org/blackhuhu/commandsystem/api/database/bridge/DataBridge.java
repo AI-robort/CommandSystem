@@ -8,8 +8,8 @@ import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
  * 数据库不解析操作类型。桥只处理本桥已获准的目标，不接受业务字段覆盖身份、目标或授权。
  *
  * <p>桥负责检查字段类型、范围和实际业务约束。例如移动桥根据服务端位置、时间与移动能力
- * 校验位移，不能采信请求中的速度上限。拒绝时不留下部分修改。通过后只暂存本帧的结果，
- * 整帧提交后才发布状态、触发外部动作或通知监听者。
+ * 校验位移，不能采信请求中的速度上限。独立读取只访问已发布数据。修改须在宿主的写事务中
+ * 暂存，提交成功后才发布状态、触发外部动作或通知监听者。拒绝时不留下部分修改。
  */
 @FunctionalInterface
 public interface DataBridge {
@@ -18,7 +18,7 @@ public interface DataBridge {
      * @return 可交付的业务数据，不套指令回执。无需返回字段时给出空对象，禁止返回 null
      * @throws SecurityException 来源或目标已无权使用此桥
      * @throws IllegalArgumentException 输入违反本桥协议或业务约束
-     * @throws IllegalStateException 句柄或当前调用帧已失效
+     * @throws IllegalStateException 句柄或访问入口已关闭，或试图在写事务外暂存修改
      */
     DataObject call(DataObject data);
 

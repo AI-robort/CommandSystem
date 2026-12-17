@@ -26,6 +26,19 @@ import java.util.function.Supplier;
 
 /** 共享扫描到的构造声明。逻辑端装配时才创建各自的 Lazy，首次转换才执行构造器。 */
 public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegistryHandler {
+    private static final DataObjectTypeRegister SCANNED = new DataObjectTypeRegister();
+
+    static void onScan(ModFileScanData.AnnotationData data, Dist dist, String modId, String version)
+            throws ClassNotFoundException {
+        SCANNED.register(data, dist, modId, version);
+    }
+
+    /** 各逻辑端按扫描结果创建各自的编解码器。 */
+    public static DataObjectCodecImpl createDataObjects() {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return SCANNED.create();
+    }
+
     private record Declaration(Class<?> javaType, boolean isDefault, Supplier<?> factory) {}
 
     private final Map<DataType, Entry<Declaration>> javaEntries = new LinkedHashMap<>();
@@ -34,7 +47,8 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
     @Override
     public void register(ModFileScanData.AnnotationData data, Dist dist, String modId, String version)
             throws ClassNotFoundException {
-        Class<?> type = Class.forName(data.clazz().getClassName(), false, Thread.currentThread().getContextClassLoader());
+        String member = data.clazz().getClassName();
+        Class<?> type = Class.forName(member, false, Thread.currentThread().getContextClassLoader());
         register(type, modId, version);
     }
 
@@ -69,7 +83,10 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
         var register = new DataObjectTypeRegister();
         for (Class<?> type : BuiltinCodecs.class.getDeclaredClasses()) {
             if (type.isAnnotationPresent(RegisterDataCodec.class)) {
-                register.register(type, Commandsystem.MODID, type.getDeclaredAnnotation(Version.class).value());
+                var declared = type.getDeclaredAnnotation(Version.class);
+                String version = declared == null ? "" : declared.value().strip();
+                if (VersionManager.hasVersion(version, Commandsystem.MODID, type.getName()))
+                    register.register(type, Commandsystem.MODID, version);
             }
         }
         return register;

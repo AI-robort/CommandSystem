@@ -44,7 +44,7 @@ public final class ServerBackend extends BackendRegistryImpl implements BackendR
             throw new SecurityException("无效的调用来源");
         var connection = Objects.requireNonNull(player.connection);
         var id = player.getUUID();
-        var view = master.forConnection(id, connection::isAcceptingMessages);
+        var view = master.forConnection(id, connection::isAcceptingMessages, connection);
         return commands.player(caller, id, view, () -> view.bindingLive() && connection.isAcceptingMessages());
     }
 

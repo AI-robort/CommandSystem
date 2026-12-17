@@ -5,22 +5,27 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
 import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
-import org.blackhuhu.commandsystem.database.bridge.BridgeFrames;
+import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.database.bridge.BridgeTransaction;
 import org.blackhuhu.commandsystem.database.cache.CacheImpl;
+import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
 import org.blackhuhu.commandsystem.database.path.PathTree;
+import org.blackhuhu.commandsystem.util.Side;
 
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,8 +36,10 @@ import java.util.function.Supplier;
 public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoCloseable {
     private record Getter(String key, boolean watch, DataGetter.Watch<Module, CompletionStage<DataObject>> call) {}
 
+    private record StorageType(Lazy<Class<? extends Module>> type, Lazy<List<Method>> bakes) {}
+
     private static final class Catalog {
-        final Map<String, Lazy<Class<? extends Module>>> types = new ConcurrentHashMap<>();
+        final Map<String, StorageType> types = new ConcurrentHashMap<>();
         final Map<String, RegisterDataHandle.Factory<Module>> handles = new ConcurrentHashMap<>();
         final Map<String, PathTree<Getter>> trees = new ConcurrentHashMap<>();
         final Set<String> common = ConcurrentHashMap.newKeySet();
@@ -64,6 +71,29 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
 
     protected boolean valid() {
         return !catalog.closed;
+    }
+
+    /** 私有注册表对象是签发依据，不对存储方法或业务参数开放。 */
+    protected final DatabaseIdentityImpl issueIdentity(Object session, Side side, UUID player, UUID account,
+                                                        BooleanSupplier live) {
+        return new DatabaseIdentityImpl(catalog, session, side, player, account, live);
+    }
+
+    protected DatabaseIdentityImpl bindingIdentity() {
+        return localIdentity(null, null);
+    }
+
+    protected final DatabaseIdentityImpl localIdentity(UUID player, UUID account) {
+        if (local == null) throw new SecurityException("缺少玩家绑定");
+        var session = local.cache;
+        return issueIdentity(session, Side.CLIENT, player, account,
+                () -> valid() && local.cache == session && !session.isClosed());
+    }
+
+    @Override public final DatabaseIdentityImpl identity() {
+        if (catalog.closed) throw new IllegalStateException("数据库已关闭");
+        checkAccess();
+        return BridgeTransaction.identityFor(bindingIdentity());
     }
 
     protected final Storage newStorage() {
@@ -134,14 +164,21 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
     }
 
     @Override
-    public synchronized void registerDatabaseMethod(String key, Supplier<Class<? extends Module>> type) {
+    public void registerDatabaseMethod(String key, Supplier<Class<? extends Module>> type) {
+        registerDatabaseMethod(key, type, null);
+    }
+
+    /** 自动注册将第二阶段的烘焙清单和所属存储一起装配，最后发布存储键。 */
+    public synchronized void registerDatabaseMethod(String key, Supplier<Class<? extends Module>> type,
+                                                     BakeRegistry bakes) {
         checkOwner();
         checkKey(key);
         if (key.indexOf(':') >= 0) throw new IllegalArgumentException("存储键不能含冒号 " + key);
         Objects.requireNonNull(type);
-        if (catalog.types.putIfAbsent(key, Lazy.of(type::get)) != null) {
-            throw new IllegalArgumentException("存储键重复 " + key);
-        }
+        if (catalog.types.containsKey(key)) throw new IllegalArgumentException("存储键重复 " + key);
+        Lazy<Class<? extends Module>> resolved = Lazy.of(type::get);
+        var methods = Lazy.of(() -> bakes == null ? BakeRegistry.manual(resolved.get()) : bakes.resolve(key, resolved.get()));
+        catalog.types.put(key, new StorageType(resolved, methods));
     }
 
     @Override
@@ -152,22 +189,28 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
         Objects.requireNonNull(factory);
         if (key.lastIndexOf(':') != module.length() || !catalog.types.containsKey(module))
             throw new IllegalArgumentException("无效的业务存储或签发键 " + key);
-        if (catalog.handles.putIfAbsent(key, (storage, frame, request) ->
-                factory.open((T) storage, frame, request)) != null)
+        if (catalog.handles.putIfAbsent(key, (storage, identity, request, builder) ->
+                factory.open((T) storage, identity, request, builder)) != null)
             throw new IllegalArgumentException("句柄签发键重复 " + key);
     }
 
     @Override
-    public DataHandle open(String key, DataObject request) {
-        var view = BridgeFrames.current(this);
-        checkAccess();
+    public final DataHandle open(DatabaseIdentity identity, String key, DataObject request) {
+        var current = identity();
+        if (!(identity instanceof DatabaseIdentityImpl card) || !card.sameBinding(current))
+            throw new SecurityException("身份证不属于当前数据库绑定");
+        return BridgeTransaction.access(card, view -> openHandle(view, key, request));
+    }
+
+    private DataHandle openHandle(BridgeTransaction view, String key, DataObject request) {
+        checkKey(key);
         var factory = catalog.handles.get(key);
         if (factory == null) throw new IllegalArgumentException("未知句柄键 " + key);
         var store = storage(true);
         var slot = slot(store, prefix(key));
         var instance = slot.get(store.cache, this::valid);
         var bound = storageBinding(store);
-        var handle = view.issue(request, (frame, data) -> factory.open(instance, frame, data),
+        var handle = view.issue(request, instance, factory,
                 () -> bound.getAsBoolean() && slot.loaded(instance));
         slot.track(handle, instance);
         return handle;
@@ -247,7 +290,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
         checkAccess();
         checkKey(key);
         var registered = catalog.types.get(key);
-        Class<?> actual = registered == null ? null : registered.get();
+        Class<?> actual = registered == null ? null : registered.type.get();
         boolean matches = matches(actual, type);
         for (Class<?> other : required) matches &= matches(actual, other);
         return matches;
@@ -274,7 +317,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
     }
 
     private StorageSlot slot(Storage store, String key) {
-        return store.slot(key, catalog.types.get(key).get());
+        return store.slot(key, catalog.types.get(key));
     }
 
     @Override
@@ -366,12 +409,12 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
             previous.close();
         }
 
-        private synchronized StorageSlot slot(String key, Class<? extends Module> type) {
+        private synchronized StorageSlot slot(String key, StorageType declaration) {
             StorageSlot slot = slots.get(key);
             if (slot != null) return slot;
-            var handle = new ModuleHandle<>(type);
+            var handle = new ModuleHandle<>(declaration.type.get());
             if (initial != null) handle.init(initial);
-            slot = new StorageSlot(key, handle);
+            slot = new StorageSlot(key, handle, declaration.bakes::get);
             slots.put(key, slot);
             return slot;
         }

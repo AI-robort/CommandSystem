@@ -17,7 +17,8 @@ import java.util.concurrent.CompletionStage;
  * 参数为 {@link DatabaseRegistry#cache()}。方法向 {@link Cache#bake} 提交本实例所需的产物，
  * 耗时的计算交给 {@link Cache.Baker}，仅在缓存未命中时执行。返回阶段须覆盖本次全部工作。
  *
- * <p>随所属类按逻辑端和版本选取。扫描只索引胜出类的方法声明，不为烘焙加载或构造存储。
+ * <p>随所属类按逻辑端和版本选取。第二阶段将胜出类的方法按存储键登记到独立的烘焙表，
+ * 不为烘焙加载或构造存储。
  * 静态方法、参数不符、返回原始 {@link CompletionStage} 或其他结果类型，以及标注烘焙的
  * 普通业务 Getter 均拒绝登记。烘焙函数不对网络公开。
  *

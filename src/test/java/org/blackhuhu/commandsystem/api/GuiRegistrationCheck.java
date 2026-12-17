@@ -61,6 +61,9 @@ public final class GuiRegistrationCheck {
     @RegisterRenderLayer(key = "missing", order = 0)
     private static final class MissingVersion extends Page {}
 
+    @Version("99") @RegisterGuiModule(key = "html") @RegisterRenderLayer(key = "html", order = 1)
+    private static final class WrongDist {}
+
     @Version("1") @RegisterRenderLayer(key = "bad", order = 0)
     private static final class BadConstructor extends Page {
         BadConstructor(int argument) {}
@@ -79,7 +82,7 @@ public final class GuiRegistrationCheck {
         var bridge = new GuiMethodRegister();
         scan(bridge, Dist.CLIENT, "base", Old.class, Other.class);
         scan(bridge, Dist.CLIENT, "addon", Resources.class, Page.class, MissingVersion.class);
-        scan(bridge, Dist.DEDICATED_SERVER, "server", BadModule.class, BadConstructor.class);
+        scan(bridge, Dist.DEDICATED_SERVER, "server", WrongDist.class, BadModule.class, BadConstructor.class);
         try (var gui = bridge.create(backend); var second = bridge.create(backend)) {
             gui.init(data);
             second.init(data);

@@ -1,25 +1,23 @@
 package org.blackhuhu.commandsystem.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
-import org.blackhuhu.commandsystem.api.backend.command.CommandSource;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.bridge.DataBridge;
 import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
-import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
-import org.blackhuhu.commandsystem.util.Side;
+import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
+import org.blackhuhu.commandsystem.api.module.Module;
+import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 
 import java.util.*;
-import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 
 /** 签发方法决定每个键的权限。外部只能取得再次经过来源和范围校验的桥。 */
 final class BoundHandle implements DataHandle {
     private record Grant(DataObject scope, DataBridge.Watch method, boolean watchable) {}
 
-    static final class Bindings implements Builder {
+    private static final class Bindings implements Builder {
         final Map<String, Grant> grants = new LinkedHashMap<>();
         private final Issuer issuer;
         private BoundHandle product;
@@ -55,43 +53,39 @@ final class BoundHandle implements DataHandle {
         }
     }
 
-    private record Issuer(DataObject request, BiFunction<CommandFrame, DataObject, DataHandle> method,
-                          BooleanSupplier valid, BooleanSupplier sourceLive, Object owner, RenderContext gui,
-                          Side side, CommandSource.Kind kind, UUID id, UUID account) {
-        boolean live() {
-            return valid.getAsBoolean() && sourceLive.getAsBoolean() && (gui == null || gui.isOpen());
-        }
+    private record Issuer(DatabaseIdentityImpl identity, DataObject request, Module storage,
+                          RegisterDataHandle.Factory<Module> method, BooleanSupplier valid) {
+        boolean live() { return identity.live() && valid.getAsBoolean(); }
 
-        BoundHandle issue(BridgeFrames.View view) {
+        BoundHandle issue(BridgeTransaction view) {
+            view.check();
             if (!live()) throw new SecurityException("签发来源已失效");
-            if (view.issuing || view.calling) throw new IllegalStateException("签发过程发生重入");
-            Bindings builder = new Bindings(this);
-            view.builder = builder;
+            var builder = new Bindings(this);
             view.issuing = true;
             try {
-                var result = method.apply(view.frame, request);
-                if (result == null || result != builder.product || !live())
+                var result = method.open(storage, identity, request, builder);
+                if (result == null || result != builder.product || builder.product.isClosed())
                     throw new SecurityException("签发方法未返回本次授权的句柄");
                 return builder.product;
+            } catch (RuntimeException | Error failure) {
+                if (builder.product != null) builder.product.close();
+                throw failure;
             } finally {
                 builder.finished = true;
-                view.builder = null;
                 view.issuing = false;
             }
         }
 
-        void verify(BridgeFrames.View view, String key, DataObject scope, boolean watchable) {
-            var latest = view.within(() -> issue(view)).grants.get(key);
+        void verify(String key, DataObject scope, boolean watchable) {
+            var latest = BridgeTransaction.access(identity, view -> issue(view).grants.get(key));
             if (latest == null || watchable != latest.watchable || !contains(latest.scope, scope))
                 throw new SecurityException("提交前授权范围发生变化");
         }
     }
 
-    static BoundHandle create(BridgeFrames.View view, DataObject request,
-                              BiFunction<CommandFrame, DataObject, DataHandle> method, BooleanSupplier valid) {
-        var source = view.frame.source();
-        return new Issuer(request, method, valid, view.live, view.owner, view.gui,
-                source.side(), source.kind(), source.id(), source.accountId().orElse(null)).issue(view);
+    static BoundHandle create(BridgeTransaction view, DataObject request, Module storage,
+                              RegisterDataHandle.Factory<Module> method, BooleanSupplier valid) {
+        return new Issuer(view.identity, request, storage, method, valid).issue(view);
     }
 
     private volatile Issuer issuer;
@@ -127,20 +121,7 @@ final class BoundHandle implements DataHandle {
         return proof;
     }
 
-    private BridgeFrames.View current() {
-        var proof = authority();
-        var view = BridgeFrames.active();
-        if (view == null || view.issuing || view.calling) throw new IllegalStateException("没有可用的指令帧");
-        view.check();
-        var source = view.frame.source();
-        if (proof.owner != view.owner || proof.gui != view.gui || proof.side != source.side()
-                || source.kind() != proof.kind || !Objects.equals(proof.id, source.id())
-                || !Objects.equals(proof.account, source.accountId().orElse(null)))
-            throw new SecurityException("句柄不属于当前调用者");
-        return view;
-    }
-
-    private void refresh(BridgeFrames.View view) {
+    private void refresh(BridgeTransaction view) {
         Map<String, Grant> fresh;
         try {
             fresh = authority().issue(view).grants;
@@ -194,15 +175,17 @@ final class BoundHandle implements DataHandle {
     }
 
     @Override public Map<String, DataBridge> bridges() {
-        refresh(current());
-        var result = new LinkedHashMap<String, DataBridge>();
-        synchronized (this) {
-            grants.keySet().forEach(key -> result.put(key, data -> call(key, data)));
-        }
-        return Collections.unmodifiableMap(result);
+        return BridgeTransaction.access(authority().identity, view -> {
+            refresh(view);
+            var result = new LinkedHashMap<String, DataBridge>();
+            synchronized (this) {
+                grants.keySet().forEach(key -> result.put(key, data -> call(key, data)));
+            }
+            return Collections.unmodifiableMap(result);
+        });
     }
 
-    private Grant grant(BridgeFrames.View view, String key) {
+    private Grant grant(BridgeTransaction view, String key) {
         try {
             refresh(view);
             synchronized (this) {
@@ -217,14 +200,15 @@ final class BoundHandle implements DataHandle {
     }
 
     @Override public DataObject scope(String key) {
-        var view = current();
-        var grant = grant(view, key);
-        // 后端可能只读取范围就开始计算，甚至直接把范围作为回执。它同样是提交依据。
         var proof = authority();
-        DataObject scope = grant.scope;
-        boolean watchable = grant.watchable;
-        view.verify(active -> proof.verify(active, key, scope, watchable));
-        return scope;
+        return BridgeTransaction.access(proof.identity, view -> {
+            var grant = grant(view, key);
+            // 范围也可能直接成为业务结果，因此需要在发布和交付时复核。
+            DataObject scope = grant.scope;
+            boolean watchable = grant.watchable;
+            view.verify(() -> proof.verify(key, scope, watchable));
+            return scope;
+        });
     }
 
     @Override public DataObject call(String key, DataObject data) {
@@ -232,9 +216,12 @@ final class BoundHandle implements DataHandle {
     }
 
     @Override public DataObject call(String key, DataObject data, DirtyMarkTransfer dirty) {
-        var view = current();
+        return BridgeTransaction.access(authority().identity, view -> call(view, key, data, dirty));
+    }
+
+    private DataObject call(BridgeTransaction view, String key, DataObject data, DirtyMarkTransfer dirty) {
         var grant = grant(view, key);
-        if (!grant.watchable && (dirty != null || view.frame.readOnly()))
+        if (!grant.watchable && (dirty != null || view.readOnly))
             throw new UnsupportedOperationException("该桥不支持监听");
         var input = DataObjectContents.readOnly(data);
         Watch watch = dirty == null ? null : begin(dirty, key, input);
@@ -253,9 +240,9 @@ final class BoundHandle implements DataHandle {
             var proof = authority();
             DataObject scope = grant.scope;
             boolean watchable = grant.watchable;
-            proof.verify(view, key, scope, watchable);
-            current();
-            view.verify(active -> proof.verify(active, key, scope, watchable));
+            proof.verify(key, scope, watchable);
+            authority();
+            view.verify(() -> proof.verify(key, scope, watchable));
             if (watch != null) view.onFinish(() -> finish(watch, true), () -> finish(watch, false));
             succeeded = true;
             return result;
@@ -264,7 +251,7 @@ final class BoundHandle implements DataHandle {
             throw denied;
         } finally {
             if (!succeeded) {
-                // 桥可能已暂存部分结果。上层即使捕获异常也不能再次取得该帧的提交资格。
+                // 桥可能已暂存部分结果。上层即使捕获异常也不能再次取得本次事务的提交资格。
                 view.rejected = true;
                 if (watch != null) finish(watch, false);
             }

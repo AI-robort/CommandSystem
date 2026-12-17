@@ -43,7 +43,7 @@ public final class DataObjectCheck {
 
     public static void main(String[] args) throws Exception {
         var types = new DataObjectTypeRegister();
-        Map<String, AutoRegistry.RegistryHandler> handlers = Map.of(RegisterDataCodec.class.getName(), types);
+        var handlers = Map.of(RegisterDataCodec.class.getName(), types);
         AutoRegistry.scan(VersionRegistrationCheck.read(BuiltinCodecs.class.getDeclaredClasses()),
                 Dist.DEDICATED_SERVER, "commandsystem", handlers);
         AutoRegistry.scan(VersionRegistrationCheck.read(Old.class, TokenCodec.class),

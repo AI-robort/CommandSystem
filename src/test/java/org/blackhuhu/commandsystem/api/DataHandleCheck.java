@@ -8,6 +8,9 @@ import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
 import org.blackhuhu.commandsystem.api.backend.command.CommandSource;
 import org.blackhuhu.commandsystem.api.database.*;
 import org.blackhuhu.commandsystem.api.database.bridge.*;
+import org.blackhuhu.commandsystem.api.database.cache.Bake;
+import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
@@ -22,6 +25,7 @@ import org.blackhuhu.commandsystem.util.Side;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -37,6 +41,7 @@ public final class DataHandleCheck {
     private static DataHandle first, second;
     private static DataBridge retained;
     private static int constructed;
+    private static DatabaseIdentity parentIdentity;
 
     private abstract static class Base implements Module {
         @Override public void init(DataObject data) {}
@@ -66,12 +71,13 @@ public final class DataHandleCheck {
         }
 
         @RegisterDataHandle(key = "selection")
-        private DataHandle select(CommandFrame frame, DataObject request) {
+        private DataHandle select(DatabaseIdentity identity, DataObject request, DataHandle.Builder builder) {
             var allowed = request.getList("ids").stream().map(x ->
                     E.toBuilder().put("id", x).build().getString("id")).distinct().toList();
             var read = allowed.stream().filter(visible::contains).toList();
             var move = allowed.stream().filter(movement::contains).toList();
-            var builder = frame.database().handle();
+            check(identity.side() == Side.SERVER && PLAYER.equals(identity.playerId().orElseThrow())
+                    && ACCOUNT.equals(identity.accountId().orElseThrow()), "数据库签发身份错误");
             if (!read.isEmpty()) builder.bind("position", E.with("ids", read), (data, mark) -> {
                 if (mark != null) {
                     held.add(mark);
@@ -102,7 +108,13 @@ public final class DataHandleCheck {
         DataObject move(CommandFrame frame, DataObject args) {
             check(frame.parentId().isPresent() && frame.depth() == 1 && !frame.id().equals(frame.rootId()), "子帧身份");
             check(frame.source().accountId().orElseThrow().equals(ACCOUNT), "原账号丢失");
-            try (var handle = select(frame, args.getString("id"))) {
+            if (parentIdentity != null) check(frame.identity() == parentIdentity, "子调用更换了原身份证");
+            return move(frame.database(), frame.identity(), args);
+        }
+
+        // 内部业务函数只拿数据库入口和身份证，不能访问指令栈。
+        private DataObject move(DataHandle.Access database, DatabaseIdentity identity, DataObject args) {
+            try (var handle = database.open(identity, "units:selection", E.with("ids", List.of(args.getString("id"))))) {
                 return handle.call("move", E.with("value", args.getInt("speed")));
             }
         }
@@ -123,38 +135,46 @@ public final class DataHandleCheck {
     @RegisterDatabase(key = "bad", side = Side.SERVER) @Version("1")
     private static final class Invalid extends Base {
         @RegisterDataHandle(key = "static")
-        static DataHandle bad(CommandFrame frame, DataObject args) { throw new AssertionError(); }
+        static DataHandle bad(DatabaseIdentity identity, DataObject args, DataHandle.Builder builder) { throw new AssertionError(); }
     }
 
     private static DataHandle select(CommandFrame frame, String... keys) {
-        return frame.database().open("units:selection", E.with("ids", List.of(keys)));
+        return frame.database().open(frame.identity(), "units:selection", E.with("ids", List.of(keys)));
     }
 
     public static void main(String[] args) throws Exception {
         var stores = new DatabaseMethodRegister();
         var methods = new BackendMethodRegister();
-        AutoRegistry.scan(VersionRegistrationCheck.read(Store.class, Commands.class), Dist.DEDICATED_SERVER, "example",
-                Map.of(RegisterDatabase.class.getName(), stores, BackendMethod.class.getName(), methods));
+        var rules = AutoRegistry.rules(() -> {
+            AutoRegistry.registerVersionedHandler(RegisterDatabase.class, stores, Map.of(
+                    DataGetter.class, stores::scanGetters, RegisterDataHandle.class, stores::scanHandles,
+                    Bake.class, stores::scanBakeMethods));
+            AutoRegistry.registerVersionedHandler(BackendMethod.class, methods, Map.of(Command.class, methods::scanCommands));
+        });
+        AutoRegistry.scan(VersionRegistrationCheck.read(Store.class, Commands.class), Dist.DEDICATED_SERVER, "example", rules);
+        AutoRegistry.registerMembers(rules, Dist.DEDICATED_SERVER);
         var invalid = new DatabaseMethodRegister();
         AutoRegistry.scan(VersionRegistrationCheck.read(Invalid.class), Dist.DEDICATED_SERVER, "example",
                 Map.of(RegisterDatabase.class.getName(), invalid));
         try (var master = new ServerDatabaseRegistryImpl()) {
-            expect(IllegalArgumentException.class, () -> invalid.install(Side.SERVER, master));
+            expect(IllegalArgumentException.class, () -> invalid.scanHandles(RegisterDataHandle.class, Dist.DEDICATED_SERVER));
+            expect(IllegalStateException.class, () -> invalid.install(Side.SERVER, master));
             stores.install(Side.SERVER, master);
             master.registerDataHandle("units:manual", Store::select);
             expect(IllegalArgumentException.class, () -> master.registerDataHandle("units:manual", Store::select));
             expect(IllegalArgumentException.class, () -> master.registerDataHandle("other:manual", Store::select));
             master.putAccount(ACCOUNT, E.with("playerId", PLAYER).with("accountId", ACCOUNT));
             var account = master.forPlayer(PLAYER);
-            backend = (ServerBackend) methods.create(Side.SERVER, DataObjectTypeRegister.builtins().create(),
-                    () -> Side.SERVER, () -> account);
+            backend = new ServerBackend(DataObjectTypeRegister.builtins().create(), () -> Side.SERVER, () -> account);
+            methods.install(Side.SERVER, backend);
             backend.init(E);
             check(constructed == 0, "登记提前创建存储");
-            expect(IllegalStateException.class, () -> master.open("units:manual", E));
+            var original = account.identity();
+            checkIdentities(master, account, original);
             run(f -> {
                 check(f.source().kind() == CommandSource.Kind.PLAYER && PLAYER.equals(f.source().id()), "调用来源");
                 var req = E.with("ids", List.of("A", "B", "C", "hidden"));
-                first = f.database().open("units:manual", req);
+                first = f.database().open(f.identity(), "units:manual", req);
                 second = select(f, "A", "C");
                 check(first != second && first.bridges().size() == 2 && constructed == 1, "句柄与存储隔离");
                 check(first.scope("position").getList("ids").size() == 3, "可见范围");
@@ -178,6 +198,7 @@ public final class DataHandleCheck {
             }, Code.EXECUTION_FAILED);
             check(store.value("A") == 0 && store.value("C") == 0, "越界输入或捕获异常改变状态");
             listeners();
+            independentRead(master, account);
             nested();
             run(f -> {
                 first = select(f, "A");
@@ -189,9 +210,96 @@ public final class DataHandleCheck {
             master.bindAccount(PLAYER, next);
             master.bindAccount(PLAYER, ACCOUNT);
             check(first.isClosed(), "切回同一账号复活旧句柄");
+            var restored = master.forPlayer(PLAYER);
+            expect(SecurityException.class, () -> restored.open(original, "units:manual", E));
             backend.saveOnRelease();
         }
         System.out.println("DataHandleCheck OK");
+    }
+
+    private static void checkIdentities(ServerDatabaseRegistryImpl master, ServerDatabaseRegistry account,
+                                        DatabaseIdentity original) {
+        record Copy(Side side, Optional<UUID> playerId, Optional<UUID> accountId) implements DatabaseIdentity {}
+        var fake = new Copy(original.side(), original.playerId(), original.accountId());
+        expect(SecurityException.class, master::identity);
+        expect(SecurityException.class, () -> master.open(original, "units:manual", E));
+        expect(SecurityException.class, () -> master.storageByAccount(ACCOUNT).orElseThrow().identity());
+        expect(SecurityException.class, () -> account.open(fake, "units:manual", E));
+        UUID stranger = UUID.randomUUID(), other = UUID.randomUUID();
+        var unbound = master.forPlayer(stranger);
+        check(unbound.identity().accountId().isEmpty(), "未绑定玩家获得了账号");
+        expect(SecurityException.class, () -> unbound.open(unbound.identity(), "units:manual", E));
+        master.putAccount(other, E.with("playerId", stranger).with("accountId", other));
+        var foreign = master.forPlayer(stranger);
+        var foreignId = foreign.identity();
+        var request = E.with("playerId", PLAYER).with("accountId", ACCOUNT).with("ids", List.of("A"));
+        expect(SecurityException.class, () -> account.open(foreignId, "units:selection", request));
+        expect(SecurityException.class, () -> foreign.open(original, "units:selection", request));
+        run(f -> {
+            check(f.identity() == f.identity() && account.identity() == f.identity(), "当前帧未固定身份证");
+            expect(SecurityException.class, () -> f.database().open(fake, "units:manual", request));
+            expect(SecurityException.class, () -> f.database().open(foreignId, "units:manual", request));
+            expect(SecurityException.class, () -> foreign.open(foreignId, "units:manual", request));
+            return E;
+        }, Code.SUCCESS);
+        try (var otherServer = new ServerDatabaseRegistryImpl()) {
+            otherServer.putAccount(ACCOUNT, E.with("playerId", PLAYER).with("accountId", ACCOUNT));
+            var otherId = otherServer.forPlayer(PLAYER).identity();
+            expect(SecurityException.class, () -> account.open(otherId, "units:manual", request));
+        }
+        check(constructed == 0, "身份检查失败前已创建了存储");
+    }
+
+    private static void independentRead(ServerDatabaseRegistryImpl master, ServerDatabaseRegistry account) {
+        var request = E.with("ids", List.of("A"));
+        var signing = new AtomicBoolean(true);
+        var expiring = master.forConnection(PLAYER, signing::get);
+        var issued = new DataHandle[1];
+        master.<Store>registerDataHandle("units:expire", (storage, identity, data, builder) -> {
+            issued[0] = storage.select(identity, data, builder);
+            signing.set(false);
+            return issued[0];
+        });
+        expect(SecurityException.class, () -> expiring.open(expiring.identity(), "units:expire", request));
+        check(issued[0].isClosed(), "签发期间断开连接后仍返回了有效句柄");
+
+        var connected = new AtomicBoolean(true);
+        var connection = master.forConnection(PLAYER, connected::get);
+        var card = connection.identity();
+        var mark = new DirtyMarkTransfer();
+        try (var handle = connection.open(card, "units:selection", request)) {
+            var data = handle.call("position", E.with("signal", true), mark);
+            check(data.getList("values").size() == 1 && mark.markClean(), "独立读取未返回数据或激活监听");
+            int before = store.value("A");
+            expect(IllegalStateException.class, () -> handle.call("move", E.with("value", 3)));
+            check(store.value("A") == before, "独立读取错误发布了修改");
+            run(f -> {
+                expect(SecurityException.class, () -> handle.scope("position"));
+                return E;
+            }, Code.SUCCESS);
+            connected.set(false);
+            check(handle.isClosed(), "原连接断开后句柄仍可用");
+            expect(SecurityException.class, () -> account.open(card, "units:manual", request));
+            store.changes.markDirty();
+            check(!mark.isDirty(), "已断开连接的监听仍在交付");
+        }
+
+        run(f -> {
+            parentIdentity = f.identity();
+            try {
+                var reply = f.call("move A 12");
+                check("SUCCESS".equals(reply.getString("code")), "内部函数未取得可写句柄");
+                check(store.value("A") != 12, "子调用提前发布了修改");
+            } finally {
+                parentIdentity = null;
+            }
+            return E;
+        }, Code.SUCCESS);
+        check(store.value("A") == 12, "可写句柄没有提交修改");
+        try (var handle = account.open(account.identity(), "units:selection", request)) {
+            var value = handle.call("position", E).getList("values").getFirst();
+            check(E.with("row", value).getInt("row.value") == 12, "独立读取未看到指令的提交结果");
+        }
     }
 
     private static void listeners() {

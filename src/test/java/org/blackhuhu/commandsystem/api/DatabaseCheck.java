@@ -491,12 +491,17 @@ public final class DatabaseCheck {
         link.pump();
         var tag = client.accountTag();
         check(tag != null && tag.equals(server.accountTag(player)), "首个绑定应与服务端一致");
+        var oldIdentity = client.identity();
+        check(oldIdentity.accountId().orElseThrow().equals(a), "客户端身份证未使用已接收的账号");
         client.disconnect();
         check(client.accountTag() == null, "断连时撤销绑定");
-        client.connect();
+        client.connect(player);
         link.session.receive(EMPTY.with("op", "hello"));
         link.pump();
         check(client.accountTag() != tag && client.accountTag().equals(tag), "同账号重连不能复活旧授权");
+        check(client.identity().playerId().orElseThrow().equals(player), "客户端身份证缺少本地玩家");
+        reject(SecurityException.class, () -> client.open(oldIdentity, "role:unknown", EMPTY));
+        reject(SecurityException.class, () -> client.open(server.forPlayer(player).identity(), "role:unknown", EMPTY));
         client.close();
         check(client.accountTag() == null, "关闭客户端使绑定失效");
         link.session.close();

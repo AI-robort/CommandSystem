@@ -2,8 +2,8 @@ package org.blackhuhu.commandsystem.api.backend.command;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
-import org.blackhuhu.commandsystem.api.database.command.CommandDataFrame;
-import org.blackhuhu.commandsystem.api.database.command.CommandFrameStore;
+import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
+import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 
 import java.util.List;
@@ -14,7 +14,8 @@ import java.util.function.Supplier;
 
 /**
  * 每次指令调用都由执行端宿主先绑定来源并建帧，再检查入口。正式调用、内部调用和监听刷新
- * 各有自己的帧。子帧继承原始调用者，单独匹配、鉴权和暂存。数据库从当前帧取得调用者。
+ * 各有自己的帧。子帧继承原始调用者，单独匹配、鉴权和暂存。帧仅在指令系统内使用，
+ * 向数据库申请句柄时只传本端数据库签发的身份证、完整键和请求。
  * 只有服务端宿主能通过 {@link CommandFrameStore} 发布根帧中的权威数据。
  *
  * <p>业务操作限本端主线程且当前帧处于 OPEN。父帧在子调用期间暂停，不能借父帧写入。
@@ -58,11 +59,18 @@ public interface CommandFrame extends CommandContext {
     Stamp baseStamp();
 
     /**
-     * 当前帧的数据库入口。例如 {@code database().open("entity:selection", request)}。
-     * 本地操作使用本端来源。子帧通过自己的句柄访问获准的数据，保留父帧的暂存可见性。
+     * 取得本次调用原绑定的数据库身份证。子调用沿用同一身份，不能从参数或目标玩家取证。
+     * @throws SecurityException 没有可用的数据库身份或原绑定已失效
+     * @throws IllegalStateException 当前帧未开放、暂停或已结束
+     */
+    DatabaseIdentity identity();
+
+    /**
+     * 当前帧的句柄申请入口。例如 {@code database().open(identity(), "entity:selection", request)}。
+     * 子帧使用自己的入口，按调用模式读取暂存数据。不能用外部入口绕过本帧的身份及只读限制。
      * @throws IllegalStateException 未获准、当前帧不在栈顶或已失效
      */
-    CommandDataFrame database();
+    DataHandle.Access database();
 
     /** 当前生命周期状态。 */
     State state();

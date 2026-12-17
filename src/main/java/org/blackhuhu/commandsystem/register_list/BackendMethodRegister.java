@@ -4,36 +4,54 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.modscan.ModAnnotation;
 import net.neoforged.neoforgespi.language.ModFileScanData;
 import org.blackhuhu.commandsystem.api.AutoRegistry;
-import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
+import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.Command;
+import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandRoute;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
+import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
-import org.blackhuhu.commandsystem.backend.ServerBackend;
+import org.blackhuhu.commandsystem.backend.command.CommandRuntime;
+import org.blackhuhu.commandsystem.util.MemberScan;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.version.VersionManager;
-import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
-import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.AnnotationNode;
+import org.objectweb.asm.tree.MethodNode;
 
-import java.io.IOException;
+import java.lang.annotation.Annotation;
 import java.lang.invoke.MethodHandles;
-import java.lang.reflect.Modifier;
+import java.lang.invoke.MethodType;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Supplier;
+import java.util.Set;
+import java.util.concurrent.CompletionStage;
 
-/** 按执行端选版。本端装配未绑定的指令方法，对端只扫描允许本端发起的模板。 */
+/** 第一阶段按执行端选版，第二阶段只索引胜出类的指令。各运行时独立绑定本端句柄。 */
 public final class BackendMethodRegister implements AutoRegistry.VersionedRegistryHandler {
+    private static final BackendMethodRegister SCANNED = new BackendMethodRegister();
+
+    static void onScan(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
+        SCANNED.register(data, dist, modId, version);
+    }
+
+    static void registerCommands(Class<? extends Annotation> annotation, Dist dist) {
+        SCANNED.scanCommands(annotation, dist);
+    }
+
     private static final class Declarations {
         final Map<String, VersionManager.Entry<Side>> entries = new LinkedHashMap<>();
         final VersionManager<String, Side> versions;
+        final Map<String, List<CommandMethod>> methods = new LinkedHashMap<>();
+        final List<CommandRoute> proxies = new ArrayList<>();
 
         Declarations(String path) {
             versions = new VersionManager<>(path, entries);
@@ -42,80 +60,126 @@ public final class BackendMethodRegister implements AutoRegistry.VersionedRegist
 
     private final Declarations client = new Declarations("client/backend");
     private final Declarations server = new Declarations("server/backend");
+    private boolean indexed;
 
     @Override
     public void register(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
-        String key = (String) data.annotationData().get("key");
+        if (indexed) throw new IllegalStateException("后端选版已结束");
         Side side = Side.valueOf(((ModAnnotation.EnumHolder) data.annotationData().get("side")).value());
-        var entry = new VersionManager.Entry<>(version, modId, data.clazz().getClassName(), side);
-        // 独立服务端也需要客户端的胜出声明，以便校验 S2C 转发。只读取字节码。
+        String member = data.clazz().getClassName();
+        String key = (String) data.annotationData().get("key");
+        var entry = new VersionManager.Entry<>(version, modId, member, side);
         if (side != Side.SERVER) client.versions.register(key, entry);
         if (side != Side.CLIENT) server.versions.register(key, entry);
     }
 
-    /** 先登记各模块的懒加载句柄，再逐条登记该模块的指令并建立路径。 */
-    public BackendRegistry create(Side side, DataObjectCodec objects, Supplier<Side> source,
-                                  Supplier<ServerDatabaseRegistry> database) {
+    /** 二段扫描只读取字节码，独立服务端只需要客户端允许服务端发起的转发声明。 */
+    public void scanCommands(Class<? extends Annotation> annotation, Dist dist) {
+        if (annotation != Command.class) throw new IllegalArgumentException("未知后端方法注解 " + annotation);
+        if (indexed) throw new IllegalStateException("后端指令已登记");
+        var scan = new MemberScan();
+        var clientPaths = new HashSet<List<String>>();
+        var serverPaths = new HashSet<List<String>>();
+        index(scan, Side.SERVER, server, client, serverPaths, clientPaths, dist);
+        index(scan, Side.CLIENT, client, server, clientPaths, serverPaths, dist);
+        indexed = true;
+    }
+
+    private static void index(MemberScan scan, Side executor, Declarations local, Declarations opposite,
+                              Set<List<String>> localPaths, Set<List<String>> remotePaths, Dist dist) {
+        boolean localRuntime = executor == Side.SERVER || dist == Dist.CLIENT;
+        local.entries.forEach((key, entry) -> {
+            if (!localRuntime && entry.declaration() == Side.COMMON) return;
+            try {
+                var node = scan.read(entry.member());
+                var commands = new ArrayList<CommandMethod>();
+                for (var method : node.methods) {
+                    var spec = MemberScan.annotation(method, Type.getDescriptor(Command.class));
+                    if (spec == null) continue;
+                    var command = CommandMethod.parse(method, spec);
+                    if (entry.declaration() == Side.COMMON && command.caller != executor) continue;
+                    if (!localRuntime && command.caller == executor) continue;
+                    command.validate(scan, executor);
+                    var path = CommandRuntime.templatePath(command.template);
+                    if (localRuntime) {
+                        checkPath(localPaths, path, command.template);
+                        commands.add(command);
+                    }
+                    if (command.caller != executor && (dist == Dist.CLIENT || command.caller == Side.SERVER)) {
+                        checkPath(remotePaths, path, command.template);
+                        opposite.proxies.add(new CommandRoute(key, command.template, command.caller, executor, command.watch));
+                    }
+                }
+                if (localRuntime) local.methods.put(key, List.copyOf(commands));
+            } catch (RuntimeException failure) {
+                throw new IllegalArgumentException("注册后端指令失败 " + key + " / " + entry.member(), failure);
+            }
+        });
+    }
+
+    private static void checkPath(Set<List<String>> paths, List<String> path, String template) {
+        if (!paths.add(path)) throw new IllegalArgumentException("指令路径冲突 " + template);
+    }
+
+    private record CommandMethod(String name, String descriptor, String template, Side caller, boolean watch) {
+        static CommandMethod parse(MethodNode method, AnnotationNode annotation) {
+            String template = null;
+            Side caller = null;
+            for (int i = 0; i < annotation.values.size(); i += 2) {
+                Object value = annotation.values.get(i + 1);
+                switch ((String) annotation.values.get(i)) {
+                    case "side" -> caller = Side.valueOf(((String[]) value)[1]);
+                    case "template" -> template = (String) value;
+                }
+            }
+            if (caller == null || caller == Side.COMMON || template == null
+                    || (method.access & (Opcodes.ACC_STATIC | Opcodes.ACC_ABSTRACT)) != 0)
+                throw new IllegalArgumentException("指令须声明模板、具体调用端和实例方法 " + method.name);
+            var args = Type.getArgumentTypes(method.desc);
+            boolean watch = args.length > 0 && args[args.length - 1].equals(Type.getType(DirtyMarkTransfer.class));
+            return new CommandMethod(method.name, method.desc, template, caller, watch);
+        }
+
+        void validate(MemberScan scan, Side executor) {
+            var args = Type.getArgumentTypes(descriptor);
+            int count = args.length - (watch ? 1 : 0);
+            var result = Type.getReturnType(descriptor);
+            if (count < 1 || count > 2 || !args[count - 1].equals(Type.getType(DataObject.class))
+                    || !(result.equals(Type.getType(DataObject.class)) || result.equals(Type.getType(CompletionStage.class))
+                    || scan.subtype(result, CompletionStage.class) || scan.subtype(result, DataObject.class)))
+                throw new IllegalArgumentException("无效的指令签名 " + name + descriptor);
+            if (count == 1 || args[0].equals(Type.getType(CommandFrame.class))) return;
+            if (executor == Side.SERVER && args[0].equals(Type.getType(ServerDatabaseRegistry.class))) return;
+            if (executor == Side.CLIENT && caller == Side.CLIENT && args[0].equals(Type.getType(RenderContext.class))) return;
+            throw new IllegalArgumentException("无效的指令注入参数 " + name + descriptor);
+        }
+    }
+
+    /** 启动时只把已选定的声明绑定到宿主提供的后端。 */
+    public static void installBackend(Side side, BackendRegistryImpl backend) {
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        SCANNED.install(side, backend);
+    }
+
+    public void install(Side side, BackendRegistryImpl backend) {
+        if (!indexed) throw new IllegalStateException("后端指令尚未登记");
         if (Objects.requireNonNull(side) == Side.COMMON) throw new IllegalArgumentException("需要具体的运行端");
         var declarations = side == Side.CLIENT ? client : server;
-        BackendRegistryImpl registry = side == Side.SERVER ? new ServerBackend(objects, source, database)
-                : new BackendRegistryImpl(side, objects, source, database);
-        declarations.entries.forEach((key, entry) -> {
+        var loader = Thread.currentThread().getContextClassLoader();
+        declarations.methods.forEach((key, methods) -> {
+            var entry = declarations.entries.get(key);
             try {
-                Class<? extends Module> type = Class.forName(entry.member(), false,
-                        Thread.currentThread().getContextClassLoader()).asSubclass(Module.class);
-                registry.registerBackendMethod(key, new ModuleHandle<>(type));
+                var type = Class.forName(entry.member(), false, loader).asSubclass(Module.class);
+                backend.registerBackendMethod(key, new ModuleHandle<>(type));
                 var lookup = MethodHandles.privateLookupIn(type, MethodHandles.lookup());
-                for (var method : type.getDeclaredMethods()) {
-                    Command command = method.getDeclaredAnnotation(Command.class);
-                    if (command == null || method.isBridge() || method.isSynthetic()) continue;
-                    if (command.side() == Side.COMMON || Modifier.isStatic(method.getModifiers())) {
-                        throw new IllegalArgumentException("指令须为实例方法，调用端须为 CLIENT 或 SERVER " + method);
-                    }
-                    if (entry.declaration() == Side.COMMON && command.side() != side) continue;
-                    // 交给本端注册表统一校验注入参数，手动登记也遵循相同的调用端和执行端限制。
-                    registry.registerDeclared(command.template(), key, lookup.unreflect(method));
+                for (var method : methods) {
+                    var signature = MethodType.fromMethodDescriptorString(method.descriptor, loader);
+                    backend.registerDeclared(method.template, key, lookup.findVirtual(type, method.name, signature));
                 }
             } catch (ReflectiveOperationException | RuntimeException failure) {
                 throw new IllegalArgumentException("装配后端模块失败 " + key + " / " + entry.member(), failure);
             }
         });
-        Side executor = side == Side.CLIENT ? Side.SERVER : Side.CLIENT;
-        var opposite = executor == Side.CLIENT ? client : server;
-        opposite.entries.forEach((key, entry) -> {
-            if (entry.declaration() == executor) scanRemote(registry, key, entry.member(), side, executor);
-        });
-        return registry;
-    }
-
-    private static void scanRemote(BackendRegistryImpl registry, String key, String name, Side caller, Side executor) {
-        String path = name.replace('.', '/') + ".class";
-        try (var stream = Thread.currentThread().getContextClassLoader().getResourceAsStream(path)) {
-            if (stream == null) throw new IOException("找不到模块 " + path);
-            var node = new ClassNode();
-            new ClassReader(stream).accept(node, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-            for (var method : node.methods) {
-                if (method.visibleAnnotations == null || (method.access & (Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC)) != 0)
-                    continue;
-                for (var annotation : method.visibleAnnotations) {
-                    if (!annotation.desc.equals(Type.getDescriptor(Command.class))) continue;
-                    String template = null;
-                    Side side = null;
-                    for (int i = 0; i < annotation.values.size(); i += 2) {
-                        Object value = annotation.values.get(i + 1);
-                        switch ((String) annotation.values.get(i)) {
-                            case "side" -> side = Side.valueOf(((String[]) value)[1]);
-                            case "template" -> template = (String) value;
-                        }
-                    }
-                    if (side != caller) continue;
-                    var args = Type.getArgumentTypes(method.desc);
-                    boolean watch = args.length > 0 && args[args.length - 1].equals(Type.getType(DirtyMarkTransfer.class));
-                    registry.registerProxy(new CommandRoute(key, Objects.requireNonNull(template), caller, executor, watch));
-                }
-            }
-        } catch (IOException failure) {
-            throw new IllegalArgumentException("读取跨端指令声明失败 " + name, failure);
-        }
+        declarations.proxies.forEach(backend::registerProxy);
     }
 }

@@ -4,6 +4,8 @@
 
 ## 后端与指令的分工
 
+[BackendMethodRegister](../../../register_list/BackendMethodRegister.java) 在第一阶段按端和模块键选版。全部模组扫描完毕后，第二阶段只读取胜出类的指令声明并校验本端路径与对端转发入口。各端启动时将这份声明绑定到宿主创建的后端。落选类独有的路径从未登记，查询时返回 `UNKNOWN_COMMAND`。
+
 [BackendRegistryImpl](../../../backend/BackendRegistryImpl.java) 按模块键保存句柄，负责初始化、查询、[绑定宿主](../../../backend/BackendBinding.java)和释放。直接查询与指令调用使用同一份句柄。
 
 [CommandRuntime](../../../backend/command/CommandRuntime.java) 管理指令树、调用帧、订阅和跨端通道。同键替换模块时，在指令匹配锁内发布新句柄并禁用旧入口。已匹配的调用保留原方法和原句柄。
@@ -11,9 +13,31 @@
 ## 一次调用
 
 1. [BackendRegistry](../BackendRegistry.java) 匹配完整模板并绑定业务参数。[分发器](CommandDispatcher.java) 固定[原调用者](CommandSource.java)和[调用信息](CommandContext.java)，先建帧，再核验入口、发起端和原绑定。内部调用和监听刷新各自建帧。客户端本地调用核对原界面，服务端从实际连接或宿主取得身份。
-2. 调用方通过 `database.open(key, request)` 申请句柄。数据库把当前帧透明传给签发方法。具体的发送方、接收方及目标权限由存储核验。申请只返回句柄，业务数据由各桥返回。指令注解只声明模板和发起端。
+2. 指令通过 `frame.database().open(frame.identity(), key, request)` 申请句柄。指令系统持有调用帧，数据库只根据[身份证](../../database/identity/DatabaseIdentity.java)核验原绑定并在本人数据中筛选目标。申请只返回句柄，业务数据由各桥返回。
 3. 在计算之前按桥取得获准范围。桥自行解释输入和输出，并在当前帧的隔离视图中工作。框架负责来源、授权边界和帧生命周期，桥负责校验业务数据及约束。
-4. [帧存储](../../database/command/CommandFrameStore.java) 在根帧提交前统一复核已使用的桥、原身份和依赖版本。需要传输的同步结果须先确认可交付。完整发布后才通知监听者并向外返回成功回执。回写故障时停止分发，按原存储范围恢复已尝试的目标，禁止重复调用桥。
+4. 指令系统的[帧存储](CommandFrameStore.java) 在根帧提交前统一复核已使用的桥、原身份和依赖版本。需要传输的同步结果须先确认可交付。完整发布后才通知监听者并向外返回成功回执。回写故障时停止分发，按原存储范围恢复已尝试的目标，禁止重复调用桥。
+
+数据库不接收或保存指令帧。子指令继承原身份证，使用各自的暂存视图。异步回执只带原绑定和必要的复核依据，交付时直接复核，不为检查身份再建指令帧。
+
+## 内部函数怎样修改数据
+
+指令把数据库入口和自己持有的身份证交给内部函数。下面假设存储已经登记了移动桥，`request` 包含候选单位，`order` 是移动订单。
+
+```java
+// 指令方法内
+return move(frame.database(), frame.identity(), request, order);
+```
+
+```java
+private DataObject move(DataHandle.Access database, DatabaseIdentity identity,
+                        DataObject request, DataObject order) {
+    try (var handle = database.open(identity, "entity:selection", request)) {
+        return handle.call("entity:movement", order);
+    }
+}
+```
+
+数据库先校验证件及目标归属。移动桥只对获准单位暂存订单。子调用成功后由父帧接管修改，根指令提交后才生效。关闭句柄不会提前提交。独立读取没有写事务，不能用来修改数据。
 
 ## 执行边界
 

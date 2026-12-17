@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.register_list;
 
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforgespi.language.ModFileScanData;
 import org.blackhuhu.commandsystem.api.AutoRegistry;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
@@ -21,23 +22,29 @@ import java.util.Map;
 
 /** 客户端共享模块和渲染层独立选版。扫描时只读取声明，装配时才校验各表的胜出类。 */
 public final class GuiMethodRegister implements AutoRegistry.VersionedRegistryHandler {
-    static final GuiMethodRegister INSTANCE = new GuiMethodRegister();
+    private static final GuiMethodRegister SCANNED = new GuiMethodRegister();
 
     private final Map<String, Entry<Side>> modules = new LinkedHashMap<>();
     private final Map<String, Entry<Integer>> layers = new LinkedHashMap<>();
     private final VersionManager<String, Side> moduleVersions = new VersionManager<>("client/gui/modules", modules);
     private final VersionManager<String, Integer> layerVersions = new VersionManager<>("client/gui/layers", layers);
 
-    void registerHandlers() {
-        AutoRegistry.registerVersionedHandler(RegisterGuiModule.class, this);
-        AutoRegistry.registerVersionedHandler(RegisterRenderLayer.class, this);
+    static void onScan(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
+        SCANNED.register(data, dist, modId, version);
+    }
+
+    /** 客户端后端就绪后，按本次扫描结果装配界面。 */
+    public static GuiRegistryImpl createGui(BackendRegistry backend) {
+        if (FMLEnvironment.dist != Dist.CLIENT) throw new IllegalStateException("只能在客户端装配界面");
+        if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
+        return SCANNED.create(backend);
     }
 
     @Override
     public void register(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
         if (dist != Dist.CLIENT) return;
-        String key = (String) data.annotationData().get("key");
         String member = data.clazz().getClassName();
+        String key = (String) data.annotationData().get("key");
         String annotation = data.annotationType().getClassName();
         if (annotation.equals(RegisterGuiModule.class.getName())) {
             moduleVersions.register(key, new Entry<>(version, modId, member, Side.CLIENT));

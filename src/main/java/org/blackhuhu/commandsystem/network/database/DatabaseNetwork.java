@@ -26,7 +26,10 @@ import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry;
-import org.blackhuhu.commandsystem.register_list.AutoRegistryHandler;
+import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
+import org.blackhuhu.commandsystem.register_list.GuiMethodRegister;
 import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.backend.ServerBackend;
 import org.blackhuhu.commandsystem.database.client.ClientDatabaseRegistryImpl;
@@ -153,22 +156,23 @@ public final class DatabaseNetwork {
     }
 
     private static final class ServerRuntime {
-        final DataObjectCodec objects = AutoRegistryHandler.createDataObjects();
+        final DataObjectCodec objects = DataObjectTypeRegister.createDataObjects();
         final ServerDatabaseRegistryImpl database;
-        final BackendRegistry backend;
+        final ServerBackend backend;
         final MinecraftServer server;
         final Map<ICommonPacketListener, ServerPeer> peers = new IdentityHashMap<>();
 
         ServerRuntime(MinecraftServer server) {
             this.server = server;
             database = AccountSavedData.open(server.overworld(), objects);
-            AutoRegistryHandler.installDatabase(Side.SERVER, database);
+            DatabaseMethodRegister.installDatabase(Side.SERVER, database);
             try {
                 DataObject initial = objects.builder().build();
                 database.init(initial);
-                backend = AutoRegistryHandler.createBackend(Side.SERVER, objects, () -> Side.SERVER,
+                backend = new ServerBackend(objects, () -> Side.SERVER,
                         () -> { throw new SecurityException("服务端指令需要原调用账号"); });
-                ((ServerBackend) backend).attach(server, database);
+                BackendMethodRegister.installBackend(Side.SERVER, backend);
+                backend.attach(server, database);
                 backend.init(initial);
             } catch (RuntimeException failure) {
                 database.close();
@@ -189,7 +193,7 @@ public final class DatabaseNetwork {
         }
 
         void tick() {
-            ((ServerBackend) backend).tick();
+            backend.tick();
             var iterator = peers.values().iterator();
             while (iterator.hasNext()) {
                 ServerPeer peer = iterator.next();
@@ -230,24 +234,25 @@ public final class DatabaseNetwork {
     }
 
     private static final class ClientRuntime {
-        final DataObjectCodec objects = AutoRegistryHandler.createDataObjects();
+        final DataObjectCodec objects = DataObjectTypeRegister.createDataObjects();
         final ClientDatabaseRegistryImpl database;
-        final BackendRegistry backend;
+        final BackendRegistryImpl backend;
         final GuiRegistryImpl gui;
         volatile DatabaseChannel channel;
         CommandConnection commands;
 
         ClientRuntime() {
             database = new ClientDatabaseRegistryImpl(objects, this::send);
-            AutoRegistryHandler.installDatabase(Side.CLIENT, database);
+            DatabaseMethodRegister.installDatabase(Side.CLIENT, database);
             try {
                 database.init(objects.builder().build());
-                backend = AutoRegistryHandler.createBackend(Side.CLIENT, objects, () -> Side.CLIENT,
+                backend = new BackendRegistryImpl(Side.CLIENT, objects, () -> Side.CLIENT,
                         () -> { throw new SecurityException("客户端不能注入服务端数据库"); });
                 try {
-                    ((BackendRegistryImpl) backend).attachLocal(database, net.minecraft.client.Minecraft.getInstance());
+                    BackendMethodRegister.installBackend(Side.CLIENT, backend);
+                    backend.attachLocal(database, net.minecraft.client.Minecraft.getInstance());
                     backend.init(objects.builder().build());
-                    gui = AutoRegistryHandler.createGui(backend);
+                    gui = GuiMethodRegister.createGui(backend);
                     gui.init(objects.builder().build());
                 } catch (RuntimeException | Error failure) {
                     backend.saveOnRelease();
@@ -268,7 +273,8 @@ public final class DatabaseNetwork {
         void connect(ICommonPacketListener listener) {
             if (channel != null && channel.listener == listener) return;
             disconnect(null);
-            database.connect();
+            database.connect(listener instanceof net.minecraft.client.multiplayer.ClientPacketListener play
+                    ? play.getLocalGameProfile().getId() : null);
             commands = new CommandConnection(listener, backend, objects, database::commandBinding, null);
             channel = new DatabaseChannel(listener, DatabasePayload.TO_SERVER, objects);
         }

@@ -34,6 +34,6 @@ public final class ProducerStamp extends AbstractStamp {
         super(0L);
     }
 
-    /** 领新刻度——数据被写入时调用（"我变了"）。 */
-    public void now() { value = CLOCK.incrementAndGet(); }
+    /** 数据写入后领新刻度。并发领号和发布的顺序可能不同，始终保留较新的刻度。 */
+    public void now() { advanceTo(CLOCK.incrementAndGet()); }
 }

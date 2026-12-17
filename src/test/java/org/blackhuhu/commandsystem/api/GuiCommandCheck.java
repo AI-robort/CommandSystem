@@ -157,8 +157,10 @@ public final class GuiCommandCheck {
         AutoRegistry.scan(VersionRegistrationCheck.read(types), Dist.CLIENT, "test",
                 Map.of(BackendMethod.class.getName(), bridge));
         var codec = DataObjectTypeRegister.builtins().create();
-        var backend = (BackendRegistryImpl) bridge.create(side, codec, () -> side,
+        bridge.scanCommands(Command.class, Dist.CLIENT);
+        var backend = new BackendRegistryImpl(side, codec, () -> side,
                 () -> { throw new AssertionError("不应请求服务端账号"); });
+        bridge.install(side, backend);
         backend.init(codec.builder().build());
         return backend;
     }

@@ -8,12 +8,14 @@ import org.blackhuhu.commandsystem.api.database.data_base_client.ClientDatabaseR
 import org.blackhuhu.commandsystem.database.DatabaseProtocol.Tag;
 import org.blackhuhu.commandsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.database.DirtyListeners;
+import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
 
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -48,6 +50,7 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     private final Map<Long, Subscription> subscriptions = new HashMap<>();
     private long nextId;
     private volatile Tag tag;
+    private UUID player;
     private boolean connected;
     private boolean disconnected;
     private boolean closed;
@@ -58,12 +61,19 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     }
 
     /** 建立连接时先隔离尚未选定账号的请求，绑定通知可能早于登录事件。 */
-    public synchronized void connect() {
+    public void connect() { connect(null); }
+
+    public synchronized void connect(UUID player) {
         if (closed) throw new IllegalStateException("客户端数据库已关闭");
         if (tag != null || connected) disconnect();
         disconnected = false;
         connected = true;
+        this.player = player;
         resetLocalCache();
+    }
+
+    @Override protected synchronized DatabaseIdentityImpl bindingIdentity() {
+        return localIdentity(player, tag == null ? null : tag.account());
     }
 
     /** 一个绑定周期始终返回同一对象。重连即使仍是同一账号和版本，也会换成新的对象。 */
@@ -212,6 +222,7 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         disconnected = true;
         boolean wasConnected = connected || tag != null;
         tag = null;
+        player = null;
         connected = false;
         if (wasConnected) resetLocalCache();
         reset("数据库连接已断开");
