@@ -26,7 +26,7 @@ public interface DataObjectTransfer extends AutoCloseable {
 
     Limits limits();
 
-    /** 对象编解码器递归排除本地字段后再分段。只编码一次，按序输出，每次传输使用新 ID。 */
+    /** 由对象编解码器转换已登记的Java 值，跳过未匹配的字段后再分段。只编码一次，按序输出，每次传输使用新 ID。 */
     Iterable<Part> split(DataObject object);
 
     /**

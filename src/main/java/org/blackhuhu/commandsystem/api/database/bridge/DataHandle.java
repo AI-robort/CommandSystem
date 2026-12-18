@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.api.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.LocalValue;
+import org.blackhuhu.commandsystem.api.data.JavaValue;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 
@@ -12,7 +12,7 @@ import java.util.Map;
  * 句柄与桥都绑定原身份证、存储和注册版本，不能转交给其他调用方。
  * 后续操作由句柄复核原身份证，调用方无需重复传证。当前访问身份与原身份不符时拒绝访问。
  * 请求和结果可按键写入。句柄独立保留授权依据和监听请求，业务更新仍通过写桥提交。
- * 同端请求和返回值里的 {@link LocalValue} 保留引用身份，不得用作授权范围。
+ * 同端请求和返回值里的原始 {@link JavaValue} 保留引用身份，不得用作授权范围。
  * 关闭句柄不能收回已交付的 Java 引用，资源的有效期由所属模块管理。
  */
 public interface DataHandle extends AutoCloseable {

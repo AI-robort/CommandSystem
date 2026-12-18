@@ -4,8 +4,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.common.util.Lazy;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
-import org.blackhuhu.commandsystem.api.data.DataValue;
-import org.blackhuhu.commandsystem.api.data.LocalValue;
+import org.blackhuhu.commandsystem.api.data.Value;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 
@@ -32,7 +31,7 @@ public final class DataCodecRegistry implements org.blackhuhu.commandsystem.api.
     private final Map<DataType, Lazy<? extends LuaDataCodec>> lua = new HashMap<>();
     private final Map<DataType, JavaBinding> java = new HashMap<>();
     private final Map<DataType, Class<?>> types = new HashMap<>();
-    private final Set<DataType> defaults = new HashSet<>();
+    private final Map<Class<?>, DataType> automatic = new HashMap<>();
     private final Map<Class<?>, DataType> inferred = new HashMap<>();
     private volatile boolean frozen;
 
@@ -76,7 +75,7 @@ public final class DataCodecRegistry implements org.blackhuhu.commandsystem.api.
     /** 从注册类的泛型声明建立索引，发布和推断阶段都不调用构造器。 */
     public void registerLazyJava(DataType type, Class<?> javaType, Lazy<? extends JavaDataCodec<?>> factory) {
         writable(type);
-        if (LocalValue.class.isAssignableFrom(javaType)) throw new IllegalArgumentException("不能登记本地引用");
+        if (Value.class.isAssignableFrom(javaType)) throw new IllegalArgumentException("不能为字段包装类登记转换器");
         bindType(type, javaType);
         var binding = new JavaBinding(Objects.requireNonNull(javaType), Objects.requireNonNull(factory));
         if (java.putIfAbsent(type, binding) != null) throw new IllegalArgumentException("重复的 Java 转换 " + type);
@@ -101,7 +100,15 @@ public final class DataCodecRegistry implements org.blackhuhu.commandsystem.api.
     @Override public void setJavaDefault(DataType type) {
         writable(type);
         if (!types.containsKey(type)) throw new IllegalArgumentException("Java 转换尚未登记 " + type);
-        defaults.add(type);
+        Class<?> key = types.get(type);
+        var previous = automatic.putIfAbsent(key, type);
+        if (previous != null && !previous.equals(type)) throw new IllegalArgumentException("多个自动写出格式 " + key);
+    }
+
+    /** 原始引用必须显式登记，不使用数字扩宽或容器推断。 */
+    DataType automaticType(Object reference) {
+        requireFrozen();
+        return automatic.get(reference.getClass());
     }
 
     @Override public void freeze() {
@@ -113,12 +120,8 @@ public final class DataCodecRegistry implements org.blackhuhu.commandsystem.api.
             if (unique.putIfAbsent(key, entry.getKey()) != null) ambiguous.add(key);
         }
         for (var key : ambiguous) unique.put(key, null);
-        for (DataType type : defaults) {
-            Class<?> key = types.get(type);
-            DataType previous = unique.put(key, type);
-            if (previous != null && !previous.equals(type)) throw new IllegalArgumentException("多个默认表示 " + key);
-        }
         inferred.putAll(unique);
+        inferred.putAll(automatic);
         frozen = true;
     }
 
@@ -134,8 +137,8 @@ public final class DataCodecRegistry implements org.blackhuhu.commandsystem.api.
 
     @Override public Optional<DataType> inferJavaType(Object value) {
         requireFrozen();
-        if (value == null || value instanceof LocalValue<?>) return Optional.empty();
-        if (value instanceof DataValue field) return Optional.of(field.type());
+        if (value == null) return Optional.empty();
+        if (value instanceof Value field) return Optional.ofNullable(field.type());
         Class<?> key = value.getClass();
         if (!inferred.containsKey(key)) {
             if (value instanceof Map || value instanceof DataObject) return Optional.of(OBJECT);

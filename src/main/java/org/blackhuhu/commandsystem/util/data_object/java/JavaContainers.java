@@ -2,12 +2,11 @@ package org.blackhuhu.commandsystem.util.data_object.java;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
-import org.blackhuhu.commandsystem.api.data.DataValue;
-import org.blackhuhu.commandsystem.api.data.LocalValue;
 import org.blackhuhu.commandsystem.api.data.Value;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 import org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.util.data_object.codec.ValueNode;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -29,17 +28,18 @@ public final class JavaContainers {
     }
 
     public DataObject fromMap(Map<String, ?> fields) {
-        return (DataObject) wrap(DataTypes.OBJECT, fields, 1).content();
+        return (DataObject) wrap(DataTypes.OBJECT, fields, 1).value();
     }
 
-    public DataValue convert(DataType type, Object input) {
+    public JavaValue<?> convert(DataType type, Object input) {
         return wrap(type, input, 1);
     }
 
-    private DataValue element(Object value, int depth, String location) {
+    private Value element(Object value, int depth, String location) {
         try {
             if (value == null) return codec.fromJava(null);
-            if (value instanceof DataValue field) {
+            if (value instanceof Value field) {
+                if (ValueNode.source(field).type() == null) throw new IllegalArgumentException("列表不能保存未指定协议的原始引用");
                 traversal.embedded(field, depth);
                 return codec.fromJava(field);
             }
@@ -51,7 +51,7 @@ public final class JavaContainers {
         }
     }
 
-    private org.blackhuhu.commandsystem.util.data_object.DataValue wrap(DataType type, Object input, int depth) {
+    private JavaValue<?> wrap(DataType type, Object input, int depth) {
         if (depth > codec.limits().depth()) throw new IllegalArgumentException("超过嵌套深度");
         if (path.put(input, true) != null) throw new IllegalArgumentException("容器存在循环引用");
         try {
@@ -59,7 +59,7 @@ public final class JavaContainers {
                 if (input instanceof DataObject object) {
                     var frozen = object instanceof org.blackhuhu.commandsystem.util.data_object.DataObject
                             ? object : new org.blackhuhu.commandsystem.util.data_object.DataObject(object.values());
-                    var field = new org.blackhuhu.commandsystem.util.data_object.DataValue(type, frozen);
+                    var field = JavaValue.container(null, type, frozen);
                     traversal.embedded(field, depth);
                     return field;
                 }
@@ -70,17 +70,18 @@ public final class JavaContainers {
                     if (!(entry.getKey() instanceof String key)) throw new IllegalArgumentException("Map 键必须为字符串");
                     codec.key(key);
                     if (fields.containsKey(key)) throw new IllegalArgumentException("重复字段 " + key);
-                    fields.put(key, entry.getValue() instanceof LocalValue<?> local
-                            ? local : element(entry.getValue(), depth + 1, key));
+                    Object item = entry.getValue();
+                    fields.put(key, item instanceof Value field && ValueNode.source(field).type() == null
+                            ? field : element(item, depth + 1, key));
                 }
                 var object = new org.blackhuhu.commandsystem.util.data_object.DataObject(fields);
-                return new org.blackhuhu.commandsystem.util.data_object.DataValue(type, object);
+                return JavaValue.container(null, type, object);
             }
             if (!(input instanceof List<?> list)) throw new IllegalArgumentException("需要列表");
             traversal.consume(list.size(), depth, false);
-            List<DataValue> fields = new ArrayList<>();
+            List<Value> fields = new ArrayList<>();
             for (Object item : list) fields.add(element(item, depth + 1, "[" + fields.size() + "]"));
-            return new org.blackhuhu.commandsystem.util.data_object.DataValue(type, fields);
+            return JavaValue.container(null, type, fields);
         } finally {
             path.remove(input);
         }

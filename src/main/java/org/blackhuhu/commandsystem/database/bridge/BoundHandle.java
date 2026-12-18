@@ -1,7 +1,6 @@
 package org.blackhuhu.commandsystem.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.data.Value;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
@@ -11,6 +10,7 @@ import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
+import org.blackhuhu.commandsystem.util.data_object.codec.ValueNode;
 
 import java.util.*;
 import java.util.function.BooleanSupplier;
@@ -63,7 +63,7 @@ final class BoundHandle implements DataHandle {
         }
 
         private void checkField(Object value) {
-            if (!(value instanceof org.blackhuhu.commandsystem.util.data_object.DataValue data))
+            if (!(value instanceof Value data) || ValueNode.source(data).type() == null)
                 throw new IllegalArgumentException("授权范围只能包含受管的数据字段");
             if (DataTypes.OBJECT.equals(data.type())) checkScope(codec.toJava(data, DataObject.class));
             if (DataTypes.LIST.equals(data.type())) {
@@ -119,8 +119,8 @@ final class BoundHandle implements DataHandle {
         if (outer.equals(inner)) return true;
         if (!outer.values().keySet().equals(inner.values().keySet())) return false;
         for (var field : inner.values().entrySet()) {
-            if (!(outer.values().get(field.getKey()) instanceof DataValue a)
-                    || !(field.getValue() instanceof DataValue b)) return false;
+            Value a = outer.get(field.getKey()).orElseThrow();
+            Value b = field.getValue();
             if (a.equals(b)) continue;
             if (!DataTypes.LIST.equals(a.type()) || !DataTypes.LIST.equals(b.type())) return false;
             List<?> values = codec.toJava(a, List.class);

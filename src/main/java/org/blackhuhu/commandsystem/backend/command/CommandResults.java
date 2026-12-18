@@ -2,7 +2,6 @@ package org.blackhuhu.commandsystem.backend.command;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
-import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 import org.slf4j.Logger;
@@ -71,7 +70,8 @@ final class CommandResults {
         Code code = Code.valueOf(reply.get("code", objects, String.class));
         String message = reply.get("message", objects, String.class);
         if (reply.values().size() != 3) throw new IllegalArgumentException("转发回执字段无效");
-        if (!(reply.get("data").orElseThrow() instanceof DataValue data))
+        var data = reply.get("data").orElseThrow();
+        if (data.type() == null)
             throw new IllegalArgumentException("回执缺少数据字段");
         if (code == Code.SUCCESS) {
             if (!message.isEmpty()) throw new IllegalArgumentException("成功回执的消息应为空");

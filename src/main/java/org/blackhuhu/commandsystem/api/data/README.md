@@ -1,86 +1,69 @@
-# 存字段与解码
+# DataObject 字段与转换
 
-业务调用使用两个入口。
+[DataObject](../DataObject.java) 保存有序的 `Map<String, Value>`。键按原名匹配，点号和反斜杠没有特殊含义。构造和写入不需要编解码器。需要转换时，由调用方传入 [DataObjectCodec](codec/DataObjectCodec.java)。
 
-- [DataObject](../DataObject.java) 保存有序的 `Map<String, Value>`。空构造和复制现有字段表都不需要编解码器、注册表或 UUID。
-- [DataObjectCodec](codec/DataObjectCodec.java) 把 Java、Lua 和二进制转换成字段，按调用方要求解码字段，也负责整份快照的传输和存档。它按 `DataType` 自动查找已注册的转换器。
+## 三种表示
 
-## 读取结果的有效期
+| 字段 | 用途 | 实现 |
+|---|---|---|
+| [JavaValue](JavaValue.java) | 保留同端原始引用，或提供从快照解码的 Java 数据 | [java/JavaValue.java](../../util/data_object/java/JavaValue.java) |
+| [ByteValue](ByteValue.java) | 保存协议字节，读取时交付独立副本 | [binary/ByteValue.java](../../util/data_object/binary/ByteValue.java) |
+| [LuaValue](LuaValue.java) | 保存 Lua 快照，交付隔离的 Cobalt 数据 | [lua/LuaValue.java](../../util/data_object/lua/LuaValue.java) |
 
-**拿到的 `DataObject`、`Value` 和已解码的 Java 值都不保证始终是最新数据。** 同类型写入可以改变已持有的字段，类型切换会换掉字段实例，数据源也可以发布另一份结果。旧字段的戳即使没有变化，也不能证明它仍是这个键的当前值。
+同一字段已生成的表示组成[双向环](Value.java)。`get(key)` 和 `values()` 返回读取时的当前节点。直接访问邻居不会生成新节点。用 `==` 检查节点身份，同一环内的节点在业务上相等。
 
-需要持续使用最新数据时，调用方通过[可监听的读取桥](../database/bridge/README.md#监听与关闭)登记 `DirtyMarkTransfer`。由桥和数据源判断何时置脏。收到通知后，调用方重新调用原桥，替换缓存的结果，再按键取字段并解码。`DataObject` 本身不检查脏状态。
+- 单节点的 `forward()` 和 `backward()` 都指向自己。
+- 两个节点的两个方向都指向对方。
+- 读取时先检查当前入口，类型不符再沿环查找。命中已有节点只移动入口，前后顺序不变。
+- 环里没有所需表示时才转换。成功后将新节点插入当前入口和它的后继之间，再把入口移到新节点。前后顺序由插入过程决定，与类型无关。
 
-## 直接写入已发布的数据
-
-`DataObject` 和 `LocalValue` 在以下示例中指 `util.data_object` 下的实现。调用方传入完整的 `Value`，由 `put` 根据已有字段决定保存哪个实例。写入时不调用编解码器。
+下面使用 `util.data_object.DataObject` 和同一份 `codec`。转换命中缓存时直接切换当前节点。Java 和 Lua 互转时用过的中转字节可以复用，第一次实际请求字节时才挂接二进制节点。
 
 ```java
 var data = new DataObject();
-var reader = data;
-data.put("speed", codec.fromJava(8));
-var held = reader.get("speed").orElseThrow();
-var before = held.stamp();
+data.put(Map.of("name", "drone"));
+var java = data.get("name").orElseThrow();
+assert java.forward() == java && java.backward() == java;
 
-data.put("speed", codec.fromJava(12));
-assert reader.get("speed").orElseThrow() == held;
-assert !before.same(held.stamp());
-assert codec.toJava(held, Long.class) == 12L;
+codec.toLua(java);
+var lua = data.get("name").orElseThrow();
+assert java.forward() == lua && java.backward() == lua;
 
-var local = new LocalValue<>(12);
-data.put(Map.of("speed", local, "name", codec.fromJava("drone")));
-assert reader.get("speed").orElseThrow() == local;
-assert reader.get("speed", codec, Integer.class) == 12;
+codec.toBytes(lua);
+var bytes = data.get("name").orElseThrow();
+assert java.forward() == lua && lua.forward() == bytes && bytes.forward() == java;
+assert java.backward() == bytes && bytes.backward() == lua && lua.backward() == java;
+assert data.get("name", codec, String.class).equals("drone");
+assert data.get("name").orElseThrow() == java;
+assert java.forward() == lua && java.backward() == bytes;
+
+data.put(Map.of("name", "base"));
+var fresh = data.get("name").orElseThrow();
+assert fresh != java && fresh.forward() == fresh;
+assert codec.toJava(java, String.class).equals("drone");
 ```
 
-| 当前字段与传入字段 | 写入结果 |
-|---|---|
-| 缺少该键 | 保存传入实例 |
-| 同类型的结构化 DataObject 字段 | 保留字段和原有子对象的引用，逐层写入传入的键并更新对应的戳 |
-| 同类型的列表或标量字段 | 保留字段实例，整体换内容和戳 |
-| 两个 LocalValue 所指对象的 Java 运行时类相同 | 保留旧实例，换引用和戳 |
-| 其余情况，包括两类字段互换 | 直接换成传入实例 |
+转换失败不会把失败的目标挂入环。另一份独立编解码器不能借用先前注册表的解码结果。可安全复制的解码结果可以缓存。不提供复制能力的 Java 转换器仍需从字节独立解码，以免调用方改动后续读取的结果。
 
-两个键显式保存同一个字段实例时，原地改动对两者可见。用 `new DataObject(data.values())` 只复制键到字段的映射。需要独立字段时使用 `DataObject.copyOf(data)`。本地字段始终保留原始 Java 引用。
+## 写入和断链
 
-`ProducerStamp.createSnapshot()` 只给字段分配不可变戳。同类型写入把内容和新戳一起发布。换实例时沿用传入字段的戳。字段戳不写入网络或存档，不向父级传播。
+`put(key, value)` 和 `put(map)` 都使被写入的键脱离旧环，包括同类型替换。已经开始的旧转换只能更新旧环。其他键或调用方持有的旧节点仍可用，最后一个外部引用释放后，整个旧环可由 JVM 回收。字段不保存版本戳。
 
-批量写入预先校验整批并固定待写入内容。原有键保留原位置，新增键按 Map 顺序追加。Java null 不能直接作为字段，显式空值用 `codec.fromJava(null)` 创建。`with`、`withLocal` 和 `without` 继续用于派生独立数据。
+两个结构化对象合并时，保留原有子对象，只递归写入传入的键。例如把 `{nested: {y: 20}}` 写入 `{x: 1, nested: {y: 2, z: 3}}`，只替换被写入的字段，`x` 和 `z` 保留原值和缓存。列表与标量整体替换。子字段可以独立更新，所以重新导出容器时会组合当前子字段，复用仍有效的叶子数据。
 
-`get(key)` 读取实际的字段实例，缺失时返回空。`get(key, codec, type)` 仅在本次读取时委托编解码器。键名按原文匹配。只有显式写入才更换字段内容，读取不自动将 DataValue 和 LocalValue 互转。
+`new DataObject(data.values())` 浅复制映射，共享节点及其表示切换。`DataObject.copyOf(data)` 隔离受管字段和子对象，原始 Java 引用仍指向原对象。`with`、`without`、`withLocal` 用于派生另一份数据。
 
-## 批量放入 Java 引用
+## 自动转换和传输
 
-```java
-Map<String, Object> fields = Map.of("speed", 8, "name", "drone", "ref", ref);
-data.put(fields);
-assert data.get("speed", codec, Integer.class) == 8;
-assert data.get("ref", codec, Object.class) == ref;
-```
+`put(map)` 保留显式传入的 Value，其余非空对象按引用包装成 JavaValue。直接写入可用 `new JavaValue<>(reference)`。**直接修改原始可变对象后，必须重新 put 才能丢弃旧的转换缓存。**
 
-这些字段全部保存为 `LocalValue`，不会进入网络、存档或 Lua 数据。混合输入时逐项处理，显式传入的 `Value` 保留类别。原始 Map 作为某个键的值时按引用保存。需要传输的数据由调用方显式使用 `codec.fromJava(...)` 或 `codec.fromMap(...)` 转换。
+`@RegisterDataCodec(id = "commandsystem:string", javaType = String.class)` 显式允许把原始字符串写入二进制。按原始对象的实际类精确匹配。省略 `javaType` 时不参与这项自动转换。按协议键和格式版本完成选版后，同一个 Java 类只能有一个自动写出格式。
 
-## 只更新传入的子字段
+- 网络、JSON 和 NBT 使用相同的字段规则。未登记的原始 Java 引用整项跳过，列表内的子对象保持下标。已登记的转换失败会报错。直接请求未登记引用的字节或 Lua 数据也会报错。
+- `put(Map.of("n", 8))` 存入原始 Integer，内置 Long 注册不会匹配它。需要按长整数传输时可传 `8L`，或显式写入 `codec.fromJava(8)`。显式批量导入使用 `codec.fromMap(map)`。Java null 的协议空值用 `codec.fromJava(null)` 表示。
+- **JavaValue 和 withLocal 不保证数据只留在本地**。组包前必须排除不允许交付的字段。原始引用不能作为授权依据，转换也不增加权限。
+- 保留格式 1 的协议布局。只写字段键、协议类型、格式版本和内容，不写节点链接。未知类型可以保留原始字节并转发。
 
-假设 `child` 原有 `{x: 1, nested: {y: 2, z: 3}}`，写入 `{nested: {y: 20}}` 后，结果为 `{x: 1, nested: {y: 20, z: 3}}`。
+## 数据有效期
 
-单键和批量写入遵守同一规则。原来持有的 `child`、`nested` 和同类型的 `y` 字段都能读到这次修改，三者的戳更新。`x` 和 `z` 的值、引用和戳都保持原样。只要多个键显式共用同一个字段实例，对该实例的原地修改就会对所有持有者可见。
-
-## 字段与传输
-
-[DataValue](DataValue.java) 保存类型和数据内容。[LocalValue](LocalValue.java) 只保存本端引用。两者都不查询注册表。可变数组和 Lua 表通过编解码器隔离，引用对象的内部状态由所属模块管理。
-
-```java
-var packet = data.withLocal("ref", ref);
-assert packet.get("ref", codec, Object.class) == ref;
-var received = codec.decode(codec.encode(packet));
-assert received.get("ref").isEmpty();
-```
-
-客户端和服务端使用相同的对象格式、类型键和选版规则。同一游戏进程只发布一份冻结的注册表和一个共享编解码器。编解码器与注册表不保存会话、业务对象或 Lua 核心。各连接独立管理分段状态。
-
-保留格式 1 的二进制布局以便读取现有存档。原快照 UUID 所在的 16 字节由编解码器作为兼容字段处理，旧修订号不进入数据对象，也不保证重新编码时保留。账号 UUID、指令版本和连接分段编号仍由原模块维护。
-
-## 业务写入
-
-`put` 修改当前对象。要更新数据库，请通过授权写桥提交。桥单独保存受管数据、授权范围、事务基线和订阅键，避免调用方的本地修改影响业务提交。
+读取结果不保证一直有效。需要持续更新时，由[读取桥](../database/bridge/README.md#监听与关闭)登记 `DirtyMarkTransfer`。收到通知后重新调用桥，重新按键读取所需字段。修改已交付的 DataObject 不会自动提交数据库事务或发出通知。数据库缓存与指令帧的戳独立管理。

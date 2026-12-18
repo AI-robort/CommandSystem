@@ -1,7 +1,14 @@
 package org.blackhuhu.commandsystem.util.data_object.lua;
 
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec.Limits;
-import org.squiddev.cobalt.*;
+import org.squiddev.cobalt.Constants;
+import org.squiddev.cobalt.LuaBoolean;
+import org.squiddev.cobalt.LuaError;
+import org.squiddev.cobalt.LuaNumber;
+import org.squiddev.cobalt.LuaString;
+import org.squiddev.cobalt.LuaTable;
+import org.squiddev.cobalt.LuaValue;
+import org.squiddev.cobalt.Varargs;
 
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -15,6 +22,16 @@ public final class LuaSnapshot {
     public LuaSnapshot(LuaValue input, Limits limits) {
         this.limits = limits;
         value = new Copier().copy(input, 1);
+    }
+
+    /** 仅用于刚组合、尚未向调用方交付的内部子表。 */
+    static LuaSnapshot owned(LuaValue value, Limits limits) {
+        return new LuaSnapshot(limits, value);
+    }
+
+    private LuaSnapshot(Limits limits, LuaValue value) {
+        this.limits = limits;
+        this.value = value;
     }
 
     public LuaValue copy() { return value instanceof LuaTable ? new Copier().copy(value, 1) : value; }

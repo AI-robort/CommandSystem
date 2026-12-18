@@ -4,7 +4,8 @@ package org.blackhuhu.commandsystem.api.data.codec;
  * 一种类型和版本的 Java 编解码器，允许单独注册。
  * 同一实现可由多个逻辑端并发调用，不得保留调用方的可变数据或跨请求共享可变临时状态。
  * 同一版本应稳定编码同一内容。仅在二进制与 Java 之间实际转换时调用。
- * 显式写入的 LocalValue 不经过本接口。普通 Java 值按协议编码，不能保留原始业务引用。
+ * 写出匹配 {@link RegisterDataCodec#javaType()} 的原始 Java 引用时，编码器接收本次读取的原始引用。
+ * 不得修改或保留原始业务引用。读取本地 Java 值本身不经过本接口。
  * 不支持的输入、截断、尾随字节及超限内容以 IllegalArgumentException 拒绝。
  */
 public interface JavaDataCodec<J> {

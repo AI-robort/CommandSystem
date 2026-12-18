@@ -278,10 +278,11 @@ public final class DataHandleCheck {
             var result = handle.call("read", E, dirty);
             var held = result.get("value").orElseThrow();
             published.put("value", CODEC.fromJava(5));
-            check(result == published && CODEC.toJava(held, Long.class) == 5 && !dirty.isDirty(),
-                    "同类型更新应对旧引用可见，容器不能主动置脏");
-            published.put("value", new org.blackhuhu.commandsystem.util.data_object.LocalValue<>(7));
-            check(!dirty.isDirty() && CODEC.toJava(held, Long.class) == 5, "切换类别改动旧引用或自动通知");
+            check(result == published && CODEC.toJava(held, Long.class) == 3
+                    && result.get("value", CODEC, Long.class) == 5 && !dirty.isDirty(),
+                    "同类型更新应替换字段，旧链不能被改写，容器不能主动置脏");
+            published.put("value", new org.blackhuhu.commandsystem.util.data_object.java.JavaValue<>(7));
+            check(!dirty.isDirty() && CODEC.toJava(held, Long.class) == 3, "切换类别改动旧引用或自动通知");
             changes.markDirty();
             changes.markDirty();
             check(notices.get() == 1 && dirty.markClean(), "桥的数据源应合并同一轮脏通知");

@@ -11,7 +11,7 @@ import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.util.version.Version;
-import org.blackhuhu.commandsystem.auto_register.data_object_type_register.BuiltinCodecs;
+import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 import org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec;
@@ -41,7 +41,7 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
         return SHARED.get();
     }
 
-    private record Declaration(Class<?> javaType, boolean isDefault, Supplier<?> factory) {}
+    private record Declaration(Class<?> javaType, boolean automatic, Supplier<?> factory) {}
 
     private final Map<DataType, Entry<Supplier<?>>> luaEntries = new LinkedHashMap<>();
     private final VersionManager<DataType, Supplier<?>> luaVersions = new VersionManager<>("data/lua", luaEntries);
@@ -65,15 +65,18 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
 
         boolean java = JavaDataCodec.class.isAssignableFrom(type);
         boolean lua = LuaDataCodec.class.isAssignableFrom(type);
-        if (!java && (!lua || spec.defaultForJava()))
+        boolean automatic = spec.javaType() != void.class;
+        if (!java && (!lua || automatic))
             throw new IllegalArgumentException("编解码接口与声明不符 " + type.getName());
         var factory = RegistrationFactory.factory(type);
         if (java) {
             Class<?> javaType = valueType(type, JavaDataCodec.class);
+            if (automatic && spec.javaType() != javaType)
+                throw new IllegalArgumentException("自动转换类与 Java 编解码器不一致 " + key);
             var current = javaEntries.get(key);
             if (current != null && current.declaration().javaType() != javaType)
                 throw new IllegalArgumentException("同一数据类型的 Java 契约不一致 " + key);
-            var declaration = new Declaration(javaType, spec.defaultForJava(), factory);
+            var declaration = new Declaration(javaType, automatic, factory);
             javaVersions.register(key, new Entry<>(version, provider, type.getName(), declaration));
         }
         if (lua) luaVersions.register(key, new Entry<>(version, provider, type.getName(), factory));
@@ -111,7 +114,7 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
         javaEntries.forEach((key, entry) -> {
             var definition = entry.declaration();
             registry.registerLazyJava(key, definition.javaType(), Lazy.of(() -> (JavaDataCodec<?>) definition.factory().get()));
-            if (definition.isDefault()) registry.setJavaDefault(key);
+            if (definition.automatic()) registry.setJavaDefault(key);
         });
         luaEntries.forEach((key, entry) ->
                 registry.registerLazyLua(key, Lazy.of(() -> (LuaDataCodec) entry.declaration().get())));

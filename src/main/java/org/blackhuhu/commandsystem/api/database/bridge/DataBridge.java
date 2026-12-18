@@ -1,14 +1,15 @@
 package org.blackhuhu.commandsystem.api.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.LocalValue;
+import org.blackhuhu.commandsystem.api.data.JavaValue;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 
 /**
  * 句柄内的一条业务通道。桥键及其协议决定请求字段、业务含义、可能产生的修改和结果字段。
  * 数据库不解析操作类型。桥只处理本桥已获准的目标，不接受业务字段覆盖身份、目标或授权。
- * 同一逻辑端的参数和返回值可包含 {@link LocalValue}。桥只向获准的调用者交付原引用，
- * 不从引用推断身份或放宽授权。跨端或持久化时由 DataObject 的序列化规则递归排除本地字段。
+ * 同一逻辑端的参数和返回值可包含原始 {@link JavaValue}。桥只向获准的调用者交付原引用，
+ * 不从引用推断身份或放宽授权。跨端或持久化时，编解码器写出已声明自动转换的值并跳过其余原始 Java 引用。
+ * 授权范围仍禁止包含任何本地引用，能编码不代表已获授权。
  *
  * <p>桥负责检查字段类型、范围和实际业务约束。例如移动桥根据服务端位置、时间与移动能力
  * 校验位移，不能采信请求中的速度上限。独立读取只访问已发布数据。业务更新由获授权的

@@ -66,8 +66,10 @@ public final class ValueCodecCheck {
         check(builtins.toBytes(value)[0] == 1, "未知类型应保留原始二进制");
         var ref = data.withLocal("p", pos);
         check(ref.get("p", b, Position.class) == pos && second.reads.get() == 1, "本地字段调用了转换器");
+        ValueRingCheck.run(builtins);
         lua(builtins);
-        concurrentReads();
+        concurrentReads(false);
+        concurrentReads(true);
         System.out.println("ValueCodecCheck OK");
     }
 
@@ -92,10 +94,11 @@ public final class ValueCodecCheck {
         reject(() -> codec.toLua(codec.fromJava(Long.MAX_VALUE)));
     }
 
-    private static void concurrentReads() throws Exception {
+    private static void concurrentReads(boolean keyed) throws Exception {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var registry = new DataCodecRegistry();
+        registry.registerJava(TYPE, new Wire());
         registry.registerLua(TYPE, new LuaDataCodec() {
             public LuaValue decodeLua(byte[] bytes) { return ValueFactory.valueOf(bytes[0]); }
             public byte[] encodeLua(LuaValue value) {
@@ -109,17 +112,18 @@ public final class ValueCodecCheck {
         var codec = new DataObjectCodec(registry, DataObjectCodec.DEFAULT_LIMITS);
         var field = codec.fromLua(TYPE, ValueFactory.valueOf(1));
         var data = new DataObject(Map.of("p", field));
-        var slow = CompletableFuture.supplyAsync(() -> codec.toBytes(field));
+        var slow = CompletableFuture.supplyAsync(() -> keyed
+                ? data.get("p", codec, Position.class).x : (int) codec.toBytes(field)[0]);
         try {
             check(entered.await(5, TimeUnit.SECONDS), "没有开始转换");
-            var stamp = field.stamp();
             data.put("p", codec.fromBytes(TYPE, new byte[]{2}));
-            check(data.get("p").orElseThrow() == field && !stamp.same(field.stamp()), "并发写入没有保留实例或更换戳");
-            check(codec.toBytes(field)[0] == 2 && codec.toLua(field).toInteger() == 2, "新内容被在途转换阻塞或覆盖");
+            var current = data.get("p").orElseThrow();
+            check(current != field && current.forward() == current, "并发写入没有断链");
+            check(codec.toBytes(current)[0] == 2 && codec.toLua(current).toInteger() == 2, "新内容被在途转换阻塞或覆盖");
         } finally {
             release.countDown();
         }
-        check(slow.get(5, TimeUnit.SECONDS)[0] == 1 && codec.toBytes(field)[0] == 2, "过期转换覆盖了新内容");
+        check(slow.get(5, TimeUnit.SECONDS) == 1 && codec.toBytes(data.get("p").orElseThrow())[0] == 2, "过期转换覆盖了新内容");
     }
 
     private static void reject(Runnable action) {

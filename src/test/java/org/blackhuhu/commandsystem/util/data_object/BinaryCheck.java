@@ -6,7 +6,7 @@ import com.mojang.serialization.JsonOps;
 import net.minecraft.nbt.NbtOps;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
-import org.blackhuhu.commandsystem.api.data.DataValue;
+import org.blackhuhu.commandsystem.api.data.ByteValue;
 import org.blackhuhu.commandsystem.api.data.Value;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec.Limits;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
@@ -44,7 +44,7 @@ public final class BinaryCheck {
                 "UTF-8 和长整数");
         check(List.copyOf(copy.values().keySet()).equals(List.copyOf(fields.keySet())), "原始字段顺序");
         var retained = copy.get("nested", codec, DataObject.class).get("mesh").orElseThrow();
-        check(retained instanceof DataValue data && data.type().equals(unknown)
+        check(retained instanceof ByteValue data && data.type().equals(unknown)
                 && Arrays.equals(codec.toBytes(retained), codec.toBytes(mesh)), "未知类型原样保留");
         reject(() -> codec.toJava(retained, Object.class));
         check(((Value) copy.get("list", codec, List.class).getLast()).isNull()
@@ -52,11 +52,11 @@ public final class BinaryCheck {
         structured(codec, test, JsonOps.INSTANCE);
         structured(codec, test, NbtOps.INSTANCE);
         var localOnly = new org.blackhuhu.commandsystem.util.data_object.DataObject().withLocal("runtime", new Object());
-        var mixed = test.with("refs", codec.fromJava(List.of(localOnly))).withLocal("hidden", new byte[]{9});
+        var mixed = test.with("refs", codec.fromJava(List.of(localOnly))).withLocal("hidden", new Object()).withLocal("binary", new byte[]{9});
         structured(codec, mixed, JsonOps.INSTANCE);
         structured(codec, mixed, NbtOps.INSTANCE);
         var projected = codec.decode(codec.encode(mixed));
-        check(projected.get("hidden").isEmpty() && projected.get("refs", codec, List.class).size() == 1
+        check(projected.get("binary", codec, byte[].class)[0] == 9 && projected.get("hidden").isEmpty() && projected.get("refs", codec, List.class).size() == 1
                 && codec.toJava((Value) projected.get("refs", codec, List.class).getFirst(), DataObject.class).values().isEmpty(),
                 "列表中的纯本地对象应保留下标并写成空对象");
         if (codec.limits().valueBytes() >= 70_000 && codec.limits().objectBytes() >= 71_000) {
@@ -133,7 +133,7 @@ public final class BinaryCheck {
         var codec = new org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec(registry,
                 org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec.DEFAULT_LIMITS);
         var nested = codec.fromMap(Map.of("k", list));
-        check(nested.get("k").orElseThrow() instanceof DataValue field && field.type().equals(type)
+        check(nested.get("k").orElseThrow() instanceof ByteValue field && field.type().equals(type)
                 && field.type().equals(codec.fromJava(list).type()),
                 "嵌套容器应优先使用与顶层相同的精确类型映射");
     }

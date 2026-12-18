@@ -2,14 +2,24 @@ package org.blackhuhu.commandsystem.util.data_object.lua;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
-import org.blackhuhu.commandsystem.api.data.DataValue;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
-import org.blackhuhu.commandsystem.auto_register.data_object_type_register.BuiltinCodecs;
-import org.squiddev.cobalt.*;
+import org.blackhuhu.commandsystem.api.data.Value;
+import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
+import org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.util.data_object.codec.ValueNode;
+import org.squiddev.cobalt.Constants;
+import org.squiddev.cobalt.LuaBoolean;
+import org.squiddev.cobalt.LuaError;
+import org.squiddev.cobalt.LuaInteger;
+import org.squiddev.cobalt.LuaNumber;
+import org.squiddev.cobalt.LuaString;
+import org.squiddev.cobalt.LuaTable;
+import org.squiddev.cobalt.LuaValue;
+import org.squiddev.cobalt.Varargs;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.function.BiConsumer;
 
 import static org.blackhuhu.commandsystem.util.data_object.DataTypes.*;
 
@@ -17,13 +27,14 @@ import static org.blackhuhu.commandsystem.util.data_object.DataTypes.*;
 public final class LuaContainers {
     private final DataObjectCodec codec;
     private int remaining;
+    private BiConsumer<ValueNode, LuaSnapshot> publish;
 
     public LuaContainers(DataObjectCodec codec) { this.codec = codec; }
 
     public Object read(DataType type, LuaValue value) {
         if (!(value instanceof LuaTable table)) throw new IllegalArgumentException("需要 Lua 表 " + type);
-        var fields = new LinkedHashMap<String, DataValue>();
-        var items = new ArrayList<DataValue>();
+        var fields = new LinkedHashMap<String, Value>();
+        var items = new ArrayList<Value>();
         try {
             LuaValue key = Constants.NIL;
             int count = 0;
@@ -52,7 +63,7 @@ public final class LuaContainers {
         }
     }
 
-    private DataValue element(LuaValue value) {
+    private Value element(LuaValue value) {
         DataType type = switch (value) {
             case LuaBoolean ignored -> BOOLEAN;
             case LuaInteger ignored -> LONG;
@@ -64,7 +75,8 @@ public final class LuaContainers {
         return codec.fromLua(type, value);
     }
 
-    public LuaValue write(Object structure) {
+    public LuaValue write(Object structure, BiConsumer<ValueNode, LuaSnapshot> publish) {
+        this.publish = publish;
         remaining = codec.limits().elements();
         return write(structure, 1);
     }
@@ -74,9 +86,9 @@ public final class LuaContainers {
         var table = new LuaTable();
         if (structure instanceof DataObject object) {
             object.values().forEach((key, field) -> {
-                if (field instanceof DataValue data) {
+                if (codec.canEncode(field)) {
                     try {
-                        table.rawset(LuaString.valueOf(BuiltinCodecs.utf8(key)), convert(data, key, depth));
+                        table.rawset(LuaString.valueOf(BuiltinCodecs.utf8(key)), convert(field, key, depth));
                     } catch (LuaError error) {
                         throw new IllegalArgumentException("无法写入 Lua 字段 " + key, error);
                     }
@@ -85,18 +97,22 @@ public final class LuaContainers {
         } else {
             int index = 1;
             for (Object item : (List<?>) structure) {
-                table.rawset(index, convert((DataValue) item, "[" + index + "]", depth));
+                table.rawset(index, convert((Value) item, "[" + index + "]", depth));
                 index++;
             }
         }
         return table;
     }
 
-    private LuaValue convert(DataValue value, String path, int depth) {
+    private LuaValue convert(Value value, String path, int depth) {
         try {
             if (--remaining < 0) throw new IllegalArgumentException("Lua 表元素超限");
-            if (OBJECT.equals(value.type())) return write(codec.toJava(value, DataObject.class), depth + 1);
-            if (LIST.equals(value.type())) return write(codec.toJava(value, List.class), depth + 1);
+            if (OBJECT.equals(value.type()) || LIST.equals(value.type())) {
+                var source = ValueNode.source(value);
+                var table = write(source.structure(), depth + 1);
+                publish.accept(source, LuaSnapshot.owned(table, codec.limits()));
+                return table;
+            }
             return codec.toLua(value);
         } catch (IllegalArgumentException error) {
             throw new IllegalArgumentException(path + " → Lua " + error.getMessage(), error);

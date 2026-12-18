@@ -5,9 +5,10 @@ import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage.*;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandRoute;
-import org.blackhuhu.commandsystem.api.data.DataValue;
+import org.blackhuhu.commandsystem.api.data.Value;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.util.Side;
+import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -83,7 +84,7 @@ public final class CommandWire {
                 require(entries.size() <= MAX_ROUTES);
                 var routes = new LinkedHashMap<UUID, CommandRoute>();
                 for (var entry : entries) {
-                    if (!(entry instanceof DataValue field))
+                    if (!(entry instanceof Value field) || !DataTypes.OBJECT.equals(field.type()))
                         throw new IllegalArgumentException("非法指令路由字段");
                     var item = objects.toJava(field, DataObject.class);
                     require(size(item, 6));

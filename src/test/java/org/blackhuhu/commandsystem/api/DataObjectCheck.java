@@ -9,7 +9,7 @@ import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.util.version.Version;
-import org.blackhuhu.commandsystem.auto_register.data_object_type_register.BuiltinCodecs;
+import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.util.data_object.BinaryCheck;
 import org.blackhuhu.commandsystem.util.data_object.SnapshotCheck;
@@ -62,6 +62,15 @@ public final class DataObjectCheck {
     @Version("1.0") @RegisterDataCodec(id = "test:token", version = 2)
     private static final class SecondFormat extends TokenCodec {}
 
+    @Version("1.0") @RegisterDataCodec(id = "test:automatic", javaType = Token.class)
+    private static final class Automatic extends TokenCodec {}
+
+    @Version("1.0") @RegisterDataCodec(id = "test:conflict", javaType = Token.class)
+    private static final class Conflict extends TokenCodec {}
+
+    @Version("1.0") @RegisterDataCodec(id = "test:mismatch", javaType = String.class)
+    private static final class Mismatch extends TokenCodec {}
+
     public static void main(String[] args) throws Exception {
         var types = new DataObjectTypeRegister();
         var handlers = Map.of(RegisterDataCodec.class.getName(), types);
@@ -81,7 +90,7 @@ public final class DataObjectCheck {
         check(decodes.get() == 0, "解包不解码业务值");
         check(restored.get("key", codec, Token.class).equals(new Token(7)), "还原 Java 快照");
         restored.get("key", codec, Token.class);
-        check(decodes.get() == 2, "每次从二进制快照独立解码 Java 数据");
+        check(decodes.get() == 1, "可安全复制的 Java 节点应当复用");
         check(constructs.get() == 1, "同一端复用实例");
         check(luaConstructs.get() == 0, "Java 转换提前创建了 Lua 转换器");
         check(codec.toLua(restored.get("key").orElseThrow()).toInteger() == 7, "独立 Lua 版本未胜出");
@@ -102,6 +111,7 @@ public final class DataObjectCheck {
         BinaryCheck.run(codec);
         TransferCheck.run(codec);
         independentBindings(type);
+        automaticBindings(codec);
         AutoRegistry.scan(VersionRegistrationCheck.read(SecondFormat.class), Dist.CLIENT, "extension", handlers);
         var versions = types.create();
         var second = new DataType(type.id(), 2);
@@ -114,6 +124,36 @@ public final class DataObjectCheck {
         var builtins = DataObjectTypeRegister.builtins().create();
         check(builtins.fromMap(Map.of("k", 1)).get("k", builtins, Long.class) == 1L, "独立装配");
         System.out.println("DataObjectCheck passed: FML, lazy factories, snapshots, binary, JSON/NBT, transfer");
+    }
+
+    private static void automaticBindings(DataObjectCodec ordinary) throws Exception {
+        var types = new DataObjectTypeRegister();
+        var rules = Map.of(RegisterDataCodec.class.getName(), types);
+        int before = constructs.get();
+        AutoRegistry.scan(VersionRegistrationCheck.read(Automatic.class), Dist.CLIENT, "auto", rules);
+        var codec = types.create();
+        var ref = new Token(7);
+        var data = new org.blackhuhu.commandsystem.util.data_object.DataObject();
+        data.put(Map.of("key", ref));
+        check(constructs.get() == before, "注册或 put 提前创建了转换器");
+        int writes = encodes.get();
+        var packet = codec.encode(data);
+        check(constructs.get() == before + 1 && encodes.get() == writes + 1, "未调用注册的 Java 转换器");
+        codec.encode(data);
+        check(encodes.get() == writes + 1 && data.get("key", codec, Token.class) == ref, "重复编码或丢失原始引用");
+        check(codec.decode(packet).get("key", codec, Token.class).equals(ref), "显式声明的 Java 原始值未正确还原");
+        check(ordinary.decode(ordinary.encode(data)).get("key").isEmpty(), "另一注册表借用了先前的自动写出权限");
+        AutoRegistry.scan(VersionRegistrationCheck.read(Conflict.class), Dist.CLIENT, "auto", rules);
+        try {
+            types.create();
+            throw new AssertionError("同一 Java 类不能有两个自动写出格式");
+        } catch (IllegalArgumentException expected) {}
+        try {
+            AutoRegistry.scan(VersionRegistrationCheck.read(Mismatch.class), Dist.CLIENT, "auto", rules);
+            throw new AssertionError("声明和实际泛型不一致");
+        } catch (RuntimeException expected) {
+            check(expected.getCause() instanceof IllegalArgumentException, "未报告类型不符");
+        }
     }
 
     private static void independentBindings(DataType type) {

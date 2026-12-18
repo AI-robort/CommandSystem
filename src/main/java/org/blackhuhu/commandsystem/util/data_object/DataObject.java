@@ -2,6 +2,8 @@ package org.blackhuhu.commandsystem.util.data_object;
 
 import org.blackhuhu.commandsystem.api.data.Value;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.util.data_object.codec.ValueNode;
+import org.blackhuhu.commandsystem.util.data_object.java.JavaValue;
 
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -35,17 +37,38 @@ public final class DataObject implements org.blackhuhu.commandsystem.api.DataObj
     }
 
     @Override public synchronized Map<String, Value> values() {
-        return Collections.unmodifiableMap(new LinkedHashMap<>(values));
+        var result = new LinkedHashMap<String, Value>();
+        for (var item : values.entrySet()) {
+            Value current = ValueNode.current(item.getValue());
+            if (item.getValue() != current) item.setValue(current);
+            result.put(item.getKey(), current);
+        }
+        return Collections.unmodifiableMap(result);
     }
 
     @Override public synchronized Optional<Value> get(String key) {
         checkKey(key);
-        return Optional.ofNullable(values.get(key));
+        return Optional.ofNullable(select(key));
+    }
+
+    // 直接转换 Value 或从共享键读数也能移动环入口。读到变化就换掉映射，不走 put 的断链逻辑。
+    private Value select(String key) {
+        Value held = values.get(key);
+        Value current = ValueNode.current(held);
+        if (held != current) values.put(key, current);
+        return current;
     }
 
     @Override public <T> T get(String key, DataObjectCodec codec, Class<T> expectedType) {
         var field = get(key).orElseThrow(() -> new NoSuchElementException("字段不存在 " + key));
-        return codec.toJava(field, expectedType);
+        T result = codec.toJava(field, expectedType);
+        if (ValueNode.current(field) != field) {
+            synchronized (this) {
+                // 只刷新此刻仍由该键持有的环，不把在途转换的旧字段写回。
+                select(key);
+            }
+        }
+        return result;
     }
 
     @Override public void put(String key, Value value) {
@@ -59,24 +82,23 @@ public final class DataObject implements org.blackhuhu.commandsystem.api.DataObj
     }
 
     // 先固定整批来源，交换两个子对象的字段时，前一次写入不会改变后一次要读的内容。
-    private record Input(Value field, Object content, Map<String, Input> children) {
+    private record Input(Value field, Map<String, Input> children) {
         static Map<String, Input> batch(Map<?, ?> fields, IdentityHashMap<DataObject, Map<String, Input>> seen) {
             var batch = new LinkedHashMap<String, Input>();
             fields.forEach((key, value) -> {
                 if (!(key instanceof String name)) throw new IllegalArgumentException("字段名必须为字符串");
                 checkKey(name);
                 if (batch.containsKey(name)) throw new IllegalArgumentException("字段名重复 " + name);
-                Value field = value instanceof Value v ? v : new LocalValue<>(value);
+                Value field = value instanceof Value v ? v : new JavaValue<>(value);
                 batch.put(name, capture(field, seen));
             });
             return batch;
         }
 
         static Input capture(Value field, IdentityHashMap<DataObject, Map<String, Input>> seen) {
-            if (field instanceof LocalValue<?> local) return new Input(field, local.value(), null);
-            if (!(field instanceof DataValue data)) return new Input(field, field, null);
-            Object content = data.content();
-            if (!(content instanceof DataObject child)) return new Input(field, content, null);
+            var source = ValueNode.source(field);
+            if (!DataTypes.OBJECT.equals(source.type())) return new Input(field, null);
+            var child = (DataObject) source.structure();
             if (seen == null) seen = new IdentityHashMap<>();
             var children = seen.get(child);
             if (children == null) {
@@ -85,33 +107,27 @@ public final class DataObject implements org.blackhuhu.commandsystem.api.DataObj
                 children = batch(child.values(), seen);
                 seen.put(child, children);
             }
-            return new Input(field, content, children);
+            return new Input(field, children);
         }
     }
 
     private void write(String key, Input input) {
-        DataValue parent;
+        Value previous;
+        DataObject child;
         synchronized (this) {
-            Value current = values.get(key);
-            if (current instanceof DataValue old && input.field instanceof DataValue next
-                    && old.type().equals(next.type())) {
-                if (input.children == null) {
-                    old.replace(input.content);
-                    return;
-                }
-                parent = old;
-            } else {
-                if (current instanceof LocalValue<?> old && input.field instanceof LocalValue<?>
-                        && old.replaceIfCompatible(input.content)) return;
-                values.put(key, input.field);
+            previous = values.get(key);
+            if (input.children == null || previous == null || !DataTypes.OBJECT.equals(previous.type())) {
+                values.put(key, ValueNode.forWrite(input.field, previous));
                 return;
             }
+            child = (DataObject) ValueNode.source(previous).structure();
         }
-
-        // 递归时不持有父对象的锁。更新完传入的子键后，保留原来的子对象并更新本层字段戳。
-        var child = (DataObject) parent.content();
+        // 不持有父锁递归。其他写入若已换掉父字段，旧操作不能把旧子对象挂回。
         input.children.forEach(child::write);
-        parent.replace(child);
+        synchronized (this) {
+            if (ValueNode.source(values.get(key)) == ValueNode.source(previous))
+                values.put(key, JavaValue.container(null, DataTypes.OBJECT, child));
+        }
     }
 
     @Override public DataObject with(String key, Value value) {
@@ -122,7 +138,7 @@ public final class DataObject implements org.blackhuhu.commandsystem.api.DataObj
     }
 
     @Override public DataObject withLocal(String key, Object reference) {
-        return with(key, new LocalValue<>(reference));
+        return with(key, new JavaValue<>(reference));
     }
 
     @Override public DataObject without(String key) {
@@ -148,22 +164,18 @@ public final class DataObject implements org.blackhuhu.commandsystem.api.DataObj
     }
 
     private static Value copyField(Value field, IdentityHashMap<Object, Object> copies) {
-        if (copies.get(field) instanceof Value existing) return existing;
-        if (copies.containsKey(field)) throw new IllegalArgumentException("字段存在循环引用");
-        copies.put(field, null);
-        Value result;
-        if (field instanceof LocalValue<?> local) {
-            result = new LocalValue<>(local.value());
-        } else if (field instanceof DataValue data) {
-            Object content = data.content();
-            if (content instanceof DataObject child) content = copy(child, copies);
-            else if (content instanceof List<?> items)
-                content = items.stream().map(item -> copyField((Value) item, copies)).toList();
-            result = new DataValue(data.type(), content);
-        } else {
-            throw new IllegalArgumentException("无法隔离外部字段");
+        ValueNode source = ValueNode.source(field);
+        if (copies.get(source) instanceof Value existing) return existing;
+        if (copies.containsKey(source)) throw new IllegalArgumentException("字段存在循环引用");
+        copies.put(source, null);
+        Object container = null;
+        if (DataTypes.OBJECT.equals(source.type())) {
+            container = copy((DataObject) source.structure(), copies);
+        } else if (DataTypes.LIST.equals(source.type())) {
+            container = ((List<?>) source.structure()).stream().map(item -> copyField((Value) item, copies)).toList();
         }
-        copies.put(field, result);
+        Value result = source.fresh(container);
+        copies.put(source, result);
         return result;
     }
 
