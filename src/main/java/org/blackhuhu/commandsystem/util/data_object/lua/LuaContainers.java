@@ -3,8 +3,8 @@ package org.blackhuhu.commandsystem.util.data_object.lua;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.DataValue;
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.auto_register.data_object_type_register.BuiltinCodecs;
-import org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry;
 import org.squiddev.cobalt.*;
 
 import java.util.ArrayList;
@@ -15,9 +15,10 @@ import static org.blackhuhu.commandsystem.util.data_object.DataTypes.*;
 
 /** 只处理对象和从 1 开始的连续列表。标量由各自的 Lua 编解码器负责。 */
 public final class LuaContainers {
-    private final DataCodecRegistry registry;
+    private final DataObjectCodec codec;
+    private int remaining;
 
-    public LuaContainers(DataCodecRegistry registry) { this.registry = registry; }
+    public LuaContainers(DataObjectCodec codec) { this.codec = codec; }
 
     public Object read(DataType type, LuaValue value) {
         if (!(value instanceof LuaTable table)) throw new IllegalArgumentException("需要 Lua 表 " + type);
@@ -39,7 +40,7 @@ public final class LuaContainers {
                     fields.put(name, element(entry.arg(2)));
                 }
             }
-            if (OBJECT.equals(type)) return registry.codec().fromMap(fields);
+            if (OBJECT.equals(type)) return codec.fromMap(fields);
             for (int i = 1; i <= count; i++) {
                 var item = table.rawget(i);
                 if (item.isNil()) throw new IllegalArgumentException("列表下标不连续 " + i);
@@ -60,16 +61,22 @@ public final class LuaContainers {
             case LuaTable table -> table.rawget(1).isNil() ? OBJECT : LIST;
             default -> throw new IllegalArgumentException("无法推断 Lua 类型 " + value.typeName());
         };
-        return registry.fromLua(type, value);
+        return codec.fromLua(type, value);
     }
 
     public LuaValue write(Object structure) {
+        remaining = codec.limits().elements();
+        return write(structure, 1);
+    }
+
+    private LuaValue write(Object structure, int depth) {
+        if (depth > codec.limits().depth()) throw new IllegalArgumentException("Lua 表过深或存在循环引用");
         var table = new LuaTable();
         if (structure instanceof DataObject object) {
             object.values().forEach((key, field) -> {
                 if (field instanceof DataValue data) {
                     try {
-                        table.rawset(LuaString.valueOf(BuiltinCodecs.utf8(key)), convert(data, key));
+                        table.rawset(LuaString.valueOf(BuiltinCodecs.utf8(key)), convert(data, key, depth));
                     } catch (LuaError error) {
                         throw new IllegalArgumentException("无法写入 Lua 字段 " + key, error);
                     }
@@ -78,16 +85,19 @@ public final class LuaContainers {
         } else {
             int index = 1;
             for (Object item : (List<?>) structure) {
-                table.rawset(index, convert((DataValue) item, "[" + index + "]"));
+                table.rawset(index, convert((DataValue) item, "[" + index + "]", depth));
                 index++;
             }
         }
         return table;
     }
 
-    private LuaValue convert(DataValue value, String path) {
+    private LuaValue convert(DataValue value, String path, int depth) {
         try {
-            return registry.ownerOf(value).toLua(value);
+            if (--remaining < 0) throw new IllegalArgumentException("Lua 表元素超限");
+            if (OBJECT.equals(value.type())) return write(codec.toJava(value, DataObject.class), depth + 1);
+            if (LIST.equals(value.type())) return write(codec.toJava(value, List.class), depth + 1);
+            return codec.toLua(value);
         } catch (IllegalArgumentException error) {
             throw new IllegalArgumentException(path + " → Lua " + error.getMessage(), error);
         }

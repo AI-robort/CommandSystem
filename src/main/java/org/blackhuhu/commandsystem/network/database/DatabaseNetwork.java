@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.network.database;
 
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.api.distmarker.Dist;
@@ -19,17 +20,10 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.blackhuhu.commandsystem.Commandsystem;
-import org.blackhuhu.commandsystem.network.command.CommandConnection;
-import org.blackhuhu.commandsystem.network.command.CommandPayload;
-import net.minecraft.network.protocol.PacketFlow;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry;
-import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
-import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
-import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
-import org.blackhuhu.commandsystem.register_list.GuiMethodRegister;
 import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.backend.ServerBackend;
 import org.blackhuhu.commandsystem.database.client.ClientDatabaseRegistryImpl;
@@ -37,6 +31,12 @@ import org.blackhuhu.commandsystem.database.server.AccountSavedData;
 import org.blackhuhu.commandsystem.database.server.DatabaseSession;
 import org.blackhuhu.commandsystem.database.server.ServerDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.gui_vm.GuiRegistryImpl;
+import org.blackhuhu.commandsystem.network.command.CommandConnection;
+import org.blackhuhu.commandsystem.network.command.CommandPayload;
+import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.register_list.DatabaseMethodRegister;
+import org.blackhuhu.commandsystem.register_list.GuiMethodRegister;
 import org.blackhuhu.commandsystem.util.Side;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -167,7 +167,7 @@ public final class DatabaseNetwork {
             database = AccountSavedData.open(server.overworld(), objects);
             DatabaseMethodRegister.installDatabase(Side.SERVER, database);
             try {
-                DataObject initial = objects.builder().build();
+                DataObject initial = new org.blackhuhu.commandsystem.util.data_object.DataObject();
                 database.init(initial);
                 backend = new ServerBackend(objects, () -> Side.SERVER,
                         () -> { throw new SecurityException("服务端指令需要原调用账号"); });
@@ -245,15 +245,15 @@ public final class DatabaseNetwork {
             database = new ClientDatabaseRegistryImpl(objects, this::send);
             DatabaseMethodRegister.installDatabase(Side.CLIENT, database);
             try {
-                database.init(objects.builder().build());
+                database.init(new org.blackhuhu.commandsystem.util.data_object.DataObject());
                 backend = new BackendRegistryImpl(Side.CLIENT, objects, () -> Side.CLIENT,
                         () -> { throw new SecurityException("客户端不能注入服务端数据库"); });
                 try {
                     BackendMethodRegister.installBackend(Side.CLIENT, backend);
                     backend.attachLocal(database, net.minecraft.client.Minecraft.getInstance());
-                    backend.init(objects.builder().build());
+                    backend.init(new org.blackhuhu.commandsystem.util.data_object.DataObject());
                     gui = GuiMethodRegister.createGui(backend);
-                    gui.init(objects.builder().build());
+                    gui.init(new org.blackhuhu.commandsystem.util.data_object.DataObject());
                 } catch (RuntimeException | Error failure) {
                     backend.saveOnRelease();
                     throw failure;

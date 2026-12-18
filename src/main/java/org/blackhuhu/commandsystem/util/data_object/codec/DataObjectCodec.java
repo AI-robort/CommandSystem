@@ -10,8 +10,14 @@ import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.data.LocalValue;
 import org.blackhuhu.commandsystem.api.data.Value;
-import org.blackhuhu.commandsystem.util.data_object.Builder;
+import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
+import org.blackhuhu.commandsystem.util.data_object.binary.BinarySnapshot;
+import org.blackhuhu.commandsystem.util.data_object.java.JavaContainers;
+import org.blackhuhu.commandsystem.util.data_object.lua.LuaContainers;
+import org.blackhuhu.commandsystem.util.data_object.lua.LuaSnapshot;
+import org.squiddev.cobalt.Constants;
+import org.squiddev.cobalt.LuaValue;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -19,16 +25,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * 格式 1 使用大端序。对象头为 int 版本、两个 long 构成的 UUID 和 int 字段数。
+ * 格式 1 使用大端序。对象头为 int 版本、旧修订号占用的 16 字节保留区和 int 字段数。
  * 字段依次为 UTF-8 键、类型标识、int 类型版本和内容。字符串及内容均以 int 字节数开头。
  * 列表以 int 元素数开头，元素沿用字段格式，省略键。每次读写独享一份整树额度。
  */
 public final class DataObjectCodec implements org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec {
+    public static final Limits DEFAULT_LIMITS = new Limits(16 << 20, 16_384, 1024, 8 << 20, 64, 100_000);
+
     private final DataCodecRegistry registry;
     private final Limits limits;
     private final Codec<DataObject> structured;
@@ -39,28 +46,137 @@ public final class DataObjectCodec implements org.blackhuhu.commandsystem.api.da
             throw new IllegalArgumentException("所有数据限额必须为正数");
         }
         this.registry = Objects.requireNonNull(registry);
+        registry.requireFrozen();
         this.limits = limits;
         this.structured = StructuredDataCodec.create(this);
-        registry.bind(this);
-    }
-
-    @Override public DataCodecRegistry registry() {
-        return registry;
     }
 
     @Override public Limits limits() { return limits; }
     @Override public int formatVersion() { return 1; }
     @Override public Codec<DataObject> structured() { return structured; }
-    @Override public DataObject.Builder builder() { return new Builder(this); }
 
-    @Override
-    public DataObject fromMap(Map<String, ?> fields) {
-        return builder().putAll(fields).build();
+    @Override public DataObject fromMap(Map<String, ?> fields) {
+        return new JavaContainers(this, registry).fromMap(fields);
     }
 
-    @Override
-    public DataObject fromPaths(Map<String, ?> fields) {
-        return builder().putPaths(fields).build();
+    @Override public DataValue fromJava(Object value) {
+        if (value == null) return fromBytes(DataTypes.NULL, new byte[0]);
+        if (value instanceof DataValue field) return requireData(field);
+        var type = registry.inferJavaType(value).orElseThrow(() ->
+                new IllegalArgumentException("无法推断唯一的数据类型 " + value.getClass().getName()));
+        return fromJava(type, value);
+    }
+
+    @Override public DataValue fromJava(DataType type, Object value) {
+        DataCodecRegistry.checkType(type);
+        if (value == null || value instanceof Value || DataTypes.NULL.equals(type))
+            throw new IllegalArgumentException("非法 Java 数据");
+        if (DataTypes.structural(type)) return new JavaContainers(this, registry).convert(type, value);
+        try {
+            return fromBytes(type, encodeJava(registry.javaCodec(type), value));
+        } catch (RuntimeException error) {
+            throw conversion(type, "Java → 二进制", error);
+        }
+    }
+
+    @Override public DataValue fromBytes(DataType type, byte[] bytes) {
+        DataCodecRegistry.checkType(type);
+        if (bytes == null || bytes.length > limits.valueBytes() || DataTypes.NULL.equals(type) && bytes.length != 0)
+            throw new IllegalArgumentException("字段长度非法 " + type);
+        Object source;
+        if (DataTypes.OBJECT.equals(type)) source = decode(bytes);
+        else if (DataTypes.LIST.equals(type)) source = decodeList(bytes);
+        else source = new BinarySnapshot(bytes, limits.valueBytes());
+        return new org.blackhuhu.commandsystem.util.data_object.DataValue(type, source);
+    }
+
+    @Override public DataValue fromLua(DataType type, LuaValue value) {
+        DataCodecRegistry.checkType(type);
+        if (value == null || value.isNil() != DataTypes.NULL.equals(type))
+            throw new IllegalArgumentException("Lua 类型冲突 " + type);
+        var snapshot = new LuaSnapshot(value, limits);
+        if (value.isNil()) return fromJava(null);
+        Object source = DataTypes.structural(type) ? new LuaContainers(this).read(type, snapshot.copy()) : snapshot;
+        return new org.blackhuhu.commandsystem.util.data_object.DataValue(type, source);
+    }
+
+    private static org.blackhuhu.commandsystem.util.data_object.DataValue requireData(Value field) {
+        if (field instanceof org.blackhuhu.commandsystem.util.data_object.DataValue data) return data;
+        throw new IllegalArgumentException("需要可传输的数据字段");
+    }
+
+    @Override public <J> J toJava(Value field, Class<J> expectedType) {
+        if (field instanceof LocalValue<?> local) {
+            Object reference = local.value();
+            if (!expectedType.isInstance(reference)) throw new IllegalArgumentException("本地引用类型不符");
+            return expectedType.cast(reference);
+        }
+        var data = requireData(field);
+        if (data.isNull()) throw new IllegalArgumentException("显式空值不能转换为 Java 数据");
+        var type = data.type();
+        if (DataTypes.structural(type)) return coerce(expectedType, data.content());
+        try {
+            var decoder = registry.javaCodec(type);
+            return coerce(expectedType, decoder.javaType().cast(decoder.decodeJava(toBytes(data))));
+        } catch (RuntimeException error) {
+            throw conversion(type, "二进制 → Java", error);
+        }
+    }
+
+    @Override public LuaValue toLua(Value field) {
+        var data = requireData(field);
+        if (data.isNull()) return Constants.NIL;
+        Object content = data.content();
+        if (content instanceof LuaSnapshot lua) return lua.copy();
+        var type = data.type();
+        try {
+            LuaValue result = DataTypes.structural(type) ? new LuaContainers(this).write(content)
+                    : registry.luaCodec(type).decodeLua(binaryCopy((BinarySnapshot) content));
+            if (result == null || result.isNil()) throw new IllegalArgumentException("缺少 Lua 数据");
+            return new LuaSnapshot(result, limits).copy();
+        } catch (RuntimeException error) {
+            throw conversion(type, "数据 → Lua", error);
+        }
+    }
+
+    @Override public byte[] toBytes(Value field) {
+        var data = requireData(field);
+        var type = data.type();
+        // 同一字段可从二进制切换到 Lua 表示，本次转换只读取一次内容。
+        Object content = data.content();
+        if (content instanceof BinarySnapshot bytes) return binaryCopy(bytes);
+        if (content instanceof LuaSnapshot lua) {
+            try {
+                byte[] encoded = registry.luaCodec(type).encodeLua(lua.copy());
+                if (encoded == null || encoded.length > limits.valueBytes())
+                    throw new IllegalArgumentException("字段字节超限或为空");
+                return encoded.clone();
+            } catch (RuntimeException error) {
+                throw conversion(type, "Lua → 二进制", error);
+            }
+        }
+        return write(limits.valueBytes(), out -> new Traversal().writeContainer(out, content, 1));
+    }
+
+    private byte[] binaryCopy(BinarySnapshot bytes) {
+        if (bytes.size() > limits.valueBytes()) throw new IllegalArgumentException("字段字节超限");
+        return bytes.copy();
+    }
+
+    private static IllegalArgumentException conversion(DataType type, String target, RuntimeException error) {
+        return new IllegalArgumentException(type + " " + target + " 转换失败，" + error.getMessage(), error);
+    }
+
+    private static <T> byte[] encodeJava(JavaDataCodec<T> codec, Object value) {
+        return codec.encodeJava(coerce(codec.javaType(), value));
+    }
+
+    private static <T> T coerce(Class<T> type, Object value) {
+        if (type == Long.class && (value instanceof Byte || value instanceof Short || value instanceof Integer))
+            value = ((Number) value).longValue();
+        else if (type == Double.class && value instanceof Float f) value = f.doubleValue();
+        if (!type.isInstance(value)) throw new IllegalArgumentException("Java 类型不匹配 " + type);
+        return type.cast(value);
     }
 
     public void key(String name) {
@@ -70,23 +186,12 @@ public final class DataObjectCodec implements org.blackhuhu.commandsystem.api.da
         }
     }
 
-    /** 构建时只检查结构，不强制生成业务值的字节。 */
-    public void validate(Map<String, Value> fields) {
-        if (fields.size() > limits.fields()) throw new IllegalArgumentException("对象字段数超限");
-        fields.keySet().forEach(this::key);
-        new Traversal().writeFields(null, fields, 1);
-    }
-
     @Override
     public byte[] encode(DataObject object) {
         if (object == null) {
             throw new IllegalArgumentException("对象不能为空");
         }
         return write(limits.objectBytes(), out -> new Traversal().writeObject(out, object, 1));
-    }
-
-    byte[] encodeList(List<DataValue> list) {
-        return write(limits.valueBytes(), out -> new Traversal().writeList(out, list, 1));
     }
 
     private static byte[] write(int limit, Consumer<ByteBuf> writer) {
@@ -106,7 +211,7 @@ public final class DataObjectCodec implements org.blackhuhu.commandsystem.api.da
         return read(bytes, limits.objectBytes(), in -> new Traversal().readObject(in, 1));
     }
 
-    List<DataValue> decodeList(byte[] bytes) {
+    private List<DataValue> decodeList(byte[] bytes) {
         return read(bytes, limits.valueBytes(), in -> new Traversal().readList(in, 1));
     }
 
@@ -167,10 +272,19 @@ public final class DataObjectCodec implements org.blackhuhu.commandsystem.api.da
 
         /** 父容器已计算字段或列表项本身。复用整棵子树时还需扣除内部的字段和列表项。 */
         public void embedded(DataValue value, int depth) {
-            if (DataTypes.OBJECT.equals(value.type())) {
-                writeObject(null, registry.object(value), depth);
-            } else if (DataTypes.LIST.equals(value.type())) {
-                writeList(null, registry.list(value), depth);
+            if (DataTypes.OBJECT.equals(value.type()) || DataTypes.LIST.equals(value.type()))
+                writeContainer(null, requireData(value).content(), depth);
+        }
+
+        @SuppressWarnings("unchecked")
+        private void writeContainer(ByteBuf out, Object content, int depth) {
+            int start = out == null ? 0 : out.writerIndex();
+            if (content instanceof DataObject object) {
+                writeObject(out, object, depth);
+                if (out != null && out.writerIndex() - start > limits.objectBytes())
+                    throw new IllegalArgumentException("对象长度超限");
+            } else {
+                writeList(out, (List<DataValue>) content, depth);
             }
         }
 
@@ -187,14 +301,8 @@ public final class DataObjectCodec implements org.blackhuhu.commandsystem.api.da
                 }
                 fields = canonical;
             }
-            if (out != null) {
-                UUID revision = object.revision();
-                if (revision == null) {
-                    throw new IllegalArgumentException("对象缺少快照标识");
-                }
-                out.writeInt(formatVersion()).writeLong(revision.getMostSignificantBits())
-                        .writeLong(revision.getLeastSignificantBits());
-            }
+            // 保留格式 1 的对象头布局。旧修订号不再参与数据读取。
+            if (out != null) out.writeInt(formatVersion()).writeZero(16);
             writeFields(out, fields, depth);
         }
 
@@ -243,23 +351,28 @@ public final class DataObjectCodec implements org.blackhuhu.commandsystem.api.da
             DataCodecRegistry.checkType(type);
             writeText(out, type.id());
             out.writeInt(type.version());
-            // 同一份子容器字节可在多个对象间复用，仍按目标协议核对累计深度和元素数。
+            // 在同一缓冲区内写完整棵树，回填长度，避免为每个子对象单独编码。
+            int sizeAt = out.writerIndex();
+            out.writeInt(0);
+            int start = out.writerIndex();
             if (DataTypes.OBJECT.equals(type) || DataTypes.LIST.equals(type)) {
-                embedded(value, depth + 1);
+                writeContainer(out, requireData(value).content(), depth + 1);
+            } else {
+                byte[] bytes = toBytes(value);
+                if (DataTypes.NULL.equals(type) && bytes.length != 0)
+                    throw new IllegalArgumentException("显式空值不能携带内容");
+                out.writeBytes(bytes);
             }
-            byte[] bytes = value.bytes();
-            if (bytes.length > limits.valueBytes() || DataTypes.NULL.equals(type) && bytes.length != 0
-                    || DataTypes.OBJECT.equals(type) && bytes.length > limits.objectBytes()) {
-                throw new IllegalArgumentException("字段长度非法");
-            }
-            out.writeInt(bytes.length).writeBytes(bytes);
+            int size = out.writerIndex() - start;
+            if (size > limits.valueBytes()) throw new IllegalArgumentException("字段长度超限");
+            out.setInt(sizeAt, size);
         }
 
         private DataObject readObject(ByteBuf in, int depth) {
             if (in.readableBytes() > limits.objectBytes() || in.readInt() != formatVersion()) {
                 throw new IllegalArgumentException("对象过大或不支持的对象格式版本");
             }
-            UUID revision = new UUID(in.readLong(), in.readLong());
+            in.skipBytes(16);
             int count = in.readInt();
             consume(count, depth, true);
             Map<String, Value> fields = new LinkedHashMap<>();
@@ -270,7 +383,7 @@ public final class DataObjectCodec implements org.blackhuhu.commandsystem.api.da
                 }
                 fields.put(key, readValue(in, depth));
             }
-            return new org.blackhuhu.commandsystem.util.data_object.DataObject(DataObjectCodec.this, revision, fields);
+            return new org.blackhuhu.commandsystem.util.data_object.DataObject(fields);
         }
 
         private List<DataValue> readList(ByteBuf in, int depth) {
@@ -291,12 +404,12 @@ public final class DataObjectCodec implements org.blackhuhu.commandsystem.api.da
             if (DataTypes.OBJECT.equals(type) || DataTypes.LIST.equals(type)) {
                 Object parsed = DataTypes.OBJECT.equals(type) ? readObject(body, depth + 1) : readList(body, depth + 1);
                 requireEnd(body);
-                return registry.container(type, ByteBufUtil.getBytes(body, 0, body.capacity()), parsed);
+                return new org.blackhuhu.commandsystem.util.data_object.DataValue(type, parsed);
             }
             if (DataTypes.NULL.equals(type) && body.isReadable()) {
                 throw new IllegalArgumentException("显式空值不能携带内容");
             }
-            return registry.fromBytes(type, ByteBufUtil.getBytes(body));
+            return fromBytes(type, ByteBufUtil.getBytes(body));
         }
     }
 }

@@ -41,7 +41,7 @@ public final class AccountSavedData extends SavedData {
 
     ServerDatabaseRegistryImpl database() {
         if (database == null) {
-            var restored = new ServerDatabaseRegistryImpl();
+            var restored = new ServerDatabaseRegistryImpl(objects);
             if (pending != null) restore(pending, restored);
             database = restored;
             pending = null;
@@ -68,7 +68,7 @@ public final class AccountSavedData extends SavedData {
                 if ("id".equals(key) || "snapshot".equals(key) || "selected".equals(key)) continue;
                 extensions.computeIfAbsent(id, ignored -> new CompoundTag()).put(key, entry.get(key).copy());
             }
-            UUID player = account.get(PLAYER_ID, UUID.class);
+            UUID player = account.get(PLAYER_ID, objects, UUID.class);
             players.add(player);
             if (entry.getBoolean("selected") && selected.put(player, id) != null) {
                 throw new IllegalArgumentException("存档存在重复玩家绑定 " + player);
@@ -92,7 +92,7 @@ public final class AccountSavedData extends SavedData {
             var entry = extra == null ? new CompoundTag() : extra.copy();
             entry.putUUID("id", id);
             entry.putByteArray("snapshot", objects.encode(account));
-            entry.putBoolean("selected", index.players().get(account.get(PLAYER_ID, UUID.class)) == account);
+            entry.putBoolean("selected", index.players().get(account.get(PLAYER_ID, objects, UUID.class)) == account);
             entries.add(entry);
         });
         tag.putInt("format", FORMAT);

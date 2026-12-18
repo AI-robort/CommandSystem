@@ -11,6 +11,7 @@ public final class BinarySnapshot {
         bytes = input.clone();
     }
 
+    public int size() { return bytes.length; }
     public byte[] copy() { return bytes.clone(); }
 
     @Override public boolean equals(Object other) {

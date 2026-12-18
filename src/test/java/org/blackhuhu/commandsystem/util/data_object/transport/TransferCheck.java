@@ -25,7 +25,7 @@ public final class TransferCheck {
         AtomicLong clock = new AtomicLong();
         try (var single = new DataObjectTransfer(codec, new Limits(total, 1, 1, total, 10))) {
             Part part = split(single, object).getFirst();
-            check(part.count() == 1 && single.accept(part).orElseThrow().revision().equals(object.revision()));
+            check(part.count() == 1 && single.accept(part).orElseThrow().equals(object.without("ref")));
         }
 
         var receiver = new DataObjectTransfer(codec, limits, clock::get);
@@ -47,7 +47,7 @@ public final class TransferCheck {
                 check(receiver.accept(parts.get(i)).isEmpty());
             }
             DataObject restored = receiver.accept(first).orElseThrow();
-            check(restored.revision().equals(object.revision()) && restored.getString("name").equals("分段测试"));
+            check(restored.get("name", codec, String.class).equals("分段测试"));
             check(restored.get("ref").isEmpty());
             check(otherConnection.accept(second).isEmpty());
         }
@@ -58,7 +58,7 @@ public final class TransferCheck {
         invalid(() -> receiver.accept(other)); // 已为第一条传输预留全部字节
         receiver.accept(second);
         receiver.accept(parts.get(2));
-        check(receiver.accept(parts.getLast()).orElseThrow().revision().equals(object.revision()));
+        check(receiver.accept(parts.getLast()).orElseThrow().equals(object.without("ref")));
 
         for (Part bad : List.of(first, new Input(id, -1, 4, total, second.bytes()),
                 new Input(id, 4, 4, total, second.bytes()), new Input(id, 1, 4, total - 1, second.bytes()),

@@ -41,7 +41,9 @@ try (DataHandle handle = database.open(identity, "entity:selection", request)) {
 
 ## 监听与关闭
 
-需要持续观察时，由调用方在整个监听期间持有句柄和 [DirtyMarkTransfer](../DirtyMarkTransfer.java)。例如页面打开后订阅位置桥，`scheduleRefresh` 只安排后续刷新。
+**读取结果不保证始终有效。** 读取桥负责在读取目标数据时登记监听，数据源确认变更已提交并释放写锁后置脏。桥应将登记和首次读取放在同一读临界区，避免漏掉首次交付期间的变化。使用 [DirtyListeners](../../../database/DirtyListeners.java) 时，在读取桥中调用 `listeners.add(dirty)`，在对应数据源的发布回调中调用 `listeners.markDirty()`。只把字段放进 `DataObject` 不会触发通知。
+
+调用方在整个监听期间持有句柄、原请求和 [DirtyMarkTransfer](../DirtyMarkTransfer.java)。例如页面打开后订阅位置桥，`scheduleRefresh` 只安排后续刷新。
 
 ```java
 DataHandle handle = database.open(identity, "entity:selection", request);
@@ -49,7 +51,16 @@ DirtyMarkTransfer dirty = new DirtyMarkTransfer(this::scheduleRefresh);
 DataObject positions = handle.call("entity:position", query, dirty);
 ```
 
-- 首次调用立即返回业务数据。变更提交后，标记从净变脏时通知一次。刷新时由调用方先用 `dirty.markClean()` 取出脏状态，再用原句柄、请求和标记重新调用。刷新期间的新变更保留到下一轮。
+刷新时重新调用桥。丢弃旧字段引用和已经解码的值，从新结果读出需要的字段。
+
+```java
+if (dirty.markClean()) {
+    positions = handle.call("entity:position", query, dirty);
+    // 用新结果更新界面及其缓存。
+}
+```
+
+- 标记从净变脏时通知一次。先置净再取数据，刷新期间的新通知留给下一轮。刷新失败时不要把旧值当作最新结果。权限失效时停止使用旧结果，临时失败时按需重新安排刷新。
 - 两参数调用和第三个参数传 `null` 都只执行一次，不改变已有监听。对普通桥传非空标记会在调用前抛出 `UnsupportedOperationException`，避免重放移动订单。
 - 页面或会话关闭时调用 `handle.close()`，自动解除此句柄所有桥的监听，包括仍在登记的项。迟到的通知和结果不能恢复订阅。关闭不影响其他句柄，也不会替调用方置净。
 
@@ -57,15 +68,15 @@ DataObject positions = handle.call("entity:position", query, dirty);
 
 ## 快照与写入
 
-调用方取得的 `DataObject` 保持读取时的数据。即使使用 `with` 构造另一个快照，存储中的数据也不会变化。调用方通过原句柄调用获授权的写桥，桥检查权限、字段和业务约束。下面的 `cell` 是桥已获准操作的 `BridgeValue`，`speed` 已通过校验。
+调用方可以用 `put` 写入已交付的 `DataObject`，持有同一实例的其他代码会看到变化。桥独立保存授权范围和事务基线，`put` 不会自动提交业务更新或触发置脏。调用方通过原句柄调用获授权的写桥，桥检查权限、字段和业务约束。下面的 `cell` 是桥已获准操作的 `BridgeValue`，`codec` 是共享编解码器，`speed` 已通过校验。
 
 ```java
-var current = cell.get();
-var next = current.with("speed", speed);
+var next = cell.get();
+next.put("speed", codec.fromJava(speed));
 cell.set(next);
 ```
 
-`set` 只暂存新快照。事务提交成功后才发布并置脏，失败则保留原值。监听者通过句柄重新读取。独立读取和监听桥均不能暂存修改。
+`get` 返回当前视图的独立数据，`set` 暂存调用时的内容。事务提交成功后才发布并置脏，失败则保留原值。监听者通过句柄重新读取。独立读取和监听桥均不能暂存修改。
 
 ## 存储开发注意事项
 

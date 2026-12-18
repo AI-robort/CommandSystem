@@ -48,8 +48,8 @@ public final class DatabasePayloadCheck {
                     buffer.release();
                 }
             }
-            check(received != null && received.revision().equals(object.revision()));
-            check(text.equals(received.getString("body")));
+            check(received != null && received.values().equals(object.values()));
+            check(text.equals(received.get("body", receiver, String.class)));
         }
     }
 

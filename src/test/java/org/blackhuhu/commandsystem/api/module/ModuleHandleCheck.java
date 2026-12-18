@@ -1,8 +1,9 @@
 package org.blackhuhu.commandsystem.api.module;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.module.ModuleChain;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** 直接使用项目的无参工厂、DataObject 与 NeoForge Lazy，无需启动客户端。 */
 public final class ModuleHandleCheck {
+    private static final DataObjectCodec CODEC = DataObjectTypeRegister.builtins().create();
     private static final AtomicInteger constructions = new AtomicInteger();
 
     private static class Probe implements Module {
@@ -29,7 +31,7 @@ public final class ModuleHandleCheck {
 
         @Override public void init(DataObject data) {
             initCalls++;
-            if (data.get("name").isPresent() && data.getString("name").equals("fail")) {
+            if (data.get("name").isPresent() && data.get("name", CODEC, String.class).equals("fail")) {
                 throw new IllegalArgumentException("拒绝初始化");
             }
             this.data = data;
@@ -50,10 +52,9 @@ public final class ModuleHandleCheck {
     }
 
     public static void main(String[] args) throws Exception {
-        var codec = DataObjectTypeRegister.builtins().create();
-        var first = codec.fromMap(Map.of("name", "first"));
-        var second = codec.fromMap(Map.of("name", "second"));
-        var failed = codec.fromMap(Map.of("name", "fail"));
+        var first = CODEC.fromMap(Map.of("name", "first"));
+        var second = CODEC.fromMap(Map.of("name", "second"));
+        var failed = CODEC.fromMap(Map.of("name", "fail"));
         var handle = new ModuleHandle<>(Probe.class);
         check(handle.type() == Probe.class && !handle.release(), "未加载时不应释放");
         check(constructions.get() == 0, "登记、类型检查或释放意外触发构造");
@@ -112,7 +113,7 @@ public final class ModuleHandleCheck {
 
         @Override public void init(DataObject data) {
             super.init(data);
-            name = data.getString("name");
+            name = data.get("name", CODEC, String.class);
             events.add("init " + name);
         }
 
@@ -138,7 +139,7 @@ public final class ModuleHandleCheck {
     private static void chain(DataObject first, DataObject second, DataObject failed) {
         var root = new Node(null, first);
         var branch = new Node(root, second);
-        var leaf = new Node(branch, first.with("name", "leaf"));
+        var leaf = new Node(branch, first.with("name", CODEC.fromJava("leaf")));
         new Node(root, failed);
         var work = new CompletableFuture<Void>();
         var waiting = leaf.call(work);

@@ -24,19 +24,21 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 
-/** 共享扫描到的构造声明。逻辑端装配时才创建各自的 Lazy，首次转换才执行构造器。 */
+/** 统一登记协议类型。只在首次使用某种转换时创建胜出的转换器。 */
 public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegistryHandler {
     private static final DataObjectTypeRegister SCANNED = new DataObjectTypeRegister();
+
+    private static final Lazy<DataObjectCodec> SHARED = Lazy.of(SCANNED::create);
 
     static void onScan(ModFileScanData.AnnotationData data, Dist dist, String modId, String version)
             throws ClassNotFoundException {
         SCANNED.register(data, dist, modId, version);
     }
 
-    /** 各逻辑端按扫描结果创建各自的编解码器。 */
+    /** 游戏内的客户端和集成服务端共用同一份已发布的编解码器。 */
     public static DataObjectCodec createDataObjects() {
         if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
-        return SCANNED.create();
+        return SHARED.get();
     }
 
     private record Declaration(Class<?> javaType, boolean isDefault, Supplier<?> factory) {}
@@ -100,13 +102,12 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
     }
 
     public DataObjectCodec create() {
-        return create(DataCodecRegistry.DEFAULT_LIMITS);
+        return create(DataObjectCodec.DEFAULT_LIMITS);
     }
 
-    /** 每次构建一份独立索引。 */
+    /** 独立工具和测试可按指定限额装配，不改变游戏的共享索引。 */
     public DataObjectCodec create(DataObjectCodec.Limits limits) {
         var registry = new DataCodecRegistry();
-        var codec = new DataObjectCodec(registry, limits);
         javaEntries.forEach((key, entry) -> {
             var definition = entry.declaration();
             registry.registerLazyJava(key, definition.javaType(), Lazy.of(() -> (JavaDataCodec<?>) definition.factory().get()));
@@ -115,6 +116,6 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
         luaEntries.forEach((key, entry) ->
                 registry.registerLazyLua(key, Lazy.of(() -> (LuaDataCodec) entry.declaration().get())));
         registry.freeze();
-        return codec;
+        return new DataObjectCodec(registry, limits);
     }
 }

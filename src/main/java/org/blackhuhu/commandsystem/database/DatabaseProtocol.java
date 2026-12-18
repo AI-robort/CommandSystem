@@ -3,6 +3,8 @@ package org.blackhuhu.commandsystem.database;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -18,16 +20,22 @@ public final class DatabaseProtocol {
     public record Versions(long epoch) {}
 
     public record Tag(UUID account, long epoch) {
-        public DataObject.Builder message(DataObjectCodec objects, String op) {
-            var builder = objects.builder().put("op", op).put("epoch", epoch);
-            if (account != null) builder.put("accountId", account);
-            return builder;
+        public DataObject message(DataObjectCodec objects, String op, Map<String, ?> fields) {
+            var data = new LinkedHashMap<String, Object>();
+            data.put("op", op);
+            data.put("epoch", epoch);
+            if (account != null) data.put("accountId", account);
+            fields.forEach((key, value) -> {
+                if (data.containsKey(key)) throw new IllegalArgumentException("重复的消息字段 " + key);
+                data.put(key, value);
+            });
+            return objects.fromMap(data);
         }
 
-        public static Tag from(DataObject message) {
-            long epoch = message.getLong("epoch");
+        public static Tag from(DataObject message, DataObjectCodec objects) {
+            long epoch = message.get("epoch", objects, Long.class);
             if (epoch < 0) throw new IllegalArgumentException("无效的绑定版本");
-            return new Tag(epoch == 0 ? null : message.get("accountId", UUID.class), epoch);
+            return new Tag(epoch == 0 ? null : message.get("accountId", objects, UUID.class), epoch);
         }
     }
 }

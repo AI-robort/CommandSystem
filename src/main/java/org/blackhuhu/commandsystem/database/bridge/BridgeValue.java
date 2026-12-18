@@ -1,7 +1,6 @@
 package org.blackhuhu.commandsystem.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -19,26 +18,32 @@ public final class BridgeValue {
     private final Runnable published;
 
     public BridgeValue(DataObject initial, Consumer<DataObject> install, Runnable published) {
-        this.current = new Published(DataObjectContents.readOnly(initial));
+        this.current = new Published(snapshot(initial));
         this.install = Objects.requireNonNull(install);
         this.published = Objects.requireNonNull(published);
     }
 
+    static DataObject snapshot(DataObject data) {
+        if (!(data instanceof org.blackhuhu.commandsystem.util.data_object.DataObject))
+            throw new IllegalArgumentException("桥调用需要受管的数据对象");
+        return org.blackhuhu.commandsystem.util.data_object.DataObject.copyOf(data);
+    }
+
     public DataObject get() {
-        return BridgeTransaction.activeBridge().read(this);
+        return snapshot(BridgeTransaction.activeBridge().read(this));
     }
 
     public void set(DataObject next) {
-        BridgeTransaction.activeBridge().stage(this, DataObjectContents.readOnly(next));
+        BridgeTransaction.activeBridge().stage(this, snapshot(next));
     }
 
-    public DataObject committed() { return current.data(); }
+    public DataObject committed() { return snapshot(current.data()); }
 
     Published current() { return current; }
 
     void apply(Published next) {
         current = next;
-        install.accept(next.data());
+        install.accept(snapshot(next.data()));
     }
 
     void notifyChange() { published.run(); }

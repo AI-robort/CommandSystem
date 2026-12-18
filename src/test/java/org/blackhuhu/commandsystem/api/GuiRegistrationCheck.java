@@ -11,9 +11,9 @@ import org.blackhuhu.commandsystem.api.gui_vm.RenderLayer;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.register_list.GuiMethodRegister;
-import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.List;
@@ -77,7 +77,7 @@ public final class GuiRegistrationCheck {
         var objects = DataObjectTypeRegister.builtins().create();
         var backend = new BackendRegistryImpl(Side.CLIENT, objects, () -> Side.CLIENT,
                 () -> { throw new AssertionError("客户端不能取得服务端账号"); });
-        var data = objects.builder().build();
+        var data = new org.blackhuhu.commandsystem.util.data_object.DataObject();
         backend.init(data);
         var bridge = new GuiMethodRegister();
         scan(bridge, Dist.CLIENT, "base", Old.class, Other.class);

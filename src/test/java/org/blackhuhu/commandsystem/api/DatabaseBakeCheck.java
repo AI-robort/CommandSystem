@@ -1,13 +1,14 @@
 package org.blackhuhu.commandsystem.api;
 
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
-import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.database.cache.CacheImpl;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 
 import java.util.ArrayList;
@@ -24,7 +25,8 @@ import java.util.function.BooleanSupplier;
 
 /** 用真实数据库和缓存检查实例烘焙。闸门分别控制计算结束与整个异步方法返回。 */
 public final class DatabaseBakeCheck {
-    private static final DataObject EMPTY = DataObjectTypeRegister.builtins().create().builder().build();
+    private static final DataObjectCodec CODEC = DataObjectTypeRegister.builtins().create();
+    private static final DataObject EMPTY = new org.blackhuhu.commandsystem.util.data_object.DataObject();
     private static final AtomicInteger CREATED = new AtomicInteger();
     private static final AtomicInteger COMPUTED = new AtomicInteger();
     private static final AtomicInteger LOADED = new AtomicInteger();
@@ -64,7 +66,7 @@ public final class DatabaseBakeCheck {
 
         DataObject identity(DataObject args) {
             check(inits.get() > 0, "读取发生在初始化前");
-            return args.with("id", id);
+            return args.with("id", CODEC.fromJava(id));
         }
 
         @Bake
@@ -152,7 +154,7 @@ public final class DatabaseBakeCheck {
             check(!end.running() && end.total() == 2 && end.completed() == 2, "计算结束未交付完整快照");
             signal.markClean();
 
-            int id = database.read("asset:id", EMPTY).toCompletableFuture().get(10, TimeUnit.SECONDS).getInt("id");
+            int id = Math.toIntExact(database.read("asset:id", EMPTY).toCompletableFuture().get(10, TimeUnit.SECONDS).get("id", CODEC, Long.class));
             check(id == 2 && CREATED.get() == 2, "只通过 read 也能重建存储");
             check(REBUILT.await(10, TimeUnit.SECONDS), "read 首次命中重建实例也必须发起烘焙");
             Storage next = (Storage) database.get("asset", Module.class).orElseThrow();
@@ -193,7 +195,7 @@ public final class DatabaseBakeCheck {
                 ids.add(pool.submit(() -> {
                     barrier.await(10, TimeUnit.SECONDS);
                     if (direct) return ((Storage) database.get("asset", Module.class).orElseThrow()).id;
-                    return database.read("asset:id", EMPTY).toCompletableFuture().get(10, TimeUnit.SECONDS).getInt("id");
+                    return Math.toIntExact(database.read("asset:id", EMPTY).toCompletableFuture().get(10, TimeUnit.SECONDS).get("id", CODEC, Long.class));
                 }));
             }
             for (var id : ids) check(id.get(10, TimeUnit.SECONDS) == 1, "并发 get/read 应返回同一个实例");

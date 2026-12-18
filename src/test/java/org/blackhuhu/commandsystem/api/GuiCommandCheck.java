@@ -4,14 +4,15 @@ import net.neoforged.api.distmarker.Dist;
 import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.Command;
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
-import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.Map;
@@ -22,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 
 /** 经 FML 扫描和指令森林验证同端注入。无需在测试 JVM 中创建 Minecraft 客户端。 */
 public final class GuiCommandCheck {
+    private static final DataObjectCodec CODEC = DataObjectTypeRegister.builtins().create();
     private static final CompletableFuture<Void> resume = new CompletableFuture<>();
     private static int calls;
 
@@ -54,7 +56,7 @@ public final class GuiCommandCheck {
         private DataObject show(RenderContext context, DataObject args) {
             check(context.hasLayer("popup"), "来源上下文已经失效");
             calls++;
-            return args.with("actual", context.guiVmId());
+            return args.with("actual", CODEC.fromJava(context.guiVmId()));
         }
 
         @Command(template = "server", side = Side.SERVER)
@@ -69,7 +71,7 @@ public final class GuiCommandCheck {
         @Command(template = "page query", side = Side.CLIENT)
         private CompletionStage<DataObject> query(RenderContext context, DataObject args, DirtyMarkTransfer dirty) {
             mark = dirty;
-            return pending.thenApply(ignored -> args.with("actual", context.guiVmId()));
+            return pending.thenApply(ignored -> args.with("actual", CODEC.fromJava(context.guiVmId())));
         }
 
         @Command(template = "page later", side = Side.CLIENT)
@@ -112,9 +114,9 @@ public final class GuiCommandCheck {
         reply(server.execute("popup show 1"), Code.UNKNOWN_COMMAND);
         reply(a.execute("server"), Code.UNKNOWN_COMMAND);
         reply(a.execute("popup show text"), Code.INVALID_ARGUMENT);
-        var first = reply(a.execute("popup show 2"), Code.SUCCESS).getObject("data");
-        check(first.getInt("actual") == 1 && first.getInt("guiVmId") == 2, "业务参数覆盖了来源界面");
-        check(reply(b.execute("page plain"), Code.SUCCESS).getObject("data").values().isEmpty(),
+        var first = reply(a.execute("popup show 2"), Code.SUCCESS).get("data", CODEC, DataObject.class);
+        check(first.get("actual", CODEC, Long.class) == 1 && first.get("guiVmId", CODEC, Long.class) == 2, "业务参数覆盖了来源界面");
+        check(reply(b.execute("page plain"), Code.SUCCESS).get("data", CODEC, DataObject.class).values().isEmpty(),
                 "普通指令的业务参数中混入了上下文");
         reply(client.execute("page plain"), Code.SUCCESS);
 
@@ -136,14 +138,15 @@ public final class GuiCommandCheck {
         check(!dirty.isDirty() && !client.watching(dirty), "关闭后仍交付原界面的查询结果或通知");
         reply(replacement.execute("page query", dirty), Code.COMMAND_DISABLED);
         var other = new DirtyMarkTransfer();
-        check(reply(b.execute("page query", other), Code.SUCCESS).getInt("data.actual") == b.id,
+        check(reply(b.execute("page query", other), Code.SUCCESS).get("data", CODEC, DataObject.class).get("actual", CODEC, Long.class) == b.id,
                 "监听没有使用原界面身份");
         Page.mark.markDirty();
         check(other.markClean() && client.watching(other), "其他界面的监听被误清理");
         reply(replacement.execute("popup show 2"), Code.SUCCESS);
         CompletableFuture.runAsync(() -> resume.complete(null)).get(5, TimeUnit.SECONDS);
-        check(reply(old, Code.SUCCESS).getString("data.code").equals("UNAVAILABLE"), "旧回调误投到复用编号的界面");
-        check(reply(current, Code.SUCCESS).getInt("data.data.actual") == 2 && calls == 3,
+        check(reply(old, Code.SUCCESS).get("data", CODEC, DataObject.class).get("code", CODEC, String.class).equals("UNAVAILABLE"), "旧回调误投到复用编号的界面");
+        var nested = reply(current, Code.SUCCESS).get("data", CODEC, DataObject.class);
+        check(nested.get("data", CODEC, DataObject.class).get("actual", CODEC, Long.class) == 2 && calls == 3,
                 "异步续调丢失来源或执行次数异常");
         reply(client.execute("popup show 1"), Code.FORBIDDEN);
         invalid(Side.CLIENT, ServerToClient.class);
@@ -156,12 +159,11 @@ public final class GuiCommandCheck {
         var bridge = new BackendMethodRegister();
         AutoRegistry.scan(VersionRegistrationCheck.read(types), Dist.CLIENT, "test",
                 Map.of(BackendMethod.class.getName(), bridge));
-        var codec = DataObjectTypeRegister.builtins().create();
         bridge.scanCommands(Command.class, Dist.CLIENT);
-        var backend = new BackendRegistryImpl(side, codec, () -> side,
+        var backend = new BackendRegistryImpl(side, CODEC, () -> side,
                 () -> { throw new AssertionError("不应请求服务端账号"); });
         bridge.install(side, backend);
-        backend.init(codec.builder().build());
+        backend.init(new org.blackhuhu.commandsystem.util.data_object.DataObject());
         return backend;
     }
 
@@ -176,7 +178,7 @@ public final class GuiCommandCheck {
 
     private static DataObject reply(CompletionStage<DataObject> stage, Code code) throws Exception {
         var reply = stage.toCompletableFuture().get(5, TimeUnit.SECONDS);
-        check(reply.getString("code").equals(code.name()), "预期 " + code + "，实际 " + reply.getString("code"));
+        check(reply.get("code", CODEC, String.class).equals(code.name()), "预期 " + code + "，实际 " + reply.get("code", CODEC, String.class));
         return reply;
     }
 

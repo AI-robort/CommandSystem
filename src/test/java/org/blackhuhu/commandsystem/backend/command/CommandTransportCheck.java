@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** 手动控制收包顺序，每条消息先通过实际的 DataObject 协议。 */
 public final class CommandTransportCheck {
     private static final DataObjectCodec OBJECTS = DataObjectTypeRegister.builtins().create();
-    private static final DataObject EMPTY = OBJECTS.builder().build();
+    private static final DataObject EMPTY = new org.blackhuhu.commandsystem.util.data_object.DataObject();
     private static final CommandResults RESULTS = new CommandResults(OBJECTS);
     private static final CommandWire WIRE = new CommandWire(OBJECTS);
     private static final UUID SESSION = UUID.randomUUID(), QUERY = UUID.randomUUID(), SEND = UUID.randomUUID();
@@ -61,7 +61,7 @@ public final class CommandTransportCheck {
         @Command(template = "in <key:string>", side = Side.SERVER)
         DataObject echo(CommandFrame frame, DataObject args) {
             check(frame.source().side() == Side.SERVER && frame.player().isEmpty(), "来源不符");
-            return args.with("calls", executed.incrementAndGet());
+            return args.with("calls", OBJECTS.fromJava(executed.incrementAndGet()));
         }
 
         @Command(template = "in local", side = Side.CLIENT)
@@ -74,15 +74,15 @@ public final class CommandTransportCheck {
         }
 
         @Command(template = "large", side = Side.SERVER)
-        DataObject large(DataObject args) { return args.with("large", new byte[4 * 1024 * 1024 + 1]); }
+        DataObject large(DataObject args) { return args.with("large", OBJECTS.fromJava(new byte[4 * 1024 * 1024 + 1])); }
 
         @Command(template = "protected <id>", side = Side.SERVER)
         DataObject change(CommandFrame frame, DataObject args) {
             try (var handle = frame.database().open(frame.identity(), "local:only", EMPTY)) {
                 var data = handle.call("apply", args);
                 // 普通 Java 数据写入时即编码。用缺少 Lua 编解码器的快照测试回执序列化失败时回滚。
-                if (args.getString("id").equals("invalid")) {
-                    var pending = OBJECTS.registry().fromLua(new DataType("test:unregistered", 1), ValueFactory.valueOf(1));
+                if (args.get("id", OBJECTS, String.class).equals("invalid")) {
+                    var pending = OBJECTS.fromLua(new DataType("test:unregistered", 1), ValueFactory.valueOf(1));
                     return data.with("unregistered", pending);
                 }
                 return data.withLocal("reference", this);
@@ -117,7 +117,7 @@ public final class CommandTransportCheck {
     }
 
     private static void code(DataObject result, Code expected) {
-        check(result.getString("code").equals(expected.name()), expected + " / " + result.getString("code"));
+        check(result.get("code", OBJECTS, String.class).equals(expected.name()), expected + " / " + result.get("code", OBJECTS, String.class));
     }
 
     public static void main(String[] args) throws Exception {
@@ -167,10 +167,10 @@ public final class CommandTransportCheck {
         var second = host.execute("submit B").toCompletableFuture();
         var a = peer.take(Request.class);
         var b = peer.take(Request.class);
-        var ok = RESULTS.success(EMPTY.with("code", "BUSINESS"));
+        var ok = RESULTS.success(EMPTY.with("code", OBJECTS.fromJava("BUSINESS")));
         link.receive(copy(new Reply(UUID.randomUUID(), a.requestId(), 0, 0, ok)));
         link.receive(copy(receipt(b, 0, ok)));
-        check(!first.isDone() && second.join().getString("data.code").equals("BUSINESS"), "回执错投或重复包装");
+        check(!first.isDone() && second.join().get("data", OBJECTS, DataObject.class).get("code", OBJECTS, String.class).equals("BUSINESS"), "回执错投或重复包装");
         link.receive(copy(receipt(a, 0, RESULTS.error(Code.FORBIDDEN))));
         link.receive(copy(receipt(a, 0, ok)));
         code(first.join(), Code.FORBIDDEN);
@@ -219,7 +219,7 @@ public final class CommandTransportCheck {
         link.receive(copy(call));
         link.receive(copy(call));
         for (int i = 0; i < 2; i++)
-            check(peer.take(Reply.class).result().getInt("data.calls") == 1, "重发重复执行");
+            check(peer.take(Reply.class).result().get("data", OBJECTS, DataObject.class).get("calls", OBJECTS, Long.class) == 1, "重发重复执行");
         try {
             link.receive(copy(new Request(SESSION, 1, echo, "in other", 0)));
             throw new AssertionError("同号异文未拒绝");
@@ -238,13 +238,13 @@ public final class CommandTransportCheck {
         var change = key(exports, "protected <id>");
         link.receive(copy(new Request(SESSION, 5, change, "protected invalid", 0)));
         code(peer.take(Reply.class).result(), Code.INTERNAL);
-        check(stored.committed() == EMPTY, "回执不能编码却已发布数据");
+        check(stored.committed().equals(EMPTY), "回执不能编码却已发布数据");
         var written = new Request(SESSION, 6, change, "protected initial", 0);
         link.receive(copy(written));
         var delivered = peer.take(Reply.class).result();
         code(delivered, Code.SUCCESS);
-        check(delivered.get("data.reference").isEmpty(), "跨端回执泄漏本地引用");
-        check(stored.committed().getString("id").equals("initial"), "正常结果未发布");
+        check(delivered.get("data", OBJECTS, DataObject.class).get("reference").isEmpty(), "跨端回执泄漏本地引用");
+        check(stored.committed().get("id", OBJECTS, String.class).equals("initial"), "正常结果未发布");
         allowed = false;
         link.receive(copy(written));
         code(peer.take(Reply.class).result(), Code.FORBIDDEN);
@@ -257,7 +257,7 @@ public final class CommandTransportCheck {
         check(executed.get() == 2, "执行次数不符");
         var large = new Request(SESSION, 8, key(exports, "large"), "large", 0);
         link.receive(copy(large));
-        check(peer.take(Reply.class).result().get("data.large", byte[].class).length > 4 * 1024 * 1024,
+        check(peer.take(Reply.class).result().get("data", OBJECTS, DataObject.class).get("large", OBJECTS, byte[].class).length > 4 * 1024 * 1024,
                 "大于历史窗口的结果没有发送");
         link.receive(copy(large));
         code(peer.take(Reply.class).result(), Code.UNAVAILABLE);

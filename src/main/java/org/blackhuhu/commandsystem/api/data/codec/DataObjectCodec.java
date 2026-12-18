@@ -2,70 +2,72 @@ package org.blackhuhu.commandsystem.api.data.codec;
 
 import com.mojang.serialization.Codec;
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.data.DataType;
+import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.data.LocalValue;
+import org.blackhuhu.commandsystem.api.data.Value;
+import org.squiddev.cobalt.LuaValue;
 
 import java.util.Map;
 
 /**
- * 对象级协议。实例绑定读写限额与本端已发布的类型索引，可跨线程使用。
- * 对象格式版本、快照修订标识、字段类型版本彼此独立。协议读写保留未知字段的原始字节。
- * 写出时按需生成缺失的字节。解包不调用业务类型的解码器。
- * 编码只读取传入的快照。桥并发发布新快照不会改变本次输出。
- * 本端戳和 Java 类名均不进入协议。递归跳过 {@link LocalValue} 的键和值，
- * 不调用其转换器，不生成空值占位。仅含本地字段的对象可编码为空字段表。
+ * 调用方显式使用的编解码入口。按类型键和格式版本自动查找注册的转换器。
+ * 客户端和服务端使用同一协议，同一游戏进程共享只读注册表和线程安全的编解码器。
+ * 编解码器不持有世界、会话、连接或 LuaState。独立工具可以使用单独配置。
+ *
+ * <p>输入类型不符、缺少所需转换器、结构成环、超限或内容损坏时抛出
+ * IllegalArgumentException。未知协议类型可保留并转发原始字节。
+ * 网络、存档及 Lua 表转换递归跳过 {@link LocalValue} 的键和值，列表元素保持原下标。
  */
 public interface DataObjectCodec {
-    /**
-     * 最大对象字节数、单对象字段数、单键 UTF-8 字节数、单值字节数、嵌套深度、
-     * 整棵数据树的字段与列表元素总数，均为正数。递归展开容器时继承剩余额度，
-     * 延迟读取子对象也不得通过重置额度绕过限制。
-     */
+    /** 全部限额为正，嵌套数据共用同一份深度和元素预算。 */
     record Limits(int objectBytes, int fields, int keyBytes, int valueBytes, int depth, int elements) {}
 
     Limits limits();
 
-    /** 当前逻辑端的转换表。所有字段和调用桥共享这份已发布的类型声明。 */
-    DataCodecRegistry registry();
+    /** 根据注册表推断类型并保存独立数据。Java null 表示显式空值，原始引用用 LocalValue 保存。 */
+    DataValue fromJava(Object value);
 
-    /** 创建使用当前 Java 类型索引的独立构建器。 */
-    DataObject.Builder builder();
+    /** 指定协议类型和格式版本，校验 Java 输入并编码。 */
+    DataValue fromJava(DataType type, Object value);
+
+    /** 在所属 Ref 的安全执行范围内隔离 Lua 数据。拒绝函数、线程、userdata 和循环表。 */
+    DataValue fromLua(DataType type, LuaValue value);
+
+    /** 复制不含类型头的字节，校验结构类型和长度，保留未知类型原文。 */
+    DataValue fromBytes(DataType type, byte[] bytes);
 
     /**
-     * 直接将 Map 的条目作为顶层字段，键原样保留，等价于 {@code builder().putAll(fields).build()}。
-     * 递归转换嵌套 Map 和 List，复用已有 DataValue，生成带独立修订标识的新快照。
-     * @see DataObject.Builder#putAll(Map)
+     * 把普通 Java 数据批量转换为字段表。按 Map 顺序处理原始键，保留已有字段的类别。
+     * 递归复制字符串键 Map、List 和字节数组。容器内 null 为显式空值。
+     * 列表拒绝直接的 LocalValue 元素，列表中的子对象可保存本地字段。
      */
     DataObject fromMap(Map<String, ?> fields);
 
     /**
-     * 将扁平的路径表构建成嵌套快照，等价于 {@code builder().putPaths(fields).build()}。
-     * @see DataObject.Builder#putPaths(Map)
+     * 把取出的字段转换为指定 Java 类型。可变 Java 数据以独立副本交付。嵌套对象可按键写入，列表结构只读。
+     * 显式空值不能转换为 Java 对象。LocalValue 仅检查类型并交还同一引用，不调用转换器。
      */
-    DataObject fromPaths(Map<String, ?> fields);
+    <J> J toJava(Value field, Class<J> expectedType);
 
-    /** 当前写出的对象协议版本。读取不支持的版本必须明确失败。 */
+    /** 将数据字段转换成独立的 Lua 值。拒绝直接传入本地引用，不创建 Lua 核心。 */
+    LuaValue toLua(Value field);
+
+    /** 取得数据字段的独立字节副本，不含类型头。拒绝直接传入本地引用。 */
+    byte[] toBytes(Value field);
+
+    /** 整体对象的协议格式版本，与各字段的类型版本独立。 */
     int formatVersion();
 
-    /**
-     * JSON 与 NBT 共用的 Mojang Codec，分别配合 JsonOps 和 NbtOps。
-     * 对可传输字段保留顺序、修订标识、未知字节、显式空值及大整数。与二进制使用相同的本地字段过滤。
-     * 与二进制入口使用相同的结构限制，读取失败通过 DataResult 返回错误。
-     */
-    Codec<DataObject> structured();
-
-    /**
-     * 按顺序写入对象协议版本、修订标识、字段数及各字段的键、类型、版本、长度和原始字节。
-     * 先过滤本地字段再计算字段数。普通数据无法转换时，错误含字段路径、来源类型和目标形态，
-     * 不交付部分结果，也不把失败字段当成本地引用跳过。
-     */
+    /** 按原顺序写出完整快照。先过滤本地字段再计数，转换失败不交付部分结果。 */
     byte[] encode(DataObject object);
 
     /**
-     * 恢复独立的字段表，已有的二进制表示按当前版本复用。分配内存前检查长度与剩余字节，防止加法溢出。
-     * 解码只产生数据字段，不能从报文还原本地引用。未注册类型仍保留类型标识和原始字节。
-     * 业务入口另行校验允许的字段及类型。
-     * 两个方向均拒绝超限、重复字段及非法类型标识。解码还应拒绝未知对象格式、
-     * 非法 UTF-8、截断和多余字节。失败抛出 IllegalArgumentException，不返回部分对象。
+     * 读取完整快照，只解析协议结构，不调用业务类型解码器。按需转换由调用方另行发起。
+     * 分配前校验长度和剩余字节。拒绝未知对象格式、非法类型、重复键、非法 UTF-8、截断或多余字节。
      */
     DataObject decode(byte[] bytes);
+
+    /** JSON 与 NBT 共用完整快照的过滤和限额规则，失败通过 DataResult 返回。 */
+    Codec<DataObject> structured();
 }

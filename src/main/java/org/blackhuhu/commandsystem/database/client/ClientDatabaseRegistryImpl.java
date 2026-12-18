@@ -43,7 +43,6 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
                            WeakReference<DirtyMarkTransfer> target, long changes,
                            CompletableFuture<DataObject> result, long start) {}
 
-    private final DataObjectCodec objects;
     private final Consumer<DataObject> send;
     private final Map<Long, Request> requests = new HashMap<>();
     private final Map<Query, Subscription> byQuery = new HashMap<>();
@@ -56,7 +55,7 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     private boolean closed;
 
     public ClientDatabaseRegistryImpl(DataObjectCodec objects, Consumer<DataObject> send) {
-        this.objects = Objects.requireNonNull(objects);
+        super(false, objects);
         this.send = Objects.requireNonNull(send);
     }
 
@@ -93,6 +92,8 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         if (closed || disconnected) throw new CancellationException("连接已关闭");
         if (requests.size() >= MAX_PENDING) throw new IllegalStateException("在途数据请求过多");
         if (tag != null && tag.account() == null) throw new SecurityException("玩家尚未绑定账号");
+        // 订阅键及等待连接的请求不能跟着调用方后续的 put 改变。
+        args = org.blackhuhu.commandsystem.util.data_object.DataObject.copyOf(args);
         Subscription sub = null;
         if (dirty != null) {
             Query query = new Query(key, args.values());
@@ -110,7 +111,7 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         requests.put(request.id, request);
         try {
             if (tag != null) transmit(request);
-            else if (requests.size() == 1) send.accept(objects.builder().put("op", "hello").build());
+            else if (requests.size() == 1) send.accept(objects.fromMap(Map.of("op", "hello")));
         } catch (RuntimeException failure) {
             complete(request, null, failure);
         }
@@ -122,15 +123,15 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             complete(request, null, new SecurityException("玩家尚未绑定账号"));
             return;
         }
-        send.accept(tag.message(objects, "read").put("request", request.id)
-                .put("subscription", request.subscription == null ? 0L : request.subscription.id)
-                .put("key", request.key).put("args", request.args).build());
+        send.accept(tag.message(objects, "read", Map.of("request", request.id,
+                "subscription", request.subscription == null ? 0L : request.subscription.id,
+                "key", request.key, "args", request.args)));
     }
 
     public synchronized void receive(DataObject packet) {
         if (closed || disconnected) return;
-        String op = packet.getString("op");
-        Tag incoming = Tag.from(packet);
+        String op = packet.get("op", objects, String.class);
+        Tag incoming = Tag.from(packet, objects);
         if ("binding".equals(op)) {
             boolean first = tag == null;
             if (!first && incoming.epoch() <= tag.epoch()) return;
@@ -151,18 +152,18 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         }
         if (!incoming.equals(tag)) return;
         if ("dirty".equals(op)) {
-            Subscription sub = subscriptions.get(packet.getLong("subscription"));
+            Subscription sub = subscriptions.get(packet.get("subscription", objects, Long.class));
             if (sub != null) {
                 sub.changes++;
                 sub.listeners.markDirty();
             }
             return;
         }
-        Request request = requests.get(packet.getLong("request"));
+        Request request = requests.get(packet.get("request", objects, Long.class));
         if (request == null) return;
         switch (op) {
-            case "result" -> complete(request, packet.getObject("data"), null);
-            case "error" -> complete(request, null, switch (packet.getString("reason")) {
+            case "result" -> complete(request, packet.get("data", objects, DataObject.class), null);
+            case "error" -> complete(request, null, switch (packet.get("reason", objects, String.class)) {
                 case "denied" -> new SecurityException("无权读取 " + request.key);
                 case "unsupported" -> new UnsupportedOperationException("不支持监听 " + request.key);
                 case "timeout" -> new TimeoutException("服务端读取超时 " + request.key);
@@ -203,7 +204,7 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
             iterator.remove();
             subscriptions.remove(sub.id);
             if (tag != null && tag.account() != null) {
-                send.accept(tag.message(objects, "cancel").put("subscription", sub.id).build());
+                send.accept(tag.message(objects, "cancel", Map.of("subscription", sub.id)));
             }
         }
     }

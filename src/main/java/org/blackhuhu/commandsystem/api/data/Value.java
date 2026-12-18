@@ -3,13 +3,16 @@ package org.blackhuhu.commandsystem.api.data;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 
 /**
- * DataObject 的一个字段。DataValue 参与数据交换，LocalValue 只在所属逻辑端保留原引用。
- * 字段写入时确定类别，替换整个字段才能改变类别。编解码器的有无不改变字段类别。
+ * DataObject 保存的字段。DataValue 保存可交换数据，LocalValue 保存同端引用。
+ * 由 DataObject.put 统一写入。复用同一个字段实例的键会共同看到其原地更新。
  */
 public sealed interface Value permits DataValue, LocalValue {
-    /** 本端字段的固定戳。共享该字段的快照读取同一个戳。 */
+    /**
+     * 当前字段内容的不可变戳。原地写入时内容和新戳一起发布，已取得的旧戳保持不变。
+     * 直接替换时沿用传入字段的戳。读取、编解码均不换戳。戳不参与内容比较、序列化或监听。
+     */
     Stamp stamp();
 
-    /** 只有表示显式空值的 DataValue 返回 true。字段缺失由 DataObject.get 返回空表示。 */
+    /** 仅表示显式空值的 DataValue 返回 true。字段缺失由 get 返回 empty。 */
     boolean isNull();
 }

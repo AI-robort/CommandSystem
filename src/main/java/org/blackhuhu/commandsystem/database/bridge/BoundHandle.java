@@ -2,13 +2,14 @@ package org.blackhuhu.commandsystem.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataValue;
+import org.blackhuhu.commandsystem.api.data.Value;
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.bridge.DataBridge;
 import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
 import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
-import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 
 import java.util.*;
@@ -41,8 +42,8 @@ final class BoundHandle implements DataHandle {
 
         private Builder add(String key, DataObject scope, DataBridge.Watch bridge, boolean watchable) {
             check();
-            var frozen = DataObjectContents.readOnly(scope);
-            if (DataObjectContents.hasLocal(frozen)) throw new IllegalArgumentException("授权范围不能包含本地引用");
+            var frozen = BridgeValue.snapshot(scope);
+            issuer.checkScope(frozen);
             if (key.isBlank() || grants.putIfAbsent(key, new Grant(frozen, bridge, watchable)) != null)
                 throw new IllegalArgumentException("桥键为空或重复 " + key);
             return this;
@@ -56,7 +57,20 @@ final class BoundHandle implements DataHandle {
     }
 
     private record Issuer(DatabaseIdentityImpl identity, DataObject request, Module storage,
-                          RegisterDataHandle.Factory<Module> method, BooleanSupplier valid) {
+                          RegisterDataHandle.Factory<Module> method, DataObjectCodec codec, BooleanSupplier valid) {
+        void checkScope(DataObject object) {
+            for (Value field : object.values().values()) checkField(field);
+        }
+
+        private void checkField(Object value) {
+            if (!(value instanceof org.blackhuhu.commandsystem.util.data_object.DataValue data))
+                throw new IllegalArgumentException("授权范围只能包含受管的数据字段");
+            if (DataTypes.OBJECT.equals(data.type())) checkScope(codec.toJava(data, DataObject.class));
+            if (DataTypes.LIST.equals(data.type())) {
+                for (Object item : codec.toJava(data, List.class)) checkField(item);
+            }
+        }
+
         boolean live() { return identity.live() && valid.getAsBoolean(); }
 
         BoundHandle issue(BridgeTransaction view) {
@@ -65,7 +79,7 @@ final class BoundHandle implements DataHandle {
             var builder = new Bindings(this);
             view.issuing = true;
             try {
-                var result = method.open(storage, identity, request, builder);
+                var result = method.open(storage, identity, BridgeValue.snapshot(request), builder);
                 if (result == null || result != builder.product || builder.product.isClosed())
                     throw new SecurityException("签发方法未返回本次授权的句柄");
                 return builder.product;
@@ -80,14 +94,14 @@ final class BoundHandle implements DataHandle {
 
         void verify(String key, DataObject scope, boolean watchable) {
             var latest = BridgeTransaction.access(identity, view -> issue(view).grants.get(key));
-            if (latest == null || watchable != latest.watchable || !contains(latest.scope, scope))
+            if (latest == null || watchable != latest.watchable || !contains(codec, latest.scope, scope))
                 throw new SecurityException("提交前授权范围发生变化");
         }
     }
 
     static BoundHandle create(BridgeTransaction view, DataObject request, Module storage,
-                              RegisterDataHandle.Factory<Module> method, BooleanSupplier valid) {
-        return new Issuer(view.identity, request, storage, method, valid).issue(view);
+                              RegisterDataHandle.Factory<Module> method, DataObjectCodec codec, BooleanSupplier valid) {
+        return new Issuer(view.identity, request, storage, method, codec, valid).issue(view);
     }
 
     private volatile Issuer issuer;
@@ -101,15 +115,14 @@ final class BoundHandle implements DataHandle {
     }
 
     // 只接受能证明为旧范围子集的变化。对象内不认识的结构变化直接撤销。
-    private static boolean contains(DataObject outer, DataObject inner) {
-        if (DataObjectContents.same(outer, inner)) return true;
+    private static boolean contains(DataObjectCodec codec, DataObject outer, DataObject inner) {
+        if (outer.equals(inner)) return true;
         if (!outer.values().keySet().equals(inner.values().keySet())) return false;
         for (var field : inner.values().entrySet()) {
             if (!(outer.values().get(field.getKey()) instanceof DataValue a)
                     || !(field.getValue() instanceof DataValue b)) return false;
             if (a.equals(b)) continue;
             if (!DataTypes.LIST.equals(a.type()) || !DataTypes.LIST.equals(b.type())) return false;
-            var codec = DataObjectContents.codecOf(outer).orElseThrow().registry();
             List<?> values = codec.toJava(a, List.class);
             List<?> subset = codec.toJava(b, List.class);
             if (subset.isEmpty() || !new HashSet<>(values).containsAll(subset)) return false;
@@ -125,8 +138,9 @@ final class BoundHandle implements DataHandle {
 
     private void refresh(BridgeTransaction view) {
         Map<String, Grant> fresh;
+        var proof = authority();
         try {
-            fresh = authority().issue(view).grants;
+            fresh = proof.issue(view).grants;
         } catch (SecurityException denied) {
             Set<String> keys;
             synchronized (this) { keys = Set.copyOf(grants.keySet()); }
@@ -141,13 +155,13 @@ final class BoundHandle implements DataHandle {
                 var entry = it.next();
                 Grant current = entry.getValue(), next = fresh.get(entry.getKey());
                 if (next != null && next.watchable == current.watchable) {
-                    if (DataObjectContents.same(current.scope, next.scope)) continue;
-                    if (contains(current.scope, next.scope)) {
+                    if (current.scope.equals(next.scope)) continue;
+                    if (contains(proof.codec, current.scope, next.scope)) {
                         entry.setValue(next);
                         changed.add(entry.getKey());
                         continue;
                     }
-                    if (contains(next.scope, current.scope)) continue;
+                    if (contains(proof.codec, next.scope, current.scope)) continue;
                 }
                 changed.add(entry.getKey());
                 it.remove();
@@ -209,7 +223,7 @@ final class BoundHandle implements DataHandle {
             DataObject scope = grant.scope;
             boolean watchable = grant.watchable;
             view.verify(() -> proof.verify(key, scope, watchable));
-            return scope;
+            return BridgeValue.snapshot(scope);
         });
     }
 
@@ -225,7 +239,7 @@ final class BoundHandle implements DataHandle {
         var grant = grant(view, key);
         if (!grant.watchable && (dirty != null || view.readOnly))
             throw new UnsupportedOperationException("该桥不支持监听");
-        var input = DataObjectContents.readOnly(data);
+        var input = BridgeValue.snapshot(data);
         Watch watch = dirty == null ? null : begin(dirty, key, input);
         boolean succeeded = false;
         try {
@@ -270,7 +284,7 @@ final class BoundHandle implements DataHandle {
 
         Watch(DirtyMarkTransfer mark, String key, DataObject input) {
             this.key = key;
-            this.input = input;
+            this.input = BridgeValue.snapshot(input);
             link = new DirtyMarkTransfer.Link(mark, () -> !removed && !isClosed());
         }
     }
@@ -279,7 +293,7 @@ final class BoundHandle implements DataHandle {
         if (closed) throw new IllegalStateException("句柄已关闭");
         var entries = listeners.computeIfAbsent(mark, ignored -> new ArrayList<>());
         for (var entry : entries) {
-            if (entry.key.equals(key) && DataObjectContents.same(input, entry.input)) {
+            if (entry.key.equals(key) && input.equals(entry.input)) {
                 entry.pending++;
                 return entry;
             }

@@ -3,7 +3,6 @@ package org.blackhuhu.commandsystem.backend.command;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage.Reply;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage.Request;
-import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -47,7 +46,7 @@ final class RemoteCall {
     /** 同步结果在 commit 之前连同外层协议一起试编码。 */
     DataObject prepare(DataObject data) {
         if (data == prepared) return prepared;
-        var frozen = DataObjectContents.readOnly(CommandResults.forwarded(data));
+        var frozen = channel.forwarded(org.blackhuhu.commandsystem.util.data_object.DataObject.copyOf(data));
         int length = channel.encodedLength(new Reply(request.sessionId(), request.requestId(),
                 request.subscriptionId(), revision, frozen));
         bytes = length + request.input().length() * 2;

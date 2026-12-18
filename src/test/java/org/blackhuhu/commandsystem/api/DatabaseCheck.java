@@ -6,11 +6,11 @@ import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
-import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.database.DirtyListeners;
 import org.blackhuhu.commandsystem.database.client.ClientDatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.database.server.DatabaseSession;
 import org.blackhuhu.commandsystem.database.server.ServerDatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 
 import java.lang.ref.Reference;
@@ -30,7 +30,7 @@ import java.util.stream.IntStream;
 /** 验证服务端账号隔离、惰性实例和经过对象编解码的双向订阅。无需启动游戏。 */
 public final class DatabaseCheck {
     private static final DataObjectCodec CODEC = DataObjectTypeRegister.builtins().create();
-    private static final DataObject EMPTY = CODEC.builder().build();
+    private static final DataObject EMPTY = new org.blackhuhu.commandsystem.util.data_object.DataObject();
     private static final AtomicInteger CREATED = new AtomicInteger();
 
     private static final class Role implements Module {
@@ -50,12 +50,12 @@ public final class DatabaseCheck {
 
         DataObject identity(DataObject args) {
             check(initial != null, "读取前必须执行 init");
-            return args.with("instance", id);
+            return args.with("instance", CODEC.fromJava(id));
         }
 
         DataObject health(DataObject args, DirtyMarkTransfer dirty) {
             if (dirty != null) healthChanges.add(dirty);
-            return identity(args).with("health", health);
+            return identity(args).with("health", CODEC.fromJava(health));
         }
 
         CompletionStage<DataObject> armor(DataObject args, DirtyMarkTransfer dirty) {
@@ -85,7 +85,7 @@ public final class DatabaseCheck {
     }
 
     private static DataObject account(UUID player, UUID id) {
-        return EMPTY.with("playerId", player).with("accountId", id);
+        return EMPTY.with("playerId", CODEC.fromJava(player)).with("accountId", CODEC.fromJava(id));
     }
 
     public static void main(String[] args) {
@@ -113,8 +113,8 @@ public final class DatabaseCheck {
                 client.registerDataGetter(key + ":id", Role::identity);
             }
             client.init(EMPTY);
-            var first = result(client.read("command_system:id", EMPTY)).getInt("instance");
-            var second = result(client.read("cache:id", EMPTY)).getInt("instance");
+            var first = Math.toIntExact(result(client.read("command_system:id", EMPTY)).get("instance", CODEC, Long.class));
+            var second = Math.toIntExact(result(client.read("cache:id", EMPTY)).get("instance", CODEC, Long.class));
             check(first != second, "各注册键应独立持有实例");
             check(client.release("command_system") && client.release("cache"), "所有注册键应支持正常释放");
         }
@@ -130,11 +130,11 @@ public final class DatabaseCheck {
         check(!dirty.isDirty() && !dirty.markClean(), "新标记应为净");
         reject(UnsupportedOperationException.class, () -> result(client.read("role:id", EMPTY, dirty)));
         check(CREATED.get() == before, "不支持监听时无需创建实例");
-        int retired = result(client.read("role:id", EMPTY)).getInt("instance");
+        int retired = Math.toIntExact(result(client.read("role:id", EMPTY)).get("instance", CODEC, Long.class));
         check(client.release("role"), "无订阅且空闲的实例应可释放");
         var snapshot = result(client.read("role:health", EMPTY, dirty));
         Role role = role(client);
-        check(snapshot.getInt("instance") == role.id && role.id != retired, "释放后的 get 与 read 应共用重建的实例");
+        check(snapshot.get("instance", CODEC, Long.class) == role.id && role.id != retired, "释放后的 get 与 read 应共用重建的实例");
         result(client.read("role:health", EMPTY, dirty));
         check(role.healthChanges.size() == 1, "重复登记同一标记应去重");
         role.changeHealth(90);
@@ -145,7 +145,7 @@ public final class DatabaseCheck {
                 "连续置脏合并，读取与查询不置净");
         role.armorChanges.markDirty();
         check(dirty.markClean(), "标记已经脏时也应登记其他目标");
-        check(result(client.read("role:health", EMPTY)).getInt("health") == 75, "普通读取取得最新快照");
+        check(result(client.read("role:health", EMPTY)).get("health", CODEC, Long.class) == 75, "普通读取取得最新快照");
         role.changeHealth(60);
         check(dirty.markClean(), "置净和普通读取不取消监听");
         var callbacks = new AtomicInteger();
@@ -228,13 +228,18 @@ public final class DatabaseCheck {
         check(server.account(a).isEmpty() && server.accountByPlayer(player).isEmpty(), "写入失败应保留两个索引");
         server.putAccount(a, first);
         server.putAccount(b, account(player, b));
-        check(server.account(a).orElseThrow() == server.accountByPlayer(player).orElseThrow()
-                && server.account(a).orElseThrow().revision().equals(first.revision()),
+        check(server.account(a).orElseThrow().equals(server.accountByPlayer(player).orElseThrow())
+                && server.account(a).orElseThrow().values().equals(first.values()),
                 "新建第二个账号不切号，两个索引仍指向同一份资料");
         var published = server.account(a).orElseThrow();
-        var edited = published.with("playerId", other);
-        check(edited.get("playerId", UUID.class).equals(other)
-                && server.account(a).orElseThrow().get("playerId", UUID.class).equals(player),
+        var edited = published.with("playerId", CODEC.fromJava(other));
+        published.put("playerId", CODEC.fromJava(other));
+        first.put("playerId", CODEC.fromJava(other));
+        check(server.accountByPlayer(player).orElseThrow().get("playerId", CODEC, UUID.class).equals(player),
+                "修改入参或返回值改变了账号绑定");
+        first.put("playerId", CODEC.fromJava(player));
+        check(edited.get("playerId", CODEC, UUID.class).equals(other)
+                && server.account(a).orElseThrow().get("playerId", CODEC, UUID.class).equals(player),
                 "派生新快照不能改写已发布的账号资料");
         reject(IllegalArgumentException.class, () -> server.putAccount(a, account(other, a)));
         reject(IllegalArgumentException.class, () -> server.bindAccount(other, a));
@@ -243,19 +248,19 @@ public final class DatabaseCheck {
         var byAccount = server.storageByAccount(a).orElseThrow();
         check(byPlayer.has("role", Module.class) && !byPlayer.release("role"), "仅查类型或尝试释放不实例化");
         check(byAccount.get("role", Runnable.class).isEmpty(), "接口不匹配时返回空");
-        var initial = EMPTY.with("generation", 2);
+        var initial = EMPTY.with("generation", CODEC.fromJava(2));
         server.init(initial);
         check(CREATED.get() == before, "登记、建号、查索引和刷新不得提前加载存储");
         var parallel = IntStream.range(0, 12).mapToObj(index -> CompletableFuture.supplyAsync(
                 () -> role(index % 2 == 0 ? byPlayer : byAccount))).toList();
         Role original = role(bound);
         for (var query : parallel) check(result(query) == original, "并发首次访问必须复用同一个账号实例");
-        check(CREATED.get() == before + 1 && original.initial.getInt("generation") == 2, "首次构造要使用最新快照");
-        var updated = first.with("title", "更新资料");
+        check(CREATED.get() == before + 1 && original.initial.get("generation", CODEC, Long.class) == 2, "首次构造要使用最新快照");
+        var updated = first.with("title", CODEC.fromJava("更新资料"));
         server.putAccount(a, updated);
         server.bindAccount(player, a);
-        check(bound.account() == server.accountByPlayer(player).orElseThrow()
-                && bound.account().revision().equals(updated.revision())
+        check(bound.account().equals(server.accountByPlayer(player).orElseThrow())
+                && bound.account().values().equals(updated.values())
                 && role(bound) == original, "刷新资料和重复选中当前账号不会使绑定或存储失效");
         check(result(bound.read("role:id", EMPTY)).values().size() == 1, "读取函数的业务参数不含账号资料");
         var waiting = bound.read("role:wait", EMPTY);
@@ -265,8 +270,8 @@ public final class DatabaseCheck {
         server.bindAccount(player, b);
         Role next = role(server.forPlayer(player));
         check(next != original && next == role(server.storageByAccount(b).orElseThrow()), "切换到账号自己的独立存储");
-        server.putAccount(a, updated.with("title", "更新旧账号"));
-        check(server.accountByPlayer(player).orElseThrow() == server.account(b).orElseThrow(), "更新旧账号不影响当前绑定");
+        server.putAccount(a, updated.with("title", CODEC.fromJava("更新旧账号")));
+        check(server.accountByPlayer(player).orElseThrow().equals(server.account(b).orElseThrow()), "更新旧账号不影响当前绑定");
         reject(SecurityException.class, () -> role(byPlayer));
         server.bindAccount(player, a);
         original.changeHealth(25);
@@ -397,7 +402,7 @@ public final class DatabaseCheck {
         reject(SecurityException.class, () -> result(forbidden));
         check(CREATED.get() == before, "客户端伪造的代理不能加载私有存储");
         var dirty = new DirtyMarkTransfer();
-        check(link.read(dirty).getInt("health") == 100 && !dirty.isDirty(), "首次读取并建立订阅");
+        check(link.read(dirty).get("health", CODEC, Long.class) == 100 && !dirty.isDirty(), "首次读取并建立订阅");
         Role first = role(server.forPlayer(player));
         link.read(dirty);
         check(first.healthChanges.size() == 1, "重复读取不重复建立远端订阅");
@@ -405,10 +410,10 @@ public final class DatabaseCheck {
         first.changeHealth(70);
         check(!dirty.isDirty(), "远端置脏不能直接操作本地对象");
         link.session.tick();
-        check(link.toClient.size() == 1 && "dirty".equals(CODEC.decode(link.toClient.getFirst()).getString("op")),
+        check(link.toClient.size() == 1 && "dirty".equals(CODEC.decode(link.toClient.getFirst()).get("op", CODEC, String.class)),
                 "同一轮的多次变更只发一个信号");
         link.pump();
-        check(dirty.markClean() && link.read(null).getInt("health") == 70, "收到远端通知后按需取回最新值");
+        check(dirty.markClean() && link.read(null).get("health", CODEC, Long.class) == 70, "收到远端通知后按需取回最新值");
         first.changeHealth(55);
         link.pump();
         check(dirty.markClean(), "跨端订阅在第一次通知后继续有效");
@@ -421,7 +426,7 @@ public final class DatabaseCheck {
         first.changeHealth(25);
         link.pump();
         rejectStale(pending);
-        check(!dirty.isDirty() && link.read(dirty).getInt("health") == 100, "切号后丢弃旧通知并读取新账号");
+        check(!dirty.isDirty() && link.read(dirty).get("health", CODEC, Long.class) == 100, "切号后丢弃旧通知并读取新账号");
         Role second = role(server.forPlayer(player));
         second.changeHealth(75);
         link.pump();
@@ -460,18 +465,18 @@ public final class DatabaseCheck {
                 reject(SecurityException.class, () -> result(forbidden));
                 check(CREATED.get() == before, "私有固定路径优先，不能回退到公开模板或加载存储");
 
-                var args = EMPTY.with("detail", true);
+                var args = EMPTY.with("detail", CODEC.fromJava(true));
                 var a = new DirtyMarkTransfer();
                 var b = new DirtyMarkTransfer();
                 var first = client.read("role:01/health", args, a);
                 var packet = CODEC.decode(link.toServer.getFirst());
-                check(packet.getString("key").equals("role:01/health")
-                        && java.util.Arrays.equals(CODEC.encode(packet.getObject("args")), CODEC.encode(args)), "代理只传具体路径和原始参数");
+                check(packet.get("key", CODEC, String.class).equals("role:01/health")
+                        && java.util.Arrays.equals(CODEC.encode(packet.get("args", CODEC, DataObject.class)), CODEC.encode(args)), "代理只传具体路径和原始参数");
                 var second = client.read("role:02/health", args, b);
                 var repeated = client.read("role:01/health", args, a);
                 link.pump();
-                check(result(first).getString("id").equals("01") && result(second).getString("id").equals("02")
-                        && result(repeated).getBoolean("detail"), "服务端按具体路径注入参数");
+                check(result(first).get("id", CODEC, String.class).equals("01") && result(second).get("id", CODEC, String.class).equals("02")
+                        && result(repeated).get("detail", CODEC, Boolean.class), "服务端按具体路径注入参数");
                 var source = role(server.forPlayer(player));
                 check(source.healthChanges.size() == 2, "相同模板下的不同路径独立订阅，重复读取共享订阅");
                 source.changeHealth(75);
@@ -499,7 +504,7 @@ public final class DatabaseCheck {
         client.disconnect();
         check(client.accountTag() == null, "断连时撤销绑定");
         client.connect(player);
-        link.session.receive(EMPTY.with("op", "hello"));
+        link.session.receive(EMPTY.with("op", CODEC.fromJava("hello")));
         link.pump();
         check(client.accountTag() != tag && client.accountTag().equals(tag), "同账号重连不能复活旧授权");
         check(client.identity().playerId().orElseThrow().equals(player), "客户端身份证缺少本地玩家");
@@ -524,7 +529,7 @@ public final class DatabaseCheck {
             check(retry.announcedTag() == null, "换号通知发送失败时撤销旧绑定");
             retry.tick();
             check(retry.announcedTag().equals(server.accountTag(other))
-                    && sent.size() == 2 && sent.getLast().get("accountId", UUID.class).equals(y),
+                    && sent.size() == 2 && sent.getLast().get("accountId", CODEC, UUID.class).equals(y),
                     "未送出的绑定在下一次同步时重试");
         }
         server.close();
@@ -590,7 +595,7 @@ public final class DatabaseCheck {
         System.gc();
         if (last.refersTo(null) && temporary.refersTo(null)) {
             link.client.tick();
-            check(link.toServer.size() == 1 && "cancel".equals(CODEC.decode(link.toServer.getFirst()).getString("op")),
+            check(link.toServer.size() == 1 && "cancel".equals(CODEC.decode(link.toServer.getFirst()).get("op", CODEC, String.class)),
                     "最后一个弱引用失效后撤销远端订阅");
             link.pump();
             check(storage.release("role"), "取消消息生效后服务端不再持有订阅");

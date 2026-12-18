@@ -489,8 +489,8 @@ public final class CommandRuntime implements CommandWatch, AutoCloseable {
 
     private CompletionStage<DataObject> query(CommandSubscription watch, ModuleHandle<?> owner, DataObject args,
                                               ServerDatabaseRegistry account, CallOrigin identity, String input) {
-        if (!watch.live() || account != null && !watch.database.account().get(ServerDatabaseRegistry.ACCOUNT_ID, UUID.class)
-                .equals(account.account().get(ServerDatabaseRegistry.ACCOUNT_ID, UUID.class))) {
+        if (!watch.live() || account != null && !watch.database.account().get(ServerDatabaseRegistry.ACCOUNT_ID, objects, UUID.class)
+                .equals(account.account().get(ServerDatabaseRegistry.ACCOUNT_ID, objects, UUID.class))) {
             watch.close();
             return results.reject(watch.context != null ? Code.UNAVAILABLE : Code.FORBIDDEN);
         }
@@ -499,7 +499,7 @@ public final class CommandRuntime implements CommandWatch, AutoCloseable {
                 .thenApply(reply -> {
                     if (reply == null || !watch.live()) return results.error(Code.UNAVAILABLE);
                     // 业务失败照常交付。已生效的订阅由调用方在消费回执后决定是否关闭。
-                    if (Code.SUCCESS.name().equals(reply.getString("code"))) watch.activate();
+                    if (Code.SUCCESS.name().equals(reply.get("code", objects, String.class))) watch.activate();
                     return reply;
                 });
     }
@@ -508,8 +508,8 @@ public final class CommandRuntime implements CommandWatch, AutoCloseable {
         if (account != null) {
             DataObject record = account.account();
             return new CallOrigin(this, origin, CommandSource.Kind.PLAYER,
-                    record.get(ServerDatabaseRegistry.PLAYER_ID, UUID.class),
-                    record.get(ServerDatabaseRegistry.ACCOUNT_ID, UUID.class),
+                    record.get(ServerDatabaseRegistry.PLAYER_ID, objects, UUID.class),
+                    record.get(ServerDatabaseRegistry.ACCOUNT_ID, objects, UUID.class),
                     account instanceof DatabaseRegistryImpl registry ? registry : null, account, gui,
                     null, () -> null, () -> valid(account));
         }

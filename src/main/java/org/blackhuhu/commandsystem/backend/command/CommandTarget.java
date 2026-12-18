@@ -126,7 +126,7 @@ record CommandTarget(String template, String moduleKey, List<CommandInput.Parame
                     ? pending : CompletableFuture.completedFuture(result);
             return stage.thenApply(value -> {
                 var data = DataObject.class.cast(Objects.requireNonNull(value, "指令返回空结果"));
-                return instance == null ? CommandResults.forwarded(data) : results.success(data);
+                return instance == null ? results.forwarded(data) : results.success(data);
             }).exceptionally(failure -> results.failure(Code.EXECUTION_FAILED, moduleKey, failure));
         } catch (CommandFrameImpl.Abort aborted) {
             return results.reject(aborted.code);

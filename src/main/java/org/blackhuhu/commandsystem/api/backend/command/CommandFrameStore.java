@@ -9,7 +9,7 @@ import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
  * 不接收帧或持有指向帧的回调。只有参与暂存的修改可以回滚，外部操作不受保护。
  */
 public interface CommandFrameStore {
-    /** 本端最近一次完整发布的只读版本戳，与单个字段的生产戳独立。 */
+    /** 本端最近一次完整发布的只读版本戳，由指令宿主管理。 */
     Stamp committedStamp();
 
     /**

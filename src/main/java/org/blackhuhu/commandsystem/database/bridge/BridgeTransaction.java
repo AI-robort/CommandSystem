@@ -1,13 +1,13 @@
 package org.blackhuhu.commandsystem.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
 import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
-import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.util.*;
 import java.util.function.BooleanSupplier;
@@ -131,10 +131,10 @@ public final class BridgeTransaction implements DataHandle.Access {
     }
 
     public DataHandle issue(DataObject request, Module storage, RegisterDataHandle.Factory<Module> factory,
-                            BooleanSupplier valid) {
+                            DataObjectCodec objects, BooleanSupplier valid) {
         check();
         try {
-            DataHandle handle = BoundHandle.create(this, DataObjectContents.readOnly(request), storage, factory, valid);
+            DataHandle handle = BoundHandle.create(this, BridgeValue.snapshot(request), storage, factory, objects, valid);
             opened.add(handle);
             rollback.add(handle::close);
             return handle;

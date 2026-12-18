@@ -120,7 +120,7 @@ final class StorageSlot extends ModuleChain {
         return invoke(cache, valid, module -> {
             if (target == null) return getter.read(module, args, null).thenApply(data -> checked(data, valid));
 
-            Query query = new Query(key, args.values());
+            Query query = new Query(key, org.blackhuhu.commandsystem.util.data_object.DataObject.copyOf(args).values());
             Watch watch = begin(target, query, valid);
             var reference = new WeakReference<>(target);
             try {

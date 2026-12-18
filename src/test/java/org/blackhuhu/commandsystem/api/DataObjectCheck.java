@@ -13,8 +13,9 @@ import org.blackhuhu.commandsystem.auto_register.data_object_type_register.Built
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.util.data_object.BinaryCheck;
 import org.blackhuhu.commandsystem.util.data_object.SnapshotCheck;
-import org.blackhuhu.commandsystem.util.data_object.ValueVersionCheck;
+import org.blackhuhu.commandsystem.util.data_object.ValueCodecCheck;
 import org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry;
+import org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.util.data_object.transport.TransferCheck;
 import org.squiddev.cobalt.LuaValue;
 import org.squiddev.cobalt.ValueFactory;
@@ -69,11 +70,8 @@ public final class DataObjectCheck {
         AutoRegistry.scan(VersionRegistrationCheck.read(Old.class, TokenCodec.class, LuaToken.class, OldLua.class),
                 Dist.DEDICATED_SERVER, "extension", handlers);
         var codec = types.create();
-        var registry = codec.registry();
         var type = new DataType("test:token", 1);
-        check(registry.hasJava(type), "Java 类型索引");
-        check(registry.inferJavaType(new Token(7)).orElseThrow().equals(type), "类型推断");
-        check(constructs.get() == 0, "装配和类型推断必须保持懒加载");
+        check(constructs.get() == 0, "装配必须保持懒加载");
         var source = codec.fromMap(Map.of("key", new Token(7)));
         check(constructs.get() == 1 && encodes.get() == 1, "首次 Java 写入即编码并隔离原始输入");
         byte[] wire = codec.encode(source);
@@ -81,35 +79,40 @@ public final class DataObjectCheck {
         check(encodes.get() == 1, "编码结果复用");
         var restored = codec.decode(wire);
         check(decodes.get() == 0, "解包不解码业务值");
-        check(restored.get("key", Token.class).equals(new Token(7)), "还原 Java 快照");
-        restored.get("key", Token.class);
+        check(restored.get("key", codec, Token.class).equals(new Token(7)), "还原 Java 快照");
+        restored.get("key", codec, Token.class);
         check(decodes.get() == 2, "每次从二进制快照独立解码 Java 数据");
         check(constructs.get() == 1, "同一端复用实例");
-        check(registry.hasLua(type) && luaConstructs.get() == 0, "Java 转换提前创建了 Lua 转换器");
-        check(registry.toLua(restored.getDataValue("key")).toInteger() == 7, "独立 Lua 版本未胜出");
-        var fromLua = registry.fromLua(type, ValueFactory.valueOf(9));
-        check(registry.toJava(fromLua, Token.class).equals(new Token(9)) && luaConstructs.get() == 1,
+        check(luaConstructs.get() == 0, "Java 转换提前创建了 Lua 转换器");
+        check(codec.toLua(restored.get("key").orElseThrow()).toInteger() == 7, "独立 Lua 版本未胜出");
+        var fromLua = codec.fromLua(type, ValueFactory.valueOf(9));
+        check(codec.toJava(fromLua, Token.class).equals(new Token(9)) && luaConstructs.get() == 1,
                 "两组转换器应共用协议格式并独立选版");
-        var other = types.create().registry();
-        other.fromJava(new Token(7)).bytes();
-        check(constructs.get() == 2, "另一端独立构造");
+        var other = types.create();
+        other.fromJava(new Token(7));
+        check(constructs.get() == 2, "显式创建的工具编解码器应隔离");
 
         for (var value : new Object[]{UUID.randomUUID(), new Vec3(1, 2.5, 3), new BlockPos(-1, 123, 2),
                 ResourceLocation.parse("test:icon")}) {
             var object = codec.decode(codec.encode(codec.fromMap(Map.of("k", value))));
-            check(value.equals(object.get("k", value.getClass())), "内置对象往返 " + value.getClass());
+            check(value.equals(object.get("k", codec, value.getClass())), "内置对象往返 " + value.getClass());
         }
-        ValueVersionCheck.run();
+        ValueCodecCheck.run();
         SnapshotCheck.run(codec);
         BinaryCheck.run(codec);
         TransferCheck.run(codec);
         independentBindings(type);
         AutoRegistry.scan(VersionRegistrationCheck.read(SecondFormat.class), Dist.CLIENT, "extension", handlers);
-        var versions = types.create().registry();
+        var versions = types.create();
         var second = new DataType(type.id(), 2);
-        check(versions.hasJava(second) && versions.hasJava(type)
-                && versions.inferJavaType(new Token(1)).isEmpty(), "不同格式版本应独立登记");
-        check(DataObjectTypeRegister.builtins().create().fromMap(Map.of("k", 1)).getInt("k") == 1, "独立装配");
+        check(versions.fromJava(type, new Token(1)).type().equals(type)
+                && versions.fromJava(second, new Token(1)).type().equals(second), "不同格式版本应独立登记");
+        try {
+            versions.fromJava(new Token(1));
+            throw new AssertionError("多版本未指定默认项时不能推断类型");
+        } catch (IllegalArgumentException expected) {}
+        var builtins = DataObjectTypeRegister.builtins().create();
+        check(builtins.fromMap(Map.of("k", 1)).get("k", builtins, Long.class) == 1L, "独立装配");
         System.out.println("DataObjectCheck passed: FML, lazy factories, snapshots, binary, JSON/NBT, transfer");
     }
 
@@ -122,9 +125,12 @@ public final class DataObjectCheck {
             registry.freeze();
         }
         int before = decodes.get();
-        var original = first.fromJava(new Token(8));
-        check(second.toJava(original, Token.class).equals(new Token(8)) && decodes.get() == before + 1,
-                "即便手动复用同一转换器，也不能跨端读取来源快照");
+        check(first.hasJava(type) && first.inferJavaType(new Token(8)).orElseThrow().equals(type), "类型索引");
+        var encoder = new DataObjectCodec(first, DataObjectCodec.DEFAULT_LIMITS);
+        var decoder = new DataObjectCodec(second, DataObjectCodec.DEFAULT_LIMITS);
+        var original = encoder.fromJava(new Token(8));
+        check(decoder.toJava(original, Token.class).equals(new Token(8)) && decodes.get() == before + 1,
+                "应使用调用方传入的编解码器");
 
         var many = new DataCodecRegistry();
         var next = new DataType(type.id(), 2);
@@ -132,7 +138,7 @@ public final class DataObjectCheck {
         many.registerJava(next, converter);
         many.freeze();
         check(many.inferJavaType(new Token(1)).isEmpty(), "多个格式版本未指定默认项时不能猜测");
-        check(many.fromJava(next, new Token(1)).type().equals(next), "手动登记的格式版本可并存");
+        check(new DataObjectCodec(many, DataObjectCodec.DEFAULT_LIMITS).fromJava(next, new Token(1)).type().equals(next), "手动登记的格式版本可并存");
     }
 
     private static void check(boolean ok, String message) {

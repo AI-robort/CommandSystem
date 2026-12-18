@@ -1,25 +1,29 @@
 package org.blackhuhu.commandsystem.database;
 
 import net.neoforged.neoforge.common.util.Lazy;
+import org.blackhuhu.commandsystem.api.AutoRegistry;
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
-import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
-import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
-import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
+import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.cache.Cache;
+import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.database.bridge.BridgeTransaction;
 import org.blackhuhu.commandsystem.database.cache.CacheImpl;
 import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
 import org.blackhuhu.commandsystem.database.path.PathTree;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.lang.reflect.Method;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -46,17 +50,28 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
         volatile boolean closed;
     }
 
+    protected final DataObjectCodec objects;
     private final Catalog catalog;
     private final boolean owner;
     private final Storage local;
     private volatile Cache boundCache;
 
     public DatabaseRegistryImpl() {
-        this(false);
+        this(false, defaultCodec());
+    }
+
+    protected static DataObjectCodec defaultCodec() {
+        return AutoRegistry.isReady() ? DataObjectTypeRegister.createDataObjects() : Standalone.CODEC;
+    }
+
+    // 独立工具没有 FML 自动扫描阶段。
+    private static final class Standalone {
+        static final DataObjectCodec CODEC = DataObjectTypeRegister.builtins().create();
     }
 
     /** 服务端主表只记录声明，客户端按需创建各自的存储句柄。 */
-    protected DatabaseRegistryImpl(boolean server) {
+    protected DatabaseRegistryImpl(boolean server, DataObjectCodec objects) {
+        this.objects = Objects.requireNonNull(objects);
         catalog = new Catalog();
         owner = true;
         local = server ? null : newStorage();
@@ -64,6 +79,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
 
     /** 账号访问入口只共享声明，不能修改主表。 */
     protected DatabaseRegistryImpl(DatabaseRegistryImpl master) {
+        objects = master.objects;
         catalog = master.catalog;
         owner = false;
         local = null;
@@ -210,7 +226,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
         var slot = slot(store, prefix(key));
         var instance = slot.get(store.cache, this::valid);
         var bound = storageBinding(store);
-        var handle = view.issue(request, instance, factory,
+        var handle = view.issue(request, instance, factory, objects,
                 () -> bound.getAsBoolean() && slot.loaded(instance));
         slot.track(handle, instance);
         return handle;
@@ -341,10 +357,18 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
             Getter getter = match.value();
             if (commonOnly && !catalog.common.contains(getter.key)) throw new SecurityException("未公开的读取路径");
             if (dirty != null && !getter.watch) throw new UnsupportedOperationException("不支持监听 " + key);
-            // 请求桩保留原始参数，路径只在最终执行端绑定一次。putAll 拒绝覆盖同名业务字段。
+            // 请求桩保留原始参数，路径只在最终执行端绑定一次。拒绝覆盖同名业务字段。
             if (getter.call == null) return request(key, args, dirty);
             var parameters = match.parameters();
-            DataObject bound = parameters.isEmpty() ? args : args.toBuilder().putAll(parameters).build();
+            DataObject bound = args;
+            if (!parameters.isEmpty()) {
+                var fields = new LinkedHashMap<String, Object>(args.values());
+                parameters.forEach((name, value) -> {
+                    if (fields.putIfAbsent(name, value) != null)
+                        throw new IllegalArgumentException("路径参数与业务字段重名 " + name);
+                });
+                bound = objects.fromMap(fields);
+            }
             Storage store = storage(true);
             return slot(store, prefix(key)).read(key, bound, dirty, getter.call, store.cache, this::valid);
         } catch (RuntimeException failure) {

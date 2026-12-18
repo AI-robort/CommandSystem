@@ -12,6 +12,7 @@ import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.Command;
+import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.gui_vm.*;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -81,9 +82,9 @@ public final class GuiClientCheck {
             check(this != shared, "backend and GUI registry reused a module instance");
             var view = views.get(source.guiVmId());
             check(view != null && source == view.context && source.hasLayer(TOP), "misrouted command");
-            view.amount = args.getInt("amount");
+            view.amount = Math.toIntExact(args.get("amount", codec(), Long.class));
             delivered++;
-            return args.with("actual", source.guiVmId());
+            return args.with("actual", codec().fromJava(source.guiVmId()));
         }
 
         @Override public void init(DataObject data) {}
@@ -112,7 +113,7 @@ public final class GuiClientCheck {
             Layer(String key) { this.key = key; }
             @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
                 drawn.add(key);
-                int x = data.getInt("x");
+                int x = Math.toIntExact(data.get("x", codec(), Long.class));
                 if (this == base) graphics.fill(x, 8, x + 32, 24, 0xff172431);
                 else graphics.fill(x + 2, 10, x + 4 + amount, 22, 0xff71d9a9);
             }
@@ -155,7 +156,7 @@ public final class GuiClientCheck {
             }
             if (!second.isDone() || !rejected.isDone()) return;
             verify(second, b);
-            check("UNAVAILABLE".equals(rejected.join().getString("code")), "closed context still accepts calls");
+            check("UNAVAILABLE".equals(rejected.join().get("code", codec(), String.class)), "closed context still accepts calls");
             check(left.amount == 13 && right.amount == 24 && delivered == 2, "invalid delivery count");
             b.close();
             check(right.closed.equals(List.of(TOP, BASE)), "second GUI cleanup");
@@ -170,15 +171,20 @@ public final class GuiClientCheck {
         } catch (Throwable error) { fail(error); }
     }
 
+    private static DataObjectCodec codec() {
+        return DataObjectTypeRegister.createDataObjects();
+    }
+
     private static void start() {
+        check(codec() == codec(), "automatic registration created multiple codecs");
         GuiRegistry gui = DatabaseNetwork.ClientEvents.gui();
         var info = gui.renderLayers().get(TOP);
         check(info != null && info.order() == 20 && "1.10".equals(info.implementationVersion())
                 && factories == 0, "automatic registration or eager factory");
         shared = gui.get(TOP, Module.class).orElseThrow();
-        var data = DataObjectTypeRegister.createDataObjects().builder().put("x", 8).build();
+        var data = codec().fromMap(Map.of("x", 8));
         a = gui.create(List.of(TOP, BASE), data);
-        b = gui.create(List.of(BASE, TOP), data.with("x", 48));
+        b = gui.create(List.of(BASE, TOP), data.with("x", codec().fromJava(48)));
         check(a.id() != b.id() && factories == 2, "factory reuse or GUI identity");
         var left = views.get(a.id());
         a.setFocused(true);
@@ -199,8 +205,9 @@ public final class GuiClientCheck {
 
     private static void verify(CompletableFuture<DataObject> future, GuiVM target) {
         var result = future.join();
-        check("SUCCESS".equals(result.getString("code")) && result.getInt("data.actual") == target.id(),
-                "unexpected command receipt " + result.getString("code"));
+        check("SUCCESS".equals(result.get("code", codec(), String.class))
+                && result.get("data", codec(), DataObject.class).get("actual", codec(), Long.class) == target.id(),
+                "unexpected command receipt " + result.get("code", codec(), String.class));
     }
 
     private static void check(boolean value, String message) {

@@ -4,13 +4,12 @@ import net.minecraft.server.level.ServerPlayer;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandChannel;
-import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage.*;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandRoute;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.network.command.CommandWire;
 import org.blackhuhu.commandsystem.util.Side;
-import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
@@ -58,6 +57,7 @@ final class CommandLink implements CommandChannel {
     ServerPlayer player() { return peer.player().orElse(null); }
     boolean samePeer(Peer candidate) { return peer == candidate; }
     boolean live() { return state != State.CLOSED && peer.active(); }
+    DataObject forwarded(DataObject reply) { return host.results.forwarded(reply); }
     int encodedLength(CommandMessage message) { return host.objects.encode(wire.encode(message)).length; }
 
     void start() {
@@ -196,12 +196,12 @@ final class CommandLink implements CommandChannel {
         var pending = waiting.get(message.requestId());
         if (pending == null || pending.request.subscriptionId() != message.subscriptionId()) return;
         if (pending.origin != null && !pending.origin.live()) { finishWaiting(pending, Code.UNAVAILABLE); return; }
-        DataObject result = DataObjectContents.readOnly(CommandResults.forwarded(message.result()));
+        DataObject result = forwarded(message.result());
         waiting.remove(message.requestId());
         var sub = pending.sub;
         if (sub != null) {
             sub.inFlight = 0;
-            if (result.getString("code").equals(Code.SUCCESS.name())) {
+            if (result.get("code", host.objects, String.class).equals(Code.SUCCESS.name())) {
                 sub.active = true;
                 sub.delivered = Math.max(sub.delivered, message.revision());
             } else if (!sub.active) outgoing.remove(sub.id);
@@ -358,7 +358,7 @@ final class CommandLink implements CommandChannel {
         } catch (RuntimeException invalid) {
             result = call.prepare(host.results.error(Code.INTERNAL));
         }
-        Code code = Code.valueOf(result.getString("code"));
+        Code code = Code.valueOf(result.get("code", host.objects, String.class));
         var response = new Reply(binding.sessionId(), msg.requestId(), msg.subscriptionId(),
                 code == Code.SUCCESS ? call.revision : 0, result);
         // 大于整个历史窗口的回执仍须发送一次，淘汰只影响后续重发。

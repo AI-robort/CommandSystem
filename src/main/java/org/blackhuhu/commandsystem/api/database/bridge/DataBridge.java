@@ -13,7 +13,7 @@ import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
  * <p>桥负责检查字段类型、范围和实际业务约束。例如移动桥根据服务端位置、时间与移动能力
  * 校验位移，不能采信请求中的速度上限。独立读取只访问已发布数据。业务更新由获授权的
  * 写桥从当前事务视图生成并暂存新快照。调用方构造或返回快照不会自动写回。
- * 提交成功后才发布状态、触发外部动作或通知监听者。失败保留原值，已交付的快照始终不变。
+ * 提交成功后才发布状态、触发外部动作或通知监听者。失败保留原值。已交付的同一数据对象可由持有者直接写入，受管存储和授权依据单独隔离。
  */
 @FunctionalInterface
 public interface DataBridge {
@@ -31,7 +31,8 @@ public interface DataBridge {
      * {@link DataHandle#call(String, DataObject, DirtyMarkTransfer)} 传入非空标记时，
      * 桥收到由句柄管理、可独立撤销的本地标记。单次调用传 null。
      * 数据源按实际目标登记弱监听，变更提交并释放写锁后置脏，不替调用方置净。
-     * 刷新必须重新检查授权，不能重放业务修改。
+     * 返回对象、旧字段及解码结果均不保证一直有效。收到通知后调用方应通过原句柄重新读取，
+     * 用新结果替换缓存。刷新必须重新检查授权，不能重放业务修改。
      */
     @FunctionalInterface
     interface Watch {

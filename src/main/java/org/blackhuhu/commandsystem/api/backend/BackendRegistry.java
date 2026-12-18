@@ -145,7 +145,7 @@ public interface BackendRegistry extends Module {
      * <p>每次调用只接收一条结果。支持监听的后端通过 {@link Command.Watch} 接收脏标记。
      *
      * @param input 包含全部参数的完整指令文本，列表和映射分别使用 JSON 数组和对象表示
-     * @return 异步完成的统一指令结果，可用 {@code result.getString("code")} 读取状态
+     * @return 异步完成的统一指令结果，调用方可用 {@code result.get("code", codec, String.class)} 读取状态
      */
     CompletionStage<DataObject> execute(String input);
 }

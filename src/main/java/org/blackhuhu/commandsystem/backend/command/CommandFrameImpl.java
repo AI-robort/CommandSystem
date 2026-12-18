@@ -12,7 +12,6 @@ import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.database.bridge.BridgeTransaction;
 import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
-import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -21,6 +20,12 @@ import java.util.function.Supplier;
 
 /** 栈只存在于同步执行片段。异步动作在根提交、弹栈后才启动。 */
 final class CommandFrameImpl implements CommandFrame {
+    private static DataObject snapshot(DataObject data) {
+        if (!(data instanceof org.blackhuhu.commandsystem.util.data_object.DataObject))
+            throw new IllegalArgumentException("指令帧需要受管的数据对象");
+        return data;
+    }
+
     private static final int MAX_DEPTH = 32, MAX_CALLS = 1024;
     static final class Abort extends IllegalStateException {
         final Code code;
@@ -40,7 +45,7 @@ final class CommandFrameImpl implements CommandFrame {
 
     CallOrigin origin() { return origin; }
     private final CommandFrameStoreImpl store;
-    private final Set<DataObject> receipts = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<DataObject, Failure> failures = new IdentityHashMap<>();
     private List<CommandFrameImpl> branches;
     private int remaining = MAX_CALLS;
     private String input;
@@ -65,7 +70,7 @@ final class CommandFrameImpl implements CommandFrame {
         this.input = input;
         this.moduleKey = target.moduleKey();
         this.template = target.template();
-        this.args = DataObjectContents.readOnly(args);
+        this.args = snapshot(args);
     }
 
     @Override public UUID id() { return id; }
@@ -114,7 +119,7 @@ final class CommandFrameImpl implements CommandFrame {
     }
 
     private Abort abort(Code code) {
-        fail(code, origin.host.results.error(code).getString("message"));
+        fail(code, CommandResults.message(code));
         return new Abort(failure.code());
     }
 
@@ -133,9 +138,9 @@ final class CommandFrameImpl implements CommandFrame {
     @Override public void propagate(DataObject reply) {
         requireLiveFrame();
         view.check();
-        if (!receipts.contains(reply) || "SUCCESS".equals(reply.getString("code")))
-            throw new IllegalArgumentException("需要本帧的失败回执");
-        fail(Code.valueOf(reply.getString("code")), reply.getString("message"));
+        var original = failures.get(reply);
+        if (original == null) throw new IllegalArgumentException("需要本帧的失败回执");
+        fail(original.code(), original.message());
         throw new Abort(failure.code());
     }
 
@@ -145,10 +150,12 @@ final class CommandFrameImpl implements CommandFrame {
         if (depth >= MAX_DEPTH || --root.remaining < 0) throw fatal(Code.EXECUTION_FAILED);
         if (!origin.live()) throw fatal(Code.FORBIDDEN);
         targetDenied = false;
-        // 未命中或参数无效等失败发生在子帧创建前，交给父帧的回执也必须只读。
-        var reply = DataObjectContents.readOnly(origin.host.nested(this, input));
+        // 回执可由调用方修改。传播失败时使用交付时的结果，不能伪造失败或篡改错误码。
+        var reply = snapshot(origin.host.nested(this, input));
         if (root.failure != null) throw new Abort(root.failure.code());
-        receipts.add(reply);
+        Code code = Code.valueOf(reply.get("code", origin.host.objects, String.class));
+        if (code != Code.SUCCESS)
+            failures.put(reply, new Failure(code, reply.get("message", origin.host.objects, String.class)));
         return reply;
     }
 
@@ -164,7 +171,7 @@ final class CommandFrameImpl implements CommandFrame {
             for (String child : List.copyOf(inputs)) {
                 var reply = call(child);
                 replies.add(reply);
-                if (!"SUCCESS".equals(reply.getString("code")) && !(parallel && targetDenied)) propagate(reply);
+                if (failures.containsKey(reply) && !(parallel && targetDenied)) propagate(reply);
             }
             if (parallel) {
                 if (branches.isEmpty()) throw abort(Code.FORBIDDEN);
@@ -235,10 +242,10 @@ final class CommandFrameImpl implements CommandFrame {
             if (!future.isDone() && action == null && view.hasWork()) throw abort(Code.EXECUTION_FAILED);
             if (future.isDone()) {
                 var reply = future.join();
-                Code code = Code.valueOf(reply.getString("code"));
+                Code code = Code.valueOf(reply.get("code", origin.host.objects, String.class));
                 if (code != Code.SUCCESS) {
                     targetDenied = code == Code.FORBIDDEN && view.targetDenied() && origin.live();
-                    fail(code, reply.getString("message"));
+                    fail(code, reply.get("message", origin.host.objects, String.class));
                     discard();
                     return invoked;
                 }
@@ -247,7 +254,7 @@ final class CommandFrameImpl implements CommandFrame {
                     catch (RuntimeException invalid) { throw abort(Code.INTERNAL); }
                 }
                 if (parent != null) {
-                    try { invoked = CompletableFuture.completedFuture(DataObjectContents.readOnly(reply)); }
+                    try { invoked = CompletableFuture.completedFuture(snapshot(reply)); }
                     catch (RuntimeException invalid) { throw abort(Code.EXECUTION_FAILED); }
                 }
             }
@@ -288,9 +295,7 @@ final class CommandFrameImpl implements CommandFrame {
             }
             if (state != State.MERGED && state != State.OPEN) clear();
         }
-        var reply = results.error(failure.code());
-        if (!failure.message().isEmpty()) reply = reply.with("message", failure.message());
-        return CompletableFuture.completedFuture(reply);
+        return CompletableFuture.completedFuture(results.error(failure.code(), failure.message()));
     }
 
     private void startAction() {
@@ -308,7 +313,7 @@ final class CommandFrameImpl implements CommandFrame {
     }
 
     private void clear() {
-        receipts.clear();
+        failures.clear();
         parent = null;
         origin = null;
         identity = null;

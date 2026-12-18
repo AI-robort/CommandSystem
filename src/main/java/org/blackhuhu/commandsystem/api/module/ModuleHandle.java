@@ -2,7 +2,6 @@ package org.blackhuhu.commandsystem.api.module;
 
 import net.neoforged.neoforge.common.util.Lazy;
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.util.infrastructure.RegistrationFactory;
 
 import java.util.Objects;
@@ -21,15 +20,12 @@ import java.util.function.Supplier;
 public final class ModuleHandle<T extends Module> {
     private enum State { EMPTY, INITIALIZING, READY, SAVING }
 
-    // 空快照不可变，可供所有句柄复用，不持有任何逻辑端的运行时注册表。
-    private static final DataObject EMPTY_DATA = DataObjectTypeRegister.builtins().create().builder().build();
-
     private final Class<T> type;
     private final Lazy<T> instance;
     // 由句柄锁保护。单独记录状态，避免为了判断是否可释放而触发 Lazy.get()。
     private State state = State.EMPTY;
     private int activeCalls;
-    private DataObject initData = EMPTY_DATA;
+    private DataObject initData = new org.blackhuhu.commandsystem.util.data_object.DataObject();
 
     /**
      * 登记时校验无参构造器，不构造模块。首次访问和释放后重建时，

@@ -6,6 +6,8 @@ import com.mojang.serialization.JsonOps;
 import net.minecraft.nbt.NbtOps;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
+import org.blackhuhu.commandsystem.api.data.DataValue;
+import org.blackhuhu.commandsystem.api.data.Value;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec.Limits;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
@@ -14,6 +16,7 @@ import org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -22,33 +25,39 @@ public final class BinaryCheck {
     private BinaryCheck() {}
 
     public static void run(DataObjectCodec codec) {
-        var registry = codec.registry();
         DataType unknown = new DataType("extension:mesh", 13);
-        var mesh = registry.fromBytes(unknown, new byte[]{0, 42, -1});
-        DataObject test = codec.builder()
-                .put("名称", "仓库🌍").put("id", Long.MAX_VALUE)
-                .put("nested", Map.of("mesh", mesh))
-                .put("list", Arrays.asList(List.of(1L), true, null))
-                .putNull("empty").build();
+        var mesh = codec.fromBytes(unknown, new byte[]{0, 42, -1});
+        var fields = new LinkedHashMap<String, Object>();
+        fields.put("名称", "仓库🌍");
+        fields.put("id", Long.MAX_VALUE);
+        fields.put("nested", Map.of("mesh", mesh));
+        fields.put("list", Arrays.asList(List.of(1L), true, null));
+        fields.put("empty", null);
+        DataObject test = codec.fromMap(fields);
         byte[] encoded = codec.encode(test);
+        // 旧格式 1 的对象头中包含非零修订号。读取后应保留内容，重新编码时清空兼容字段。
+        Arrays.fill(encoded, 4, 20, (byte) 0x5a);
         DataObject copy = codec.decode(encoded);
         Arrays.fill(encoded, (byte) 0);
-        check(Arrays.equals(codec.encode(test), codec.encode(copy)), "字节往返和输入隔离");
-        check(copy.getString("名称").equals("仓库🌍") && copy.getLong("id") == Long.MAX_VALUE, "UTF-8 和长整数");
-        check(copy.revision().equals(test.revision()) && copy.getObject("nested").revision()
-                .equals(test.getObject("nested").revision()), "根对象和嵌套对象的修订标识");
-        var retained = copy.getDataValue("nested.mesh");
-        check(retained.type().equals(unknown) && Arrays.equals(retained.bytes(), mesh.bytes()), "未知类型原样保留");
-        check(copy.getList("list").getLast().isNull() && copy.get("empty").orElseThrow().isNull(), "显式空值");
+        check(Arrays.equals(codec.encode(test), codec.encode(copy)), "旧格式往返和输入隔离");
+        check(copy.get("名称", codec, String.class).equals("仓库🌍") && copy.get("id", codec, Long.class) == Long.MAX_VALUE,
+                "UTF-8 和长整数");
+        check(List.copyOf(copy.values().keySet()).equals(List.copyOf(fields.keySet())), "原始字段顺序");
+        var retained = copy.get("nested", codec, DataObject.class).get("mesh").orElseThrow();
+        check(retained instanceof DataValue data && data.type().equals(unknown)
+                && Arrays.equals(codec.toBytes(retained), codec.toBytes(mesh)), "未知类型原样保留");
+        reject(() -> codec.toJava(retained, Object.class));
+        check(((Value) copy.get("list", codec, List.class).getLast()).isNull()
+                && copy.get("empty").orElseThrow().isNull(), "显式空值");
         structured(codec, test, JsonOps.INSTANCE);
         structured(codec, test, NbtOps.INSTANCE);
-        var localOnly = codec.builder().putLocal("runtime", new Object()).build();
-        var mixed = test.with("refs", List.of(localOnly)).withLocal("hidden", new byte[]{9});
+        var localOnly = new org.blackhuhu.commandsystem.util.data_object.DataObject().withLocal("runtime", new Object());
+        var mixed = test.with("refs", codec.fromJava(List.of(localOnly))).withLocal("hidden", new byte[]{9});
         structured(codec, mixed, JsonOps.INSTANCE);
         structured(codec, mixed, NbtOps.INSTANCE);
         var projected = codec.decode(codec.encode(mixed));
-        check(projected.get("hidden").isEmpty() && projected.getList("refs").size() == 1
-                && registry.toJava(projected.getList("refs").getFirst(), DataObject.class).values().isEmpty(),
+        check(projected.get("hidden").isEmpty() && projected.get("refs", codec, List.class).size() == 1
+                && codec.toJava((Value) projected.get("refs", codec, List.class).getFirst(), DataObject.class).values().isEmpty(),
                 "列表中的纯本地对象应保留下标并写成空对象");
         if (codec.limits().valueBytes() >= 70_000 && codec.limits().objectBytes() >= 71_000) {
             structured(codec, codec.fromMap(Map.of("large", new byte[70_000])), NbtOps.INSTANCE);
@@ -57,7 +66,7 @@ public final class BinaryCheck {
         invalid.add("?bad");
         check(codec.structured().parse(JsonOps.INSTANCE, invalid).error().isPresent(), "结构化错误通过 DataResult 返回");
 
-        byte[] one = codec.encode(codec.builder().putNull("a").build());
+        byte[] one = codec.encode(codec.fromMap(Map.of("a", codec.fromJava(null))));
         for (int length = 0; length < one.length; length++) {
             byte[] truncated = Arrays.copyOf(one, length);
             reject(() -> codec.decode(truncated));
@@ -71,8 +80,8 @@ public final class BinaryCheck {
         byte[] badKey = one.clone();
         badKey[28] = (byte) 0xff;
         reject(() -> codec.decode(badKey));
-        byte[] duplicate = codec.encode(codec.builder().putNull("a").putNull("b").build());
-        duplicate[one.length + 4] = 'a';
+        byte[] duplicate = codec.encode(codec.fromMap(Map.of("a", codec.fromJava(null), "b", codec.fromJava(null))));
+        duplicate[one.length + 4] = duplicate[28];
         reject(() -> codec.decode(duplicate));
 
         // 根字段、一个列表项、两个嵌套字段共四项，根对象和两级子容器共三层。
@@ -92,20 +101,19 @@ public final class BinaryCheck {
 
     private static void embeddedLimits() {
         var small = restricted(new Limits(4096, 2, 4, 2048, 4, 2));
-        var registry = small.registry();
-        DataObject pair = small.builder().putNull("x").putNull("y").build();
-        var wrapped = registry.fromJava(pair);
-        var wrappedList = registry.fromJava(Arrays.asList(null, null));
-        reject(() -> registry.fromJava(List.of(pair)));
-        reject(() -> registry.fromJava(List.of(wrapped)));
-        reject(() -> registry.fromJava(Map.of("k", wrappedList)));
-        registry.fromJava(List.of(pair.without("x")));
+        DataObject pair = small.fromMap(Map.of("x", small.fromJava(null), "y", small.fromJava(null)));
+        var wrapped = small.fromJava(pair);
+        var wrappedList = small.fromJava(Arrays.asList(null, null));
+        reject(() -> small.fromJava(List.of(pair)));
+        reject(() -> small.fromJava(List.of(wrapped)));
+        reject(() -> small.fromJava(Map.of("k", wrappedList)));
+        small.fromJava(List.of(pair.without("x")));
 
         var shallow = restricted(new Limits(4096, 4, 4, 2048, 2, 10));
         var nested = shallow.fromMap(Map.of("x", List.of()));
-        reject(() -> shallow.registry().fromJava(List.of(nested)));
-        var existing = shallow.registry().fromJava(List.of(List.of()));
-        reject(() -> shallow.registry().fromJava(Map.of("k", existing)));
+        reject(() -> shallow.fromJava(List.of(nested)));
+        var existing = shallow.fromJava(List.of(List.of()));
+        reject(() -> shallow.fromJava(Map.of("k", existing)));
     }
 
     private static final class TypedList extends ArrayList<String> {
@@ -122,16 +130,18 @@ public final class BinaryCheck {
         });
         registry.freeze();
         var list = new TypedList();
-        var nested = registry.object(registry.fromJava(Map.of("k", list)));
-        check(nested.getDataValue("k").type().equals(registry.fromJava(list).type()),
+        var codec = new org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec(registry,
+                org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec.DEFAULT_LIMITS);
+        var nested = codec.fromMap(Map.of("k", list));
+        check(nested.get("k").orElseThrow() instanceof DataValue field && field.type().equals(type)
+                && field.type().equals(codec.fromJava(list).type()),
                 "嵌套容器应优先使用与顶层相同的精确类型映射");
     }
 
     private static DataObjectCodec restricted(Limits limits) {
         var registry = new DataCodecRegistry();
-        var codec = new org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec(registry, limits);
         registry.freeze();
-        return codec;
+        return new org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec(registry, limits);
     }
 
     private static byte[] changeInt(byte[] bytes, int at, int value) {
@@ -142,7 +152,7 @@ public final class BinaryCheck {
         T tag = codec.structured().encodeStart(ops, object).getOrThrow();
         DataObject result = codec.structured().parse(ops, tag).getOrThrow();
         check(Arrays.equals(codec.encode(object), codec.encode(result)), "结构化存档往返");
-        check(!DataObjectContents.hasLocal(result), "结构化存档泄漏本地字段");
+        check(result.get("hidden").isEmpty(), "结构化存档泄漏本地字段");
     }
 
     private static void check(boolean ok, String message) {
