@@ -2,9 +2,9 @@ package org.blackhuhu.commandsystem.network;
 
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
-import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
+import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer;
 
 import java.util.UUID;
 
@@ -26,7 +26,7 @@ public final class ObjectParts {
         @Override public byte[] bytes() { return bytes.clone(); }
     }
 
-    public static DataObjectTransfer.Limits limits(DataObjectCodec codec) {
+    public static DataObjectTransfer.Limits limits(DataCodecRegistry codec) {
         int max = codec.limits().objectBytes();
         return new DataObjectTransfer.Limits(PART_BYTES, Math.ceilDiv(max, PART_BYTES), 16, 2L * max, 30_000);
     }

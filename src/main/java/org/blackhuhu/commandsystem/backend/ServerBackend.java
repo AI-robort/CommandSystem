@@ -7,7 +7,7 @@ import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.command.CommandDispatcher;
 import org.blackhuhu.commandsystem.api.backend.command.CommandSource;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.backend.command.CommandRuntime;
@@ -27,7 +27,7 @@ public final class ServerBackend extends BackendRegistryImpl implements BackendR
     private MinecraftServer server;
     private ServerDatabaseRegistryImpl master;
 
-    public ServerBackend(DataObjectCodec objects, Supplier<Side> caller, Supplier<ServerDatabaseRegistry> database) {
+    public ServerBackend(DataCodecRegistry objects, Supplier<Side> caller, Supplier<ServerDatabaseRegistry> database) {
         super(Side.SERVER, objects, caller, database);
         dispatcher = commands.createServerDispatcher(() -> server, player -> player(player, Side.CLIENT));
     }

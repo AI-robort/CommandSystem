@@ -58,7 +58,7 @@ final class CommandLink implements CommandChannel {
     boolean samePeer(Peer candidate) { return peer == candidate; }
     boolean live() { return state != State.CLOSED && peer.active(); }
     DataObject forwarded(DataObject reply) { return host.results.forwarded(reply); }
-    int encodedLength(CommandMessage message) { return host.objects.encode(wire.encode(message)).length; }
+    int encodedLength(CommandMessage message) { return host.objects.objectCodec().encode(wire.encode(message), host.objects).length; }
 
     void start() {
         if (DIAGNOSTICS) com.mojang.logging.LogUtils.getLogger().info("COMMAND_OPEN {} {} {}", host.side, playerId, binding);
@@ -201,7 +201,7 @@ final class CommandLink implements CommandChannel {
         var sub = pending.sub;
         if (sub != null) {
             sub.inFlight = 0;
-            if (result.get("code", host.objects, String.class).equals(Code.SUCCESS.name())) {
+            if (result.get("code").orElseThrow().toJava(String.class).equals(Code.SUCCESS.name())) {
                 sub.active = true;
                 sub.delivered = Math.max(sub.delivered, message.revision());
             } else if (!sub.active) outgoing.remove(sub.id);
@@ -358,7 +358,7 @@ final class CommandLink implements CommandChannel {
         } catch (RuntimeException invalid) {
             result = call.prepare(host.results.error(Code.INTERNAL));
         }
-        Code code = Code.valueOf(result.get("code", host.objects, String.class));
+        Code code = Code.valueOf(result.get("code").orElseThrow().toJava(String.class));
         var response = new Reply(binding.sessionId(), msg.requestId(), msg.subscriptionId(),
                 code == Code.SUCCESS ? call.revision : 0, result);
         // 大于整个历史窗口的回执仍须发送一次，淘汰只影响后续重发。

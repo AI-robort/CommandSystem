@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
 import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
@@ -131,7 +131,7 @@ public final class BridgeTransaction implements DataHandle.Access {
     }
 
     public DataHandle issue(DataObject request, Module storage, RegisterDataHandle.Factory<Module> factory,
-                            DataObjectCodec objects, BooleanSupplier valid) {
+                            DataCodecRegistry objects, BooleanSupplier valid) {
         check();
         try {
             DataHandle handle = BoundHandle.create(this, BridgeValue.snapshot(request), storage, factory, objects, valid);

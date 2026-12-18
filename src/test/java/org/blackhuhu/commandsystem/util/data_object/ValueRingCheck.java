@@ -3,8 +3,8 @@ package org.blackhuhu.commandsystem.util.data_object;
 import org.blackhuhu.commandsystem.api.data.ByteValue;
 import org.blackhuhu.commandsystem.api.data.LuaValue;
 import org.blackhuhu.commandsystem.api.data.Value;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
-import org.blackhuhu.commandsystem.util.data_object.java.JavaValue;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
+import org.blackhuhu.commandsystem.util.data_object.value.JavaValue;
 import org.squiddev.cobalt.ValueFactory;
 
 import java.nio.charset.StandardCharsets;
@@ -12,11 +12,16 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.stream.IntStream;
 
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromBytes;
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromJava;
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromLua;
+import static org.blackhuhu.commandsystem.util.data_object.ValueContainer.of;
+
 /** 节点的方向、数量与复用必须按身份检查。同一环的节点业务内容相等。 */
 public final class ValueRingCheck {
     private ValueRingCheck() {}
 
-    public static void run(DataObjectCodec codec) {
+    public static void run(DataCodecRegistry codec) {
         for (int first = 0; first < 3; first++) {
             permutation(codec, first, (first + 1) % 3, (first + 2) % 3);
             permutation(codec, first, (first + 2) % 3, (first + 1) % 3);
@@ -29,29 +34,29 @@ public final class ValueRingCheck {
         System.out.println("ValueRingCheck OK");
     }
 
-    private static Value make(DataObjectCodec codec, int kind) {
+    private static Value make(DataCodecRegistry codec, int kind) {
         return switch (kind) {
             case 0 -> new JavaValue<>("hello");
-            case 1 -> codec.fromBytes(DataTypes.STRING, "hello".getBytes(StandardCharsets.UTF_8));
-            case 2 -> codec.fromLua(DataTypes.STRING, ValueFactory.valueOf("hello"));
+            case 1 -> fromBytes(codec, DataTypes.STRING, "hello".getBytes(StandardCharsets.UTF_8));
+            case 2 -> fromLua(codec, DataTypes.STRING, ValueFactory.valueOf("hello"));
             default -> throw new AssertionError();
         };
     }
 
-    private static Value convert(DataObjectCodec codec, DataObject object, int kind) {
-        Value field = object.get("k").orElseThrow();
+    private static Value convert(DataCodecRegistry codec, DataObject object, int kind) {
+        var field = object.get("k").orElseThrow();
         switch (kind) {
-            case 0 -> check(object.get("k", codec, String.class).equals("hello"), "Java 值不符");
-            case 1 -> check(new String(codec.toBytes(field), StandardCharsets.UTF_8).equals("hello"), "字节不符");
-            case 2 -> check(codec.toLua(field).toString().equals("hello"), "Lua 值不符");
+            case 0 -> check(field.toJava(String.class).equals("hello"), "Java 值不符");
+            case 1 -> check(new String(field.toBytes(), StandardCharsets.UTF_8).equals("hello"), "字节不符");
+            case 2 -> check(field.toLua().toString().equals("hello"), "Lua 值不符");
             default -> throw new AssertionError();
         }
-        Value current = object.get("k").orElseThrow();
-        check(object.values().get("k") == current, "两种读取看到不同的当前节点");
+        Value current = object.get("k").orElseThrow().current();
+        check(object.values().get("k") == field && field.current() == current, "转换后字段容器被替换或入口不同");
         return current;
     }
 
-    private static void permutation(DataObjectCodec codec, int first, int second, int third) {
+    private static void permutation(DataCodecRegistry codec, int first, int second, int third) {
         Value a = make(codec, first);
         DataObject object = new DataObject(Map.of("k", a));
         int hash = object.hashCode();
@@ -74,8 +79,8 @@ public final class ValueRingCheck {
             check(nodes[i].hashCode() == a.hashCode() && nodes[i].equals(a) && hash == object.hashCode(),
                     "切换节点改变了业务相等性");
         }
-        check(codec.decode(codec.encode(object)).get("k", codec, String.class).equals("hello")
-                && object.get("k").orElseThrow() == nodes[1], "完整编码未复用字节节点");
+        check(codec.objectCodec().decode(codec.objectCodec().encode(object, codec), codec).get("k").orElseThrow().toJava(String.class).equals("hello")
+                && object.get("k").orElseThrow().current() == nodes[1], "完整编码未复用字节节点");
     }
 
     private static void triangle(Value a, Value b, Value c) {
@@ -84,7 +89,7 @@ public final class ValueRingCheck {
         check(a.backward() == c && c.backward() == b && b.backward() == a, "前驱顺序错误");
     }
 
-    private static void insertAfterHit(DataObjectCodec codec) {
+    private static void insertAfterHit(DataCodecRegistry codec) {
         var java = new JavaValue<>("hello");
         var object = new DataObject(Map.of("k", java));
         var lua = convert(codec, object, 2);
@@ -93,83 +98,83 @@ public final class ValueRingCheck {
         triangle(java, bytes, lua);
         check(convert(codec, object, 2) == lua && convert(codec, object, 2) == lua,
                 "连续读取应直接复用同一入口");
-        check(codec.toJava(bytes, String.class).equals("hello") && object.values().get("k") == java,
+        check(of(bytes).toJava(String.class).equals("hello") && object.values().get("k").current() == java,
                 "通过非入口节点命中已有表示后，字段映射未切换入口");
         check(convert(codec, object, 2) == lua, "切换入口后未复用原节点");
-        reject(() -> object.get("k", codec, Long.class));
-        check(object.get("k").orElseThrow() == lua, "失败读取不应移动入口");
+        reject(() -> object.get("k").orElseThrow().toJava(Long.class));
+        check(object.get("k").orElseThrow().current() == lua, "失败读取不应移动入口");
         triangle(java, bytes, lua);
     }
 
-    private static void containers(DataObjectCodec codec) {
+    private static void containers(DataCodecRegistry codec) {
         var child = new DataObject();
         child.put(Map.of("name", "first", "ignored", new Object()));
-        var parent = new DataObject(Map.of("child", codec.fromJava(child)));
-        var java = parent.get("child").orElseThrow();
-        var frame = codec.fromJava(parent);
-        var packet = codec.encode(parent);
-        var bytes = parent.get("child").orElseThrow();
+        var parent = new DataObject(Map.of("child", fromJava(codec, child)));
+        var java = parent.get("child").orElseThrow().current();
+        var frame = fromJava(codec, parent);
+        var packet = codec.objectCodec().encode(parent, codec);
+        var bytes = parent.get("child").orElseThrow().current();
         check(bytes instanceof ByteValue && bytes.forward() == java && bytes.backward() == java,
                 "整体编码没有更新子对象的节点");
         Arrays.fill(packet, (byte) 0);
-        check(codec.decode(((ByteValue) bytes).value()).get("name", codec, String.class).equals("first"),
+        check(codec.objectCodec().decode(((ByteValue) bytes).value(), codec).get("name").orElseThrow().toJava(String.class).equals("first"),
                 "容器快照与交付的网络字节没有隔离");
-        codec.toLua(frame);
-        var lua = parent.get("child").orElseThrow();
+        of(frame).toLua();
+        var lua = parent.get("child").orElseThrow().current();
         triangle(java, bytes, lua);
         child.put(Map.of("name", "second"));
-        var latest = codec.decode(codec.encode(parent)).get("child", codec, DataObject.class);
-        check(latest.get("name", codec, String.class).equals("second") && latest.get("ignored").isEmpty()
-                && bytes == parent.get("child").orElseThrow(), "组合容器时数据过期或新增了重复节点");
-        codec.toLua(frame);
-        check(parent.get("child").orElseThrow() == lua, "重复生成了 Lua 容器节点");
+        var latest = codec.objectCodec().decode(codec.objectCodec().encode(parent, codec), codec).get("child").orElseThrow().toJava(DataObject.class);
+        check(latest.get("name").orElseThrow().toJava(String.class).equals("second") && latest.get("ignored").isEmpty()
+                && bytes == parent.get("child").orElseThrow().current(), "组合容器时数据过期或新增了重复节点");
+        of(frame).toLua();
+        check(parent.get("child").orElseThrow().current() == lua, "重复生成了 Lua 容器节点");
         triangle(java, bytes, lua);
     }
 
-    private static void replace(DataObjectCodec codec) {
+    private static void replace(DataCodecRegistry codec) {
         byte[] original = {1, 2};
         var java = new JavaValue<>(original);
         var data = new DataObject(Map.of("k", java, "shared", java));
-        codec.toBytes(java)[0] = 99;
-        var bytes = data.get("k").orElseThrow();
-        check(bytes == data.get("shared").orElseThrow() && ((ByteValue) bytes).value()[0] == 1, "字节缓存被写穿");
-        codec.toLua(bytes);
-        var lua = data.get("k").orElseThrow();
+        of(java).toBytes()[0] = 99;
+        var bytes = data.get("k").orElseThrow().current();
+        check(bytes == data.get("shared").orElseThrow().current() && ((ByteValue) bytes).value()[0] == 1, "字节缓存被写穿");
+        of(bytes).toLua();
+        var lua = data.get("k").orElseThrow().current();
         triangle(java, bytes, lua);
         original[0] = 3;
         data.put("k", java);
-        var fresh = data.get("k").orElseThrow();
+        var fresh = data.get("k").orElseThrow().current();
         check(fresh != java && fresh.forward() == fresh && fresh.backward() == fresh, "再次写入同一引用未换环");
-        check(codec.toBytes(fresh)[0] == 3 && codec.toBytes(bytes)[0] == 1, "跨环复用了旧字节");
-        check(data.get("k", codec, byte[].class) == original, "转换丢失 Java 原始引用");
+        check(of(fresh).toBytes()[0] == 3 && of(bytes).toBytes()[0] == 1, "跨环复用了旧字节");
+        check(data.get("k").orElseThrow().toJava(byte[].class) == original, "转换丢失 Java 原始引用");
         triangle(java, bytes, lua);
     }
 
-    private static void errors(DataObjectCodec codec) {
+    private static void errors(DataCodecRegistry codec) {
         var unregistered = new JavaValue<>(new Object());
         var data = new DataObject(Map.of("k", unregistered));
-        reject(() -> codec.toBytes(unregistered));
-        reject(() -> codec.toLua(unregistered));
+        reject(() -> of(unregistered).toBytes());
+        reject(() -> of(unregistered).toLua());
         check(unregistered.forward() == unregistered && unregistered.backward() == unregistered
-                && codec.decode(codec.encode(data)).values().isEmpty(), "未登记的引用被发布");
+                && codec.objectCodec().decode(codec.objectCodec().encode(data, codec), codec).values().isEmpty(), "未登记的引用被发布");
         var number = new JavaValue<>(Long.MAX_VALUE);
         data.put("k", number);
-        reject(() -> codec.toLua(number));
-        check(data.get("k").orElseThrow() == number && number.forward() == number, "失败的转换发布了中转节点");
-        var bytes = codec.fromJava(42);
+        reject(() -> of(number).toLua());
+        check(data.get("k").orElseThrow().current() == number && number.forward() == number, "失败的转换发布了中转节点");
+        var bytes = fromJava(codec, 42);
         data.put("k", bytes);
-        reject(() -> codec.toJava(bytes, String.class));
-        check(bytes.backward() == bytes && data.get("k").orElseThrow() == bytes, "错误目标类型污染了环");
+        reject(() -> of(bytes).toJava(String.class));
+        check(bytes.backward() == bytes && data.get("k").orElseThrow().current() == bytes, "错误目标类型污染了环");
     }
 
-    private static void concurrent(DataObjectCodec codec) {
+    private static void concurrent(DataCodecRegistry codec) {
         var java = new JavaValue<>("hello");
         var data = new DataObject(Map.of("k", java));
         IntStream.range(0, 512).parallel().forEach(i -> {
             switch (i % 3) {
-                case 0 -> check(codec.toJava(java, String.class).equals("hello"), "并发 Java 转换错误");
-                case 1 -> check(codec.toBytes(java).length == 5, "并发字节转换错误");
-                case 2 -> check(codec.toLua(java).toString().equals("hello"), "并发 Lua 转换错误");
+                case 0 -> check(of(java).toJava(String.class).equals("hello"), "并发 Java 转换错误");
+                case 1 -> check(of(java).toBytes().length == 5, "并发字节转换错误");
+                case 2 -> check(of(java).toLua().toString().equals("hello"), "并发 Lua 转换错误");
             }
         });
         triangle(java, java.forward(), java.backward());

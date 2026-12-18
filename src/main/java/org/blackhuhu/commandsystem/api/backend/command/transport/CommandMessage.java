@@ -2,7 +2,7 @@ package org.blackhuhu.commandsystem.api.backend.command.transport;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer;
 
 import java.util.Map;
@@ -10,7 +10,7 @@ import java.util.UUID;
 
 /**
  * PLAY 连接内的完整指令消息。传输层将消息封装成 {@link DataObject}，复用
- * {@link DataObjectCodec} 和 {@link DataObjectTransfer}。只有重组并校验成功的消息才能分发。
+ * {@link DataCodecRegistry} 和 {@link DataObjectTransfer}。只有重组并校验成功的消息才能分发。
  * 请求与订阅编号按会话和发起方向分别管理，两端同时使用相同编号互不影响。
  * 记录中的集合及业务数据由发送方在交付传输层前隔离为只读快照。
  */

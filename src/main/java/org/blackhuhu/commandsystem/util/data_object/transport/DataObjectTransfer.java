@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.util.data_object.transport;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -16,7 +16,7 @@ import java.util.stream.IntStream;
 
 /** 每个连接的每个方向单独创建，所有操作由该连接串行调用。 */
 public final class DataObjectTransfer implements org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer {
-    private final DataObjectCodec codec;
+    private final DataCodecRegistry codec;
     private final Limits limits;
     private final LongSupplier nanoTime;
     private final long timeoutNanos;
@@ -24,11 +24,11 @@ public final class DataObjectTransfer implements org.blackhuhu.commandsystem.api
     private long reservedBytes;
     private boolean closed;
 
-    public DataObjectTransfer(DataObjectCodec codec, Limits limits) {
+    public DataObjectTransfer(DataCodecRegistry codec, Limits limits) {
         this(codec, limits, System::nanoTime);
     }
 
-    DataObjectTransfer(DataObjectCodec codec, Limits limits, LongSupplier nanoTime) {
+    DataObjectTransfer(DataCodecRegistry codec, Limits limits, LongSupplier nanoTime) {
         this.codec = Objects.requireNonNull(codec);
         this.limits = Objects.requireNonNull(limits);
         this.nanoTime = Objects.requireNonNull(nanoTime);
@@ -47,7 +47,7 @@ public final class DataObjectTransfer implements org.blackhuhu.commandsystem.api
     @Override
     public Iterable<Part> split(DataObject object) {
         ensureOpen();
-        byte[] encoded = codec.encode(object);
+        byte[] encoded = codec.objectCodec().encode(object, codec);
         int size = limits.partBytes();
         int count = 1 + (encoded.length - 1) / size;
         if (encoded.length == 0 || encoded.length > codec.limits().objectBytes() || count > limits.partsPerObject()) {
@@ -100,7 +100,7 @@ public final class DataObjectTransfer implements org.blackhuhu.commandsystem.api
                 throw new IllegalArgumentException("分段长度与声明的对象大小不符");
             }
             if (count == 1) {
-                return Optional.of(codec.decode(bytes));
+                return Optional.of(codec.objectCodec().decode(bytes, codec));
             }
             if (pending == null) {
                 pending = new Pending(count, total, now);
@@ -114,7 +114,7 @@ public final class DataObjectTransfer implements org.blackhuhu.commandsystem.api
                 return Optional.empty();
             }
             discard(id);
-            return Optional.of(codec.decode(pending.join()));
+            return Optional.of(codec.objectCodec().decode(pending.join(), codec));
         } catch (RuntimeException e) {
             discard(id);
             throw e;

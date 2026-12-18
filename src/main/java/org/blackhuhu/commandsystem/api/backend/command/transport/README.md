@@ -57,7 +57,7 @@
 
 ## 传输和异常
 
-- 两个方向共用 [DataObjectCodec](../../../data/codec/DataObjectCodec.java) 和 [DataObjectTransfer](../../../data/transport/DataObjectTransfer.java)，按连接与方向隔离缓冲区。消息先转换为带种类标识的 DataObject，清单用条目列表表示，每个入口标识只允许出现一次。只传可公开、可编码的字段，禁止传输 Java 类名、方法、栈和可信身份对象。
+- 两个方向共用 [DataCodecRegistry](../../../data/codec/DataCodecRegistry.java) 和 [DataObjectTransfer](../../../data/transport/DataObjectTransfer.java)，按连接与方向隔离缓冲区。消息先转换为带种类标识的 DataObject，清单用条目列表表示，每个入口标识只允许出现一次。只传可公开、可编码的字段，禁止传输 Java 类名、方法、栈和可信身份对象。
 - 相同会话、方向和请求号最多执行一次。重发必须保持入口、原文和订阅号一致。在途时共用执行结果，已完成时复用缓存回执。同号异文拒绝执行，不覆盖原请求。已淘汰的编号、已退订编号及旧会话不能重新建立请求。等待超时不自动换号重试。
 - 发送回执或通知前复核原绑定和权限。若失去目标可见性，丢弃受影响的缓存数据并保留去重记录，返回 `FORBIDDEN`。无法安全重现历史回执时返回 `UNAVAILABLE`，不重新执行指令。
 - 复用现有 [BackendRegistry.Code](../../BackendRegistry.java)。入口被替换返回 `COMMAND_DISABLED`，身份或方向错误返回 `FORBIDDEN`，参数错误返回 `INVALID_ARGUMENT`。通道未就绪、断连、限流及超时返回 `UNAVAILABLE`。内部编码故障返回 `INTERNAL`。超时或提交后动作失败时须另查业务状态，不能推断已经回滚。

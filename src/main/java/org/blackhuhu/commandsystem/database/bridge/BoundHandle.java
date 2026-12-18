@@ -1,8 +1,8 @@
 package org.blackhuhu.commandsystem.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.Value;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.ValueContainer;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.bridge.DataBridge;
 import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
@@ -10,7 +10,7 @@ import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
-import org.blackhuhu.commandsystem.util.data_object.codec.ValueNode;
+import org.blackhuhu.commandsystem.util.data_object.ValueNode;
 
 import java.util.*;
 import java.util.function.BooleanSupplier;
@@ -57,17 +57,17 @@ final class BoundHandle implements DataHandle {
     }
 
     private record Issuer(DatabaseIdentityImpl identity, DataObject request, Module storage,
-                          RegisterDataHandle.Factory<Module> method, DataObjectCodec codec, BooleanSupplier valid) {
+                          RegisterDataHandle.Factory<Module> method, DataCodecRegistry codec, BooleanSupplier valid) {
         void checkScope(DataObject object) {
-            for (Value field : object.values().values()) checkField(field);
+            for (ValueContainer field : object.values().values()) checkField(field);
         }
 
         private void checkField(Object value) {
-            if (!(value instanceof Value data) || ValueNode.source(data).type() == null)
+            if (!(value instanceof ValueContainer data) || ValueNode.source(data.current()).type() == null)
                 throw new IllegalArgumentException("授权范围只能包含受管的数据字段");
-            if (DataTypes.OBJECT.equals(data.type())) checkScope(codec.toJava(data, DataObject.class));
-            if (DataTypes.LIST.equals(data.type())) {
-                for (Object item : codec.toJava(data, List.class)) checkField(item);
+            if (DataTypes.OBJECT.equals(data.current().type())) checkScope(data.toJava(DataObject.class));
+            if (DataTypes.LIST.equals(data.current().type())) {
+                for (Object item : data.toJava(List.class)) checkField(item);
             }
         }
 
@@ -100,7 +100,7 @@ final class BoundHandle implements DataHandle {
     }
 
     static BoundHandle create(BridgeTransaction view, DataObject request, Module storage,
-                              RegisterDataHandle.Factory<Module> method, DataObjectCodec codec, BooleanSupplier valid) {
+                              RegisterDataHandle.Factory<Module> method, DataCodecRegistry codec, BooleanSupplier valid) {
         return new Issuer(view.identity, request, storage, method, codec, valid).issue(view);
     }
 
@@ -115,16 +115,16 @@ final class BoundHandle implements DataHandle {
     }
 
     // 只接受能证明为旧范围子集的变化。对象内不认识的结构变化直接撤销。
-    private static boolean contains(DataObjectCodec codec, DataObject outer, DataObject inner) {
+    private static boolean contains(DataCodecRegistry codec, DataObject outer, DataObject inner) {
         if (outer.equals(inner)) return true;
         if (!outer.values().keySet().equals(inner.values().keySet())) return false;
         for (var field : inner.values().entrySet()) {
-            Value a = outer.get(field.getKey()).orElseThrow();
-            Value b = field.getValue();
+            ValueContainer a = outer.get(field.getKey()).orElseThrow();
+            ValueContainer b = field.getValue();
             if (a.equals(b)) continue;
-            if (!DataTypes.LIST.equals(a.type()) || !DataTypes.LIST.equals(b.type())) return false;
-            List<?> values = codec.toJava(a, List.class);
-            List<?> subset = codec.toJava(b, List.class);
+            if (!DataTypes.LIST.equals(a.current().type()) || !DataTypes.LIST.equals(b.current().type())) return false;
+            List<?> values = a.toJava(List.class);
+            List<?> subset = b.toJava(List.class);
             if (subset.isEmpty() || !new HashSet<>(values).containsAll(subset)) return false;
         }
         return true;

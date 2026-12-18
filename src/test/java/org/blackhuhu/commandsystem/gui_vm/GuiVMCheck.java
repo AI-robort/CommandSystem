@@ -3,7 +3,7 @@ package org.blackhuhu.commandsystem.gui_vm;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.gui.GuiGraphics;
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry.LayerInfo;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
@@ -21,9 +21,11 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromJava;
+
 /** 检查界面绘制顺序、空输入处理、构造回滚和关闭。真实绘制由 runGuiClientCheck 覆盖。 */
 public final class GuiVMCheck {
-    private static final DataObjectCodec CODEC = DataObjectTypeRegister.builtins().create();
+    private static final DataCodecRegistry CODEC = DataObjectTypeRegister.builtins().create();
     private static final List<String> events = new ArrayList<>();
 
     private static final class Layer implements RenderLayer {
@@ -39,10 +41,10 @@ public final class GuiVMCheck {
             this.context = context;
             this.data = data;
             check(!context.isOpen() && !context.hasLayer(key), "未完成构造的层已经可用");
-            check("UNAVAILABLE".equals(context.execute("test").toCompletableFuture().join().get("code", CODEC, String.class)),
+            check("UNAVAILABLE".equals(context.execute("test").toCompletableFuture().join().get("code").orElseThrow().toJava(String.class)),
                     "构造期间执行了指令");
             var fromWorker = CompletableFuture.supplyAsync(() -> context.execute("test")).join();
-            check("UNAVAILABLE".equals(fromWorker.toCompletableFuture().join().get("code", CODEC, String.class)),
+            check("UNAVAILABLE".equals(fromWorker.toCompletableFuture().join().get("code").orElseThrow().toJava(String.class)),
                     "构造期间的工作线程绕过了检查");
         }
 
@@ -100,7 +102,7 @@ public final class GuiVMCheck {
         }
 
         var failure = expect(IllegalStateException.class, () ->
-                gui.create(List.of("retry", "popup", "base"), data.with("fail", CODEC.fromJava(true))));
+                gui.create(List.of("retry", "popup", "base"), data.with("fail", fromJava(CODEC, true))));
         check(failure.getMessage().contains("retry") && failure.getCause().getMessage().equals("factory")
                 && failure.getSuppressed().length == 1 && !made.getLast().context.isOpen(), "回滚丢失异常或身份");
         events("close base", "close popup");
@@ -114,7 +116,7 @@ public final class GuiVMCheck {
         }
         events("draw popup", "draw base", "close base", "close popup");
         // 创建参数中的同名业务字段即使不是按键表也应原样交给工厂。
-        var snapshot = data.with("keybindings", CODEC.fromJava("opaque"));
+        var snapshot = data.with("keybindings", fromJava(CODEC, "opaque"));
         var vm = gui.create(List.of("base", "popup"), snapshot);
         var base = made.get(made.size() - 2);
         var popup = made.getLast();
@@ -127,7 +129,7 @@ public final class GuiVMCheck {
         check(base.mouseX == 15 && base.mouseY == 23 && popup.mouseX == 15 && popup.mouseY == 23,
                 "绘制层未收到原始鼠标坐标");
         events("draw base", "draw popup");
-        var reply = data.with("code", CODEC.fromJava("SUCCESS")).with("message", CODEC.fromJava("")).with("data", CODEC.fromJava(data));
+        var reply = data.with("code", fromJava(CODEC, "SUCCESS")).with("message", fromJava(CODEC, "")).with("data", fromJava(CODEC, data));
         backend.registerCommand("watch", "remote", MethodHandles.dropArguments(
                 MethodHandles.constant(DataObject.class, reply), 0, DataObject.class, DirtyMarkTransfer.class));
         var watch = (CommandWatch) base.context;
@@ -145,7 +147,7 @@ public final class GuiVMCheck {
         checkInputIgnored(vm);
         events("draw base", "close popup", "close base");
         gui.create(List.of("base"), data);
-        gui.create(List.of("popup"), data.with("fail", CODEC.fromJava(true)));
+        gui.create(List.of("popup"), data.with("fail", fromJava(CODEC, true)));
         expect(IllegalStateException.class, gui::close);
         gui.close();
         events("close popup", "close base");

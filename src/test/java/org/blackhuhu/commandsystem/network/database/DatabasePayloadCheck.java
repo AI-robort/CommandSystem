@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromMap;
+
 /** 使用实际 Minecraft 缓冲区检查数据库分段载荷，无需启动游戏。 */
 public final class DatabasePayloadCheck {
     private DatabasePayloadCheck() {}
@@ -28,7 +30,7 @@ public final class DatabasePayloadCheck {
         var sender = types.create();
         var receiver = types.create();
         String text = "数据库".repeat(9_000);
-        DataObject object = sender.fromMap(Map.of("body", text));
+        DataObject object = fromMap(sender, Map.of("body", text));
         var codec = DatabasePayload.codec(type);
         try (var out = new DataObjectTransfer(sender, DatabaseChannel.limits(sender));
              var in = new DataObjectTransfer(receiver, DatabaseChannel.limits(receiver))) {
@@ -49,7 +51,7 @@ public final class DatabasePayloadCheck {
                 }
             }
             check(received != null && received.values().equals(object.values()));
-            check(text.equals(received.get("body", receiver, String.class)));
+            check(text.equals(received.get("body").orElseThrow().toJava(String.class)));
         }
     }
 

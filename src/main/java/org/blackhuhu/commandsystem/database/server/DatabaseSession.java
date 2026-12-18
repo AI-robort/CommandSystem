@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.database.server;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.database.DatabaseProtocol.Tag;
 import org.blackhuhu.commandsystem.database.DatabaseProtocol.Versions;
@@ -38,7 +38,7 @@ public final class DatabaseSession implements AutoCloseable {
 
     private final ServerDatabaseRegistryImpl database;
     private final UUID player;
-    private final DataObjectCodec objects;
+    private final DataCodecRegistry objects;
     private final Consumer<DataObject> send;
     private final Map<Long, Subscription> subscriptions = new HashMap<>();
     private final Map<Long, Request> requests = new HashMap<>();
@@ -46,7 +46,7 @@ public final class DatabaseSession implements AutoCloseable {
     private Tag tag;
     private final AtomicBoolean connected = new AtomicBoolean(true);
 
-    public DatabaseSession(ServerDatabaseRegistryImpl database, UUID player, DataObjectCodec objects,
+    public DatabaseSession(ServerDatabaseRegistryImpl database, UUID player, DataCodecRegistry objects,
                            Consumer<DataObject> send) {
         this.database = Objects.requireNonNull(database);
         this.player = Objects.requireNonNull(player);
@@ -71,14 +71,14 @@ public final class DatabaseSession implements AutoCloseable {
         boolean announced = refreshBinding();
         long id = 0;
         try {
-            String op = packet.get("op", objects, String.class);
+            String op = packet.get("op").orElseThrow().toJava(String.class);
             if ("hello".equals(op)) {
                 if (!announced) send.accept(tag.message(objects, "binding", Map.of()));
                 return;
             }
             if (!tag.equals(Tag.from(packet, objects))) return;
             if ("cancel".equals(op)) {
-                long watch = packet.get("subscription", objects, Long.class);
+                long watch = packet.get("subscription").orElseThrow().toJava(Long.class);
                 Subscription removed = subscriptions.remove(watch);
                 if (removed != null) {
                     removed.connected.set(false);
@@ -87,19 +87,19 @@ public final class DatabaseSession implements AutoCloseable {
                 return;
             }
             if (!"read".equals(op)) return;
-            id = packet.get("request", objects, Long.class);
+            id = packet.get("request").orElseThrow().toJava(Long.class);
             if (id <= 0 || requests.containsKey(id)) return;
-            String key = packet.get("key", objects, String.class);
+            String key = packet.get("key").orElseThrow().toJava(String.class);
             if (binding.account() == null || !database.isCommon(key)) {
                 reject(id, "denied");
                 return;
             }
-            long watch = packet.get("subscription", objects, Long.class);
+            long watch = packet.get("subscription").orElseThrow().toJava(Long.class);
             if (watch < 0 || requests.size() >= MAX_PENDING) {
                 reject(id, "invalid");
                 return;
             }
-            DataObject args = packet.get("args", objects, DataObject.class);
+            DataObject args = packet.get("args").orElseThrow().toJava(DataObject.class);
             Subscription sub = null;
             if (watch != 0) {
                 if (!database.supportsWatch(key)) {

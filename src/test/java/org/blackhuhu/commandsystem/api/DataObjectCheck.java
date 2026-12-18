@@ -9,13 +9,12 @@ import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.util.version.Version;
-import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
 import org.blackhuhu.commandsystem.util.data_object.BinaryCheck;
 import org.blackhuhu.commandsystem.util.data_object.SnapshotCheck;
 import org.blackhuhu.commandsystem.util.data_object.ValueCodecCheck;
 import org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry;
-import org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.util.data_object.transport.TransferCheck;
 import org.squiddev.cobalt.LuaValue;
 import org.squiddev.cobalt.ValueFactory;
@@ -23,6 +22,12 @@ import org.squiddev.cobalt.ValueFactory;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromBytes;
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromJava;
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromLua;
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromMap;
+import static org.blackhuhu.commandsystem.util.data_object.ValueContainer.of;
 
 public final class DataObjectCheck {
     private static final AtomicInteger constructs = new AtomicInteger();
@@ -81,52 +86,57 @@ public final class DataObjectCheck {
         var codec = types.create();
         var type = new DataType("test:token", 1);
         check(constructs.get() == 0, "装配必须保持懒加载");
-        var source = codec.fromMap(Map.of("key", new Token(7)));
-        check(constructs.get() == 1 && encodes.get() == 1, "首次 Java 写入即编码并隔离原始输入");
-        byte[] wire = codec.encode(source);
-        codec.encode(source);
+        var source = fromMap(codec, Map.of("key", new Token(7)));
+        check(source.get("key").orElseThrow().toJava(Token.class).equals(new Token(7))
+                && source.get("key").orElseThrow().toJava(Token.class).equals(new Token(7))
+                && constructs.get() == 0 && encodes.get() == 0, "Java 写入和同类型读取提前创建了编解码器");
+        byte[] wire = codec.objectCodec().encode(source, codec);
+        codec.objectCodec().encode(source, codec);
         check(encodes.get() == 1, "编码结果复用");
-        var restored = codec.decode(wire);
+        var restored = codec.objectCodec().decode(wire, codec);
         check(decodes.get() == 0, "解包不解码业务值");
-        check(restored.get("key", codec, Token.class).equals(new Token(7)), "还原 Java 快照");
-        restored.get("key", codec, Token.class);
+        check(of(restored.get("key").orElseThrow().current()).readJava(codec, Token.class).equals(new Token(7)), "还原 Java 快照");
+        of(restored.get("key").orElseThrow().current()).readJava(codec, Token.class);
         check(decodes.get() == 1, "可安全复制的 Java 节点应当复用");
         check(constructs.get() == 1, "同一端复用实例");
         check(luaConstructs.get() == 0, "Java 转换提前创建了 Lua 转换器");
-        check(codec.toLua(restored.get("key").orElseThrow()).toInteger() == 7, "独立 Lua 版本未胜出");
-        var fromLua = codec.fromLua(type, ValueFactory.valueOf(9));
-        check(codec.toJava(fromLua, Token.class).equals(new Token(9)) && luaConstructs.get() == 1,
+        check(of(restored.get("key").orElseThrow().current()).readLua(codec).toInteger() == 7, "独立 Lua 版本未胜出");
+        var fromLua = fromLua(codec, type, ValueFactory.valueOf(9));
+        check(of(fromLua).readJava(codec, Token.class).equals(new Token(9)) && luaConstructs.get() == 1,
                 "两组转换器应共用协议格式并独立选版");
         var other = types.create();
-        other.fromJava(new Token(7));
+        var untouched = fromJava(other, new Token(7));
+        check(constructs.get() == 1, "显式 Java 导入不应构造转换器");
+        of(untouched).encode(other);
         check(constructs.get() == 2, "显式创建的工具编解码器应隔离");
 
         for (var value : new Object[]{UUID.randomUUID(), new Vec3(1, 2.5, 3), new BlockPos(-1, 123, 2),
                 ResourceLocation.parse("test:icon")}) {
-            var object = codec.decode(codec.encode(codec.fromMap(Map.of("k", value))));
-            check(value.equals(object.get("k", codec, value.getClass())), "内置对象往返 " + value.getClass());
+            var object = codec.objectCodec().decode(codec.objectCodec().encode(fromMap(codec, Map.of("k", value)), codec), codec);
+            check(value.equals(object.get("k").orElseThrow().toJava(value.getClass())), "内置对象往返 " + value.getClass());
         }
         ValueCodecCheck.run();
         SnapshotCheck.run(codec);
         BinaryCheck.run(codec);
         TransferCheck.run(codec);
+        StructureCodecCheck.run();
         independentBindings(type);
         automaticBindings(codec);
         AutoRegistry.scan(VersionRegistrationCheck.read(SecondFormat.class), Dist.CLIENT, "extension", handlers);
         var versions = types.create();
         var second = new DataType(type.id(), 2);
-        check(versions.fromJava(type, new Token(1)).type().equals(type)
-                && versions.fromJava(second, new Token(1)).type().equals(second), "不同格式版本应独立登记");
+        check(fromJava(versions, type, new Token(1)).type().equals(type)
+                && fromJava(versions, second, new Token(1)).type().equals(second), "不同格式版本应独立登记");
         try {
-            versions.fromJava(new Token(1));
+            fromJava(versions, new Token(1));
             throw new AssertionError("多版本未指定默认项时不能推断类型");
         } catch (IllegalArgumentException expected) {}
         var builtins = DataObjectTypeRegister.builtins().create();
-        check(builtins.fromMap(Map.of("k", 1)).get("k", builtins, Long.class) == 1L, "独立装配");
+        check(fromMap(builtins, Map.of("k", 1)).get("k").orElseThrow().toJava(Long.class) == 1L, "独立装配");
         System.out.println("DataObjectCheck passed: FML, lazy factories, snapshots, binary, JSON/NBT, transfer");
     }
 
-    private static void automaticBindings(DataObjectCodec ordinary) throws Exception {
+    private static void automaticBindings(DataCodecRegistry ordinary) throws Exception {
         var types = new DataObjectTypeRegister();
         var rules = Map.of(RegisterDataCodec.class.getName(), types);
         int before = constructs.get();
@@ -134,15 +144,17 @@ public final class DataObjectCheck {
         var codec = types.create();
         var ref = new Token(7);
         var data = new org.blackhuhu.commandsystem.util.data_object.DataObject();
-        data.put(Map.of("key", ref));
-        check(constructs.get() == before, "注册或 put 提前创建了转换器");
         int writes = encodes.get();
-        var packet = codec.encode(data);
+        data.put("key", ref);
+        check(data.get("key").orElseThrow().toJava(Token.class) == ref, "单键写入没有保留原始引用");
+        data.put(Map.of("key", ref));
+        check(constructs.get() == before && encodes.get() == writes, "注册、put 或读取提前调用了转换器");
+        var packet = codec.objectCodec().encode(data, codec);
         check(constructs.get() == before + 1 && encodes.get() == writes + 1, "未调用注册的 Java 转换器");
-        codec.encode(data);
-        check(encodes.get() == writes + 1 && data.get("key", codec, Token.class) == ref, "重复编码或丢失原始引用");
-        check(codec.decode(packet).get("key", codec, Token.class).equals(ref), "显式声明的 Java 原始值未正确还原");
-        check(ordinary.decode(ordinary.encode(data)).get("key").isEmpty(), "另一注册表借用了先前的自动写出权限");
+        codec.objectCodec().encode(data, codec);
+        check(encodes.get() == writes + 1 && data.get("key").orElseThrow().toJava(Token.class) == ref, "重复编码或丢失原始引用");
+        check(of(codec.objectCodec().decode(packet, codec).get("key").orElseThrow().current()).readJava(codec, Token.class).equals(ref), "显式声明的 Java 原始值未正确还原");
+        check(ordinary.objectCodec().decode(ordinary.objectCodec().encode(data, ordinary), ordinary).get("key").isEmpty(), "另一注册表借用了先前的自动写出权限");
         AutoRegistry.scan(VersionRegistrationCheck.read(Conflict.class), Dist.CLIENT, "auto", rules);
         try {
             types.create();
@@ -166,10 +178,13 @@ public final class DataObjectCheck {
         }
         int before = decodes.get();
         check(first.hasJava(type) && first.inferJavaType(new Token(8)).orElseThrow().equals(type), "类型索引");
-        var encoder = new DataObjectCodec(first, DataObjectCodec.DEFAULT_LIMITS);
-        var decoder = new DataObjectCodec(second, DataObjectCodec.DEFAULT_LIMITS);
-        var original = encoder.fromJava(new Token(8));
-        check(decoder.toJava(original, Token.class).equals(new Token(8)) && decodes.get() == before + 1,
+        var encoder = first;
+        var decoder = second;
+        var original = fromJava(encoder, new Token(8));
+        check(of(original).toJava(Token.class).equals(new Token(8)) && decodes.get() == before,
+                "相同表示不应重复解码");
+        var received = fromBytes(decoder, type, of(original).encode(encoder));
+        check(of(received).readJava(decoder, Token.class).equals(new Token(8)) && decodes.get() == before + 1,
                 "应使用调用方传入的编解码器");
 
         var many = new DataCodecRegistry();
@@ -178,7 +193,7 @@ public final class DataObjectCheck {
         many.registerJava(next, converter);
         many.freeze();
         check(many.inferJavaType(new Token(1)).isEmpty(), "多个格式版本未指定默认项时不能猜测");
-        check(new DataObjectCodec(many, DataObjectCodec.DEFAULT_LIMITS).fromJava(next, new Token(1)).type().equals(next), "手动登记的格式版本可并存");
+        check(fromJava(many, next, new Token(1)).type().equals(next), "手动登记的格式版本可并存");
     }
 
     private static void check(boolean ok, String message) {

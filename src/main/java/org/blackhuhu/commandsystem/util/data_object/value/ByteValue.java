@@ -1,7 +1,8 @@
-package org.blackhuhu.commandsystem.util.data_object.binary;
+package org.blackhuhu.commandsystem.util.data_object.value;
 
 import org.blackhuhu.commandsystem.api.data.DataType;
-import org.blackhuhu.commandsystem.util.data_object.codec.ValueNode;
+import org.blackhuhu.commandsystem.util.data_object.ValueNode;
+import org.blackhuhu.commandsystem.util.data_object.snapshot.BinarySnapshot;
 
 import java.util.Objects;
 

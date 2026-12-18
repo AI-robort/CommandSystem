@@ -26,7 +26,10 @@ public interface DataObjectTransfer extends AutoCloseable {
 
     Limits limits();
 
-    /** 由对象编解码器转换已登记的Java 值，跳过未匹配的字段后再分段。只编码一次，按序输出，每次传输使用新 ID。 */
+    /**
+     * 通过 {@link org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry#objectCodec} 调用已登记的对象格式一次，
+     * 将得到的字节按序分段，每次传输使用新 ID。
+     */
     Iterable<Part> split(DataObject object);
 
     /**

@@ -13,6 +13,9 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromJava;
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromMap;
+
 /** 用原版压缩 NBT 往返验证多账号绑定，无需创建真实世界。 */
 public final class AccountSavedDataCheck {
     public static void main(String[] args) throws IOException {
@@ -20,9 +23,9 @@ public final class AccountSavedDataCheck {
         var data = new AccountSavedData(objects, null);
         var first = data.database();
         UUID player = UUID.randomUUID(), a = UUID.randomUUID(), b = UUID.randomUUID();
-        var snapshot = objects.fromMap(Map.of("playerId", player, "accountId", a, "level", 9));
+        var snapshot = fromMap(objects, Map.of("playerId", player, "accountId", a, "level", 9));
         first.putAccount(a, snapshot);
-        first.putAccount(b, snapshot.with("accountId", objects.fromJava(b)).with("level", objects.fromJava(21)));
+        first.putAccount(b, snapshot.with("accountId", fromJava(objects, b)).with("level", fromJava(objects, 21)));
         first.bindAccount(player, b);
         check(data.isDirty());
         var legacy = data.save(new CompoundTag(), null);
@@ -34,9 +37,9 @@ public final class AccountSavedDataCheck {
             accountTag.putByteArray("snapshot", oldBytes);
         }
         try (var old = new AccountSavedData(objects, legacy).database()) {
-            check(old.forPlayer(player).account().get("level", objects, Long.class) == 21);
+            check(old.forPlayer(player).account().get("level").orElseThrow().toJava(Long.class) == 21);
         }
-        first.putAccount(b, first.account(b).orElseThrow().with("flag", objects.fromJava(true)));
+        first.putAccount(b, first.account(b).orElseThrow().with("flag", fromJava(objects, true)));
         check(data.isDirty());
         var bytes = new ByteArrayOutputStream();
         NbtIo.writeCompressed(data.save(new CompoundTag(), null), bytes);
@@ -51,11 +54,11 @@ public final class AccountSavedDataCheck {
         var second = loaded.database();
         check(!loaded.isDirty());
         check(second.accountByPlayer(player).orElseThrow().equals(second.account(b).orElseThrow()));
-        check(second.forPlayer(player).account().get("level", objects, Long.class) == 21);
-        check(second.forPlayer(player).account().get("flag", objects, Boolean.class));
+        check(second.forPlayer(player).account().get("level").orElseThrow().toJava(Long.class) == 21);
+        check(second.forPlayer(player).account().get("flag").orElseThrow().toJava(Boolean.class));
         check(second.account(a).orElseThrow().values().equals(snapshot.values()));
         second.bindAccount(player, a);
-        check(loaded.isDirty() && second.forPlayer(player).account().get("level", objects, Long.class) == 9);
+        check(loaded.isDirty() && second.forPlayer(player).account().get("level").orElseThrow().toJava(Long.class) == 9);
         var savedAgain = loaded.save(new CompoundTag(), null).getList("accounts", Tag.TAG_COMPOUND);
         check(savedAgain.size() == 2);
         for (int i = 0; i < savedAgain.size(); i++) {

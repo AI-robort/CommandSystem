@@ -5,8 +5,10 @@ import net.neoforged.neoforge.common.util.Lazy;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.Value;
+import org.blackhuhu.commandsystem.api.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -15,11 +17,28 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import static org.blackhuhu.commandsystem.util.data_object.DataTypes.*;
 
 /** 编解码器注册表。装配阶段单线程写入，freeze 后并发只读。 */
 public final class DataCodecRegistry implements org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry {
+    public static final Limits DEFAULT_LIMITS = new Limits(16 << 20, 16_384, 1024, 8 << 20, 64, 100_000);
+    private final Limits limits;
+    private final Object context = new Object();
+
+    public DataCodecRegistry() { this(DEFAULT_LIMITS); }
+
+    public DataCodecRegistry(Limits limits) {
+        if (limits == null || limits.objectBytes() <= 0 || limits.fields() <= 0 || limits.keyBytes() <= 0
+                || limits.valueBytes() <= 0 || limits.depth() <= 0 || limits.elements() <= 0)
+            throw new IllegalArgumentException("所有数据限额必须为正数");
+        this.limits = limits;
+    }
+
+    @Override public Limits limits() { return limits; }
+    public Object context() { return context; }
+
     private record JavaBinding(Class<?> javaType, Lazy<? extends JavaDataCodec<?>> factory) {
         JavaDataCodec<?> codec() {
             JavaDataCodec<?> codec = factory.get();
@@ -28,6 +47,7 @@ public final class DataCodecRegistry implements org.blackhuhu.commandsystem.api.
         }
     }
 
+    private final Map<DataType, Lazy<?>> structures = new HashMap<>();
     private final Map<DataType, Lazy<? extends LuaDataCodec>> lua = new HashMap<>();
     private final Map<DataType, JavaBinding> java = new HashMap<>();
     private final Map<DataType, Class<?>> types = new HashMap<>();
@@ -39,14 +59,46 @@ public final class DataCodecRegistry implements org.blackhuhu.commandsystem.api.
         if (!frozen) throw new IllegalStateException("请先发布编解码索引");
     }
 
-    JavaDataCodec<?> javaCodec(DataType type) {
+    public void registerStructure(DataType type, Supplier<?> factory) {
+        if (frozen) throw new IllegalStateException("编解码索引已发布");
+        if (!OBJECT.equals(type) && !LIST.equals(type)) throw new IllegalArgumentException("未知结构类型 " + type);
+        if (structures.containsKey(type)) return;
+        if (OBJECT.equals(type)) {
+            var actual = org.blackhuhu.commandsystem.util.data_object.DataObject.class;
+            var previous = automatic.putIfAbsent(actual, OBJECT);
+            if (previous != null && !previous.equals(OBJECT)) throw new IllegalArgumentException("重复的对象自动转换格式");
+        }
+        structures.put(type, Lazy.of(factory));
+    }
+
+    @Override @SuppressWarnings("unchecked")
+    public Binary<DataObject> objectCodec() {
+        requireFrozen();
+        return (Binary<DataObject>) structures.get(OBJECT).get();
+    }
+
+    @Override @SuppressWarnings("unchecked")
+    public Binary<List<ValueContainer>> listCodec() {
+        requireFrozen();
+        return (Binary<List<ValueContainer>>) structures.get(LIST).get();
+    }
+
+    /** 仅校验注册声明，不能在写入时触发惰性工厂。 */
+    public Class<?> javaType(DataType type) {
+        requireFrozen();
+        var binding = java.get(type);
+        if (binding == null) throw new IllegalArgumentException("未登记的 Java 数据类型 " + type);
+        return binding.javaType();
+    }
+
+    @Override public JavaDataCodec<?> javaCodec(DataType type) {
         requireFrozen();
         var binding = java.get(type);
         if (binding == null) throw new IllegalArgumentException("缺少 Java 编解码器 " + type);
         return binding.codec();
     }
 
-    LuaDataCodec luaCodec(DataType type) {
+    @Override public LuaDataCodec luaCodec(DataType type) {
         requireFrozen();
         var binding = lua.get(type);
         if (binding == null) throw new IllegalArgumentException("缺少 Lua 编解码器 " + type);
@@ -75,7 +127,7 @@ public final class DataCodecRegistry implements org.blackhuhu.commandsystem.api.
     /** 从注册类的泛型声明建立索引，发布和推断阶段都不调用构造器。 */
     public void registerLazyJava(DataType type, Class<?> javaType, Lazy<? extends JavaDataCodec<?>> factory) {
         writable(type);
-        if (Value.class.isAssignableFrom(javaType)) throw new IllegalArgumentException("不能为字段包装类登记转换器");
+        if (Value.class.isAssignableFrom(javaType) || ValueContainer.class.isAssignableFrom(javaType)) throw new IllegalArgumentException("不能为字段包装类登记转换器");
         bindType(type, javaType);
         var binding = new JavaBinding(Objects.requireNonNull(javaType), Objects.requireNonNull(factory));
         if (java.putIfAbsent(type, binding) != null) throw new IllegalArgumentException("重复的 Java 转换 " + type);
@@ -106,13 +158,17 @@ public final class DataCodecRegistry implements org.blackhuhu.commandsystem.api.
     }
 
     /** 原始引用必须显式登记，不使用数字扩宽或容器推断。 */
-    DataType automaticType(Object reference) {
+    @Override public DataType automaticType(Object reference) {
         requireFrozen();
         return automatic.get(reference.getClass());
     }
 
     @Override public void freeze() {
         if (frozen) throw new IllegalStateException("编解码索引已发布");
+        if (!structures.containsKey(OBJECT) || !structures.containsKey(LIST))
+            DataObjectTypeRegister.builtins().installStructures(this);
+        if (!structures.containsKey(OBJECT) || !structures.containsKey(LIST))
+            throw new IllegalStateException("缺少内置对象或列表声明");
         Map<Class<?>, DataType> unique = new HashMap<>();
         Set<Class<?>> ambiguous = new HashSet<>();
         for (var entry : types.entrySet()) {
@@ -138,6 +194,7 @@ public final class DataCodecRegistry implements org.blackhuhu.commandsystem.api.
     @Override public Optional<DataType> inferJavaType(Object value) {
         requireFrozen();
         if (value == null) return Optional.empty();
+        if (value instanceof ValueContainer field) value = field.current();
         if (value instanceof Value field) return Optional.ofNullable(field.type());
         Class<?> key = value.getClass();
         if (!inferred.containsKey(key)) {

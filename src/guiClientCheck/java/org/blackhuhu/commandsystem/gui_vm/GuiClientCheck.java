@@ -12,7 +12,7 @@ import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.backend.Command;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.*;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.util.version.Version;
@@ -29,6 +29,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromJava;
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromMap;
 
 /** 仅在独立开发客户端的标题页叠加两份临时界面，不创建世界。 */
 @EventBusSubscriber(modid = Commandsystem.MODID, value = Dist.CLIENT)
@@ -82,9 +85,9 @@ public final class GuiClientCheck {
             check(this != shared, "backend and GUI registry reused a module instance");
             var view = views.get(source.guiVmId());
             check(view != null && source == view.context && source.hasLayer(TOP), "misrouted command");
-            view.amount = Math.toIntExact(args.get("amount", codec(), Long.class));
+            view.amount = Math.toIntExact(args.get("amount").orElseThrow().toJava(Long.class));
             delivered++;
-            return args.with("actual", codec().fromJava(source.guiVmId()));
+            return args.with("actual", fromJava(codec(), source.guiVmId()));
         }
 
         @Override public void init(DataObject data) {}
@@ -113,7 +116,7 @@ public final class GuiClientCheck {
             Layer(String key) { this.key = key; }
             @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
                 drawn.add(key);
-                int x = Math.toIntExact(data.get("x", codec(), Long.class));
+                int x = Math.toIntExact(data.get("x").orElseThrow().toJava(Long.class));
                 if (this == base) graphics.fill(x, 8, x + 32, 24, 0xff172431);
                 else graphics.fill(x + 2, 10, x + 4 + amount, 22, 0xff71d9a9);
             }
@@ -156,7 +159,7 @@ public final class GuiClientCheck {
             }
             if (!second.isDone() || !rejected.isDone()) return;
             verify(second, b);
-            check("UNAVAILABLE".equals(rejected.join().get("code", codec(), String.class)), "closed context still accepts calls");
+            check("UNAVAILABLE".equals(rejected.join().get("code").orElseThrow().toJava(String.class)), "closed context still accepts calls");
             check(left.amount == 13 && right.amount == 24 && delivered == 2, "invalid delivery count");
             b.close();
             check(right.closed.equals(List.of(TOP, BASE)), "second GUI cleanup");
@@ -171,7 +174,7 @@ public final class GuiClientCheck {
         } catch (Throwable error) { fail(error); }
     }
 
-    private static DataObjectCodec codec() {
+    private static DataCodecRegistry codec() {
         return DataObjectTypeRegister.createDataObjects();
     }
 
@@ -182,9 +185,9 @@ public final class GuiClientCheck {
         check(info != null && info.order() == 20 && "1.10".equals(info.implementationVersion())
                 && factories == 0, "automatic registration or eager factory");
         shared = gui.get(TOP, Module.class).orElseThrow();
-        var data = codec().fromMap(Map.of("x", 8));
+        var data = fromMap(codec(), Map.of("x", 8));
         a = gui.create(List.of(TOP, BASE), data);
-        b = gui.create(List.of(BASE, TOP), data.with("x", codec().fromJava(48)));
+        b = gui.create(List.of(BASE, TOP), data.with("x", fromJava(codec(), 48)));
         check(a.id() != b.id() && factories == 2, "factory reuse or GUI identity");
         var left = views.get(a.id());
         a.setFocused(true);
@@ -205,9 +208,9 @@ public final class GuiClientCheck {
 
     private static void verify(CompletableFuture<DataObject> future, GuiVM target) {
         var result = future.join();
-        check("SUCCESS".equals(result.get("code", codec(), String.class))
-                && result.get("data", codec(), DataObject.class).get("actual", codec(), Long.class) == target.id(),
-                "unexpected command receipt " + result.get("code", codec(), String.class));
+        check("SUCCESS".equals(result.get("code").orElseThrow().toJava(String.class))
+                && result.get("data").orElseThrow().toJava(DataObject.class).get("actual").orElseThrow().toJava(Long.class) == target.id(),
+                "unexpected command receipt " + result.get("code").orElseThrow().toJava(String.class));
     }
 
     private static void check(boolean value, String message) {

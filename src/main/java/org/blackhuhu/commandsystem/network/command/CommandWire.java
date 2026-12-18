@@ -5,21 +5,23 @@ import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage.*;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandRoute;
-import org.blackhuhu.commandsystem.api.data.Value;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.ValueContainer;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromMap;
+
 /** 只允许协议字段进入分发器。业务结果作为独立对象保留类型、空值和字段顺序。 */
 public final class CommandWire {
     public static final int MAX_INPUT = 128 * 1024;
     public static final int MAX_ROUTES = 4096;
-    private final DataObjectCodec objects;
+    private final DataCodecRegistry objects;
 
-    public CommandWire(DataObjectCodec objects) { this.objects = objects; }
+    public CommandWire(DataCodecRegistry objects) { this.objects = objects; }
 
     public DataObject encode(CommandMessage message) {
         var out = new LinkedHashMap<String, Object>();
@@ -32,7 +34,7 @@ public final class CommandWire {
             }
             case Catalog m -> {
                 var list = new ArrayList<DataObject>();
-                m.routes().forEach((id, route) -> list.add(objects.fromMap(Map.of(
+                m.routes().forEach((id, route) -> list.add(fromMap(objects, Map.of(
                         "id", id, "module", route.moduleKey(), "template", route.template(),
                         "caller", route.caller().name(), "executor", route.executor().name(), "watch", route.watchable()))));
                 out.put("op", "catalog");
@@ -68,31 +70,31 @@ public final class CommandWire {
                 out.put("reason", m.reason().name());
             }
         }
-        return objects.fromMap(out);
+        return fromMap(objects, out);
     }
 
     public CommandMessage decode(DataObject data) {
-        UUID session = data.get("session", objects, UUID.class);
-        return switch (data.get("op", objects, String.class)) {
+        UUID session = data.get("session").orElseThrow().toJava(UUID.class);
+        return switch (data.get("op").orElseThrow().toJava(String.class)) {
             case "open" -> {
                 require(size(data, 4));
                 yield new Open(session, positive(data, "generation"), number(data, "epoch"));
             }
             case "catalog" -> {
                 require(size(data, 4));
-                List<?> entries = data.get("routes", objects, List.class);
+                List<?> entries = data.get("routes").orElseThrow().toJava(List.class);
                 require(entries.size() <= MAX_ROUTES);
                 var routes = new LinkedHashMap<UUID, CommandRoute>();
                 for (var entry : entries) {
-                    if (!(entry instanceof Value field) || !DataTypes.OBJECT.equals(field.type()))
+                    if (!(entry instanceof ValueContainer field) || !DataTypes.OBJECT.equals(field.current().type()))
                         throw new IllegalArgumentException("非法指令路由字段");
-                    var item = objects.toJava(field, DataObject.class);
+                    var item = field.toJava(DataObject.class);
                     require(size(item, 6));
                     var route = new CommandRoute(text(item, "module", 1024), text(item, "template", 8192),
-                            Side.valueOf(item.get("caller", objects, String.class)), Side.valueOf(item.get("executor", objects, String.class)),
-                            item.get("watch", objects, Boolean.class));
+                            Side.valueOf(item.get("caller").orElseThrow().toJava(String.class)), Side.valueOf(item.get("executor").orElseThrow().toJava(String.class)),
+                            item.get("watch").orElseThrow().toJava(Boolean.class));
                     require(route.caller() != route.executor() && route.caller() != Side.COMMON
-                            && route.executor() != Side.COMMON && routes.put(item.get("id", objects, UUID.class), route) == null);
+                            && route.executor() != Side.COMMON && routes.put(item.get("id").orElseThrow().toJava(UUID.class), route) == null);
                 }
                 yield new Catalog(session, positive(data, "rev"), Map.copyOf(routes));
             }
@@ -100,13 +102,13 @@ public final class CommandWire {
                 require(size(data, 6));
                 long id = positive(data, "id"), sub = number(data, "sub");
                 require(sub <= id);
-                yield new Request(session, id, data.get("route", objects, UUID.class), text(data, "input", MAX_INPUT), sub);
+                yield new Request(session, id, data.get("route").orElseThrow().toJava(UUID.class), text(data, "input", MAX_INPUT), sub);
             }
             case "reply" -> {
                 require(size(data, 6));
                 long id = positive(data, "id"), sub = number(data, "sub"), rev = number(data, "rev");
-                var result = data.get("result", objects, DataObject.class);
-                require(sub <= id && (rev == 0 || sub != 0 && Code.SUCCESS.name().equals(result.get("code", objects, String.class))));
+                var result = data.get("result").orElseThrow().toJava(DataObject.class);
+                require(sub <= id && (rev == 0 || sub != 0 && Code.SUCCESS.name().equals(result.get("code").orElseThrow().toJava(String.class))));
                 yield new Reply(session, id, sub, rev, result);
             }
             case "dirty" -> {
@@ -119,7 +121,7 @@ public final class CommandWire {
             }
             case "revoked" -> {
                 require(size(data, 4));
-                var reason = Code.valueOf(data.get("reason", objects, String.class));
+                var reason = Code.valueOf(data.get("reason").orElseThrow().toJava(String.class));
                 require(reason == Code.FORBIDDEN || reason == Code.COMMAND_DISABLED || reason == Code.UNAVAILABLE);
                 yield new Revoked(session, positive(data, "sub"), reason);
             }
@@ -130,13 +132,13 @@ public final class CommandWire {
     private static boolean size(DataObject data, int count) { return data.values().size() == count; }
 
     private String text(DataObject data, String key, int max) {
-        String text = data.get(key, objects, String.class);
+        String text = data.get(key).orElseThrow().toJava(String.class);
         require(!text.isBlank() && text.getBytes(StandardCharsets.UTF_8).length <= max);
         return text;
     }
 
     private long number(DataObject data, String key) {
-        long value = data.get(key, objects, Long.class);
+        long value = data.get(key).orElseThrow().toJava(Long.class);
         require(value >= 0);
         return value;
     }

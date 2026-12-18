@@ -2,7 +2,7 @@ package org.blackhuhu.commandsystem.database;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
-import org.blackhuhu.commandsystem.api.data.Value;
+import org.blackhuhu.commandsystem.api.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
@@ -29,7 +29,7 @@ import java.util.function.Supplier;
 
 /** 一份存储的句柄和持续监听。查询以参数内容区分，快照的修订号不参与去重。 */
 final class StorageSlot extends ModuleChain {
-    private record Query(String key, Map<String, Value> args) {}
+    private record Query(String key, Map<String, ValueContainer> args) {}
 
     private static final class Watch {
         final DirtyMarkTransfer.Link link;

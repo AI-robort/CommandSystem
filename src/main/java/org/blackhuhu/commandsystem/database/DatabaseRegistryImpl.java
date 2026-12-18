@@ -1,9 +1,8 @@
 package org.blackhuhu.commandsystem.database;
 
 import net.neoforged.neoforge.common.util.Lazy;
-import org.blackhuhu.commandsystem.api.AutoRegistry;
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
@@ -36,6 +35,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromMap;
+
 /** 本端只登记一份类型和未绑定的读取函数。每个实际存储范围独立持有已访问的句柄。 */
 public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoCloseable {
     private record Getter(String key, boolean watch, DataGetter.Watch<Module, CompletionStage<DataObject>> call) {}
@@ -50,7 +51,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
         volatile boolean closed;
     }
 
-    protected final DataObjectCodec objects;
+    protected final DataCodecRegistry objects;
     private final Catalog catalog;
     private final boolean owner;
     private final Storage local;
@@ -60,17 +61,12 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
         this(false, defaultCodec());
     }
 
-    protected static DataObjectCodec defaultCodec() {
-        return AutoRegistry.isReady() ? DataObjectTypeRegister.createDataObjects() : Standalone.CODEC;
-    }
-
-    // 独立工具没有 FML 自动扫描阶段。
-    private static final class Standalone {
-        static final DataObjectCodec CODEC = DataObjectTypeRegister.builtins().create();
+    protected static DataCodecRegistry defaultCodec() {
+        return DataObjectTypeRegister.shared();
     }
 
     /** 服务端主表只记录声明，客户端按需创建各自的存储句柄。 */
-    protected DatabaseRegistryImpl(boolean server, DataObjectCodec objects) {
+    protected DatabaseRegistryImpl(boolean server, DataCodecRegistry objects) {
         this.objects = Objects.requireNonNull(objects);
         catalog = new Catalog();
         owner = true;
@@ -367,7 +363,7 @@ public class DatabaseRegistryImpl implements DatabaseRegistry.WithHandles, AutoC
                     if (fields.putIfAbsent(name, value) != null)
                         throw new IllegalArgumentException("路径参数与业务字段重名 " + name);
                 });
-                bound = objects.fromMap(fields);
+                bound = fromMap(objects, fields);
             }
             Storage store = storage(true);
             return slot(store, prefix(key)).read(key, bound, dirty, getter.call, store.cache, this::valid);

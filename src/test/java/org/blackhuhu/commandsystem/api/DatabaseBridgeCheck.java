@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.database.DataGetter;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
@@ -27,9 +27,11 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromJava;
+
 /** 使用 FML 实际扫描结果验证版本选择、延迟加载、读取与烘焙签名及客户端代理声明。 */
 public final class DatabaseBridgeCheck {
-    private static final DataObjectCodec CODEC = DataObjectTypeRegister.builtins().create();
+    private static final DataCodecRegistry CODEC = DataObjectTypeRegister.builtins().create();
     private static int created;
 
     private static final class TrackingLoader extends ClassLoader {
@@ -74,7 +76,7 @@ public final class DatabaseBridgeCheck {
     @Version("2") @RegisterDatabase(key = "role", side = Side.CLIENT)
     private static final class Local extends Storage {
         @DataGetter(key = "local", side = Side.CLIENT)
-        private DataObject local(DataObject args) { return args.with("local", CODEC.fromJava(true)); }
+        private DataObject local(DataObject args) { return args.with("local", fromJava(CODEC, true)); }
 
         @DataGetter(key = "inside:local", side = Side.CLIENT)
         private DataObject nested(DataObject args) { return local(args); }
@@ -85,12 +87,12 @@ public final class DatabaseBridgeCheck {
         @DataGetter(key = "plain", side = Side.SERVER)
         private DataObject plain(DataObject args) {
             check(initial != null && args.values().isEmpty(), "读取前必须初始化，且不能注入账号字段");
-            return args.with("id", CODEC.fromJava(id));
+            return args.with("id", fromJava(CODEC, id));
         }
 
         @DataGetter(key = "watch", side = Side.COMMON)
         private DataObject watch(DataObject args, DirtyMarkTransfer dirty) {
-            return args.with("watch", CODEC.fromJava(dirty != null));
+            return args.with("watch", fromJava(CODEC, dirty != null));
         }
 
         @DataGetter(key = "async", side = Side.COMMON)
@@ -107,7 +109,7 @@ public final class DatabaseBridgeCheck {
         private DataObject health(DataObject args, DirtyMarkTransfer dirty) { return watch(args, dirty); }
 
         @DataGetter(key = "actors/admin/health", side = Side.SERVER)
-        private DataObject admin(DataObject args) { return args.with("admin", CODEC.fromJava(true)); }
+        private DataObject admin(DataObject args) { return args.with("admin", fromJava(CODEC, true)); }
 
         @DataGetter(key = "actors/<name>/<kind>.txt", side = Side.SERVER)
         private DataObject text(DataObject args) { return args; }
@@ -352,8 +354,8 @@ public final class DatabaseBridgeCheck {
         unknown(server, "role:removed", empty);
         unknown(server, "plain", empty);
         unknown(client, "role:role:local", empty);
-        unknown(server, "role:actors/42/health", empty.with("id", CODEC.fromJava("42")));
-        unknown(server, "role:actors/42/report.log.txt", empty.with("owner", CODEC.fromJava("other")));
+        unknown(server, "role:actors/42/health", empty.with("id", fromJava(CODEC, "42")));
+        unknown(server, "role:actors/42/report.log.txt", empty.with("owner", fromJava(CODEC, "other")));
         unknown(server, "role:actors/42/health/more", empty);
         unknown(server, "role:actors/../health", empty);
         unknown(server, "role:actors//health", empty);
@@ -361,17 +363,17 @@ public final class DatabaseBridgeCheck {
         check(clientLoader.requested.isEmpty() && serverLoader.requested.isEmpty(),
                 "登记、初始化、进度查询和无效读取都不应加载实现类");
         check(created == 0, "无效读取不能触发懒加载");
-        check(client.read("role:local", empty).toCompletableFuture().join().get("local", CODEC, Boolean.class), "客户端胜出类");
-        check(client.read("role:inside:local", empty).toCompletableFuture().join().get("local", CODEC, Boolean.class), "只在首个冒号处分派");
-        int id = Math.toIntExact(server.read("role:plain", empty).toCompletableFuture().join().get("id", CODEC, Long.class));
-        check(created == 2 && server.read("role:async", empty).toCompletableFuture().join().get("id", CODEC, Long.class) == id,
+        check(client.read("role:local", empty).toCompletableFuture().join().get("local").orElseThrow().toJava(Boolean.class), "客户端胜出类");
+        check(client.read("role:inside:local", empty).toCompletableFuture().join().get("local").orElseThrow().toJava(Boolean.class), "只在首个冒号处分派");
+        int id = Math.toIntExact(server.read("role:plain", empty).toCompletableFuture().join().get("id").orElseThrow().toJava(Long.class));
+        check(created == 2 && server.read("role:async", empty).toCompletableFuture().join().get("id").orElseThrow().toJava(Long.class) == id,
                 "同步和异步函数应复用同一存储");
         check(server.release("role"), "结束读取后应能释放实例");
-        check(server.read("role:plain", empty).toCompletableFuture().join().get("id", CODEC, Long.class) != id, "读取函数不得捕获旧实例");
+        check(server.read("role:plain", empty).toCompletableFuture().join().get("id").orElseThrow().toJava(Long.class) != id, "读取函数不得捕获旧实例");
         var dirty = new DirtyMarkTransfer();
-        check(!server.read("role:watch", empty).toCompletableFuture().join().get("watch", CODEC, Boolean.class), "普通读取应传 null");
-        check(server.read("role:watch", empty, dirty).toCompletableFuture().join().get("watch", CODEC, Boolean.class), "同步监听");
-        check(server.read("role:asyncWatch", empty, dirty).toCompletableFuture().join().get("watch", CODEC, Boolean.class), "异步监听");
+        check(!server.read("role:watch", empty).toCompletableFuture().join().get("watch").orElseThrow().toJava(Boolean.class), "普通读取应传 null");
+        check(server.read("role:watch", empty, dirty).toCompletableFuture().join().get("watch").orElseThrow().toJava(Boolean.class), "同步监听");
+        check(server.read("role:asyncWatch", empty, dirty).toCompletableFuture().join().get("watch").orElseThrow().toJava(Boolean.class), "异步监听");
         paths(server, empty);
         check(clientLoader.requested.equals(Set.of(Local.class.getName())), "客户端只能解析自己的胜出类");
         check(serverLoader.requested.equals(Set.of(Remote.class.getName())), "服务端只能解析访问过的胜出类");
@@ -417,22 +419,22 @@ public final class DatabaseBridgeCheck {
     }
 
     private static void paths(DatabaseRegistryImpl server, DataObject empty) {
-        var args = empty.with("detail", CODEC.fromJava(true));
+        var args = empty.with("detail", fromJava(CODEC, true));
         var health = server.read("role:actors/0042/health", args, new DirtyMarkTransfer()).toCompletableFuture().join();
-        check(health.get("id", CODEC, String.class).equals("0042") && health.get("detail", CODEC, Boolean.class) && health.get("watch", CODEC, Boolean.class)
+        check(health.get("id").orElseThrow().toJava(String.class).equals("0042") && health.get("detail").orElseThrow().toJava(Boolean.class) && health.get("watch").orElseThrow().toJava(Boolean.class)
                 && args.values().size() == 1, "原业务参数保持不变，路径参数按字符串传入监听方法");
         var admin = server.read("role:actors/admin/health", empty).toCompletableFuture().join();
-        check(admin.get("admin", CODEC, Boolean.class) && admin.values().size() == 1, "固定路径优先且不注入参数");
+        check(admin.get("admin").orElseThrow().toJava(Boolean.class) && admin.values().size() == 1, "固定路径优先且不注入参数");
         var log = server.read("role:actors/admin/app.v1.log.txt", empty).toCompletableFuture().join();
-        check(log.get("owner", CODEC, String.class).equals("admin") && log.get("log_name", CODEC, String.class).equals("app.v1")
+        check(log.get("owner").orElseThrow().toJava(String.class).equals("admin") && log.get("log_name").orElseThrow().toJava(String.class).equals("app.v1")
                 && log.values().size() == 2, "固定分支未完整命中时回退，优先长后缀并按终点取参数名");
         var text = server.read("role:actors/42/info.txt", empty).toCompletableFuture().join();
-        check(text.get("name", CODEC, String.class).equals("42") && text.get("kind", CODEC, String.class).equals("info"), "后缀优先于普通参数");
+        check(text.get("name").orElseThrow().toJava(String.class).equals("42") && text.get("kind").orElseThrow().toJava(String.class).equals("info"), "后缀优先于普通参数");
         var field = server.read("role:actors/42/info.TXT", empty).toCompletableFuture().join();
-        check(field.get("who", CODEC, String.class).equals("42") && field.get("field", CODEC, String.class).equals("info.TXT"), "后缀区分大小写");
+        check(field.get("who").orElseThrow().toJava(String.class).equals("42") && field.get("field").orElseThrow().toJava(String.class).equals("info.TXT"), "后缀区分大小写");
         for (var path : new String[]{"records/main.html", "records/a/b/main.html"}) {
             var data = server.read("role:" + path, empty).toCompletableFuture().join();
-            check(data.values().size() == 1 && data.get("name", CODEC, String.class).equals("main"), "递归匹配不产生参数");
+            check(data.values().size() == 1 && data.get("name").orElseThrow().toJava(String.class).equals("main"), "递归匹配不产生参数");
         }
     }
 

@@ -3,7 +3,7 @@ package org.blackhuhu.commandsystem.backend.command;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 
 import java.io.IOException;
 import java.io.StringReader;
@@ -12,6 +12,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
+
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromMap;
 
 /** 匹配前只确定词边界，匹配成功后再按终点模板解出具名参数。 */
 final class CommandInput {
@@ -25,10 +27,10 @@ final class CommandInput {
         }
     }
 
-    private final DataObjectCodec objects;
+    private final DataCodecRegistry objects;
     private int remaining;
 
-    CommandInput(DataObjectCodec objects) {
+    CommandInput(DataCodecRegistry objects) {
         this.objects = objects;
     }
 
@@ -88,7 +90,7 @@ final class CommandInput {
                 throw new IllegalArgumentException("指令参数无效 " + parameter.name(), failure);
             }
         }
-        return objects.fromMap(fields);
+        return fromMap(objects, fields);
     }
 
     private Object convert(String type, String word) {

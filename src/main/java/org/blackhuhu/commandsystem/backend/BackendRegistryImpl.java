@@ -6,7 +6,7 @@ import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandChannel;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandRoute;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
@@ -33,11 +33,11 @@ public class BackendRegistryImpl implements BackendRegistry.Networked, CommandWa
     private volatile DataObject initData;
     final CommandRuntime commands;
 
-    public BackendRegistryImpl(DataObjectCodec objects, Supplier<Side> source, Supplier<ServerDatabaseRegistry> database) {
+    public BackendRegistryImpl(DataCodecRegistry objects, Supplier<Side> source, Supplier<ServerDatabaseRegistry> database) {
         this(Side.COMMON, objects, source, database);
     }
 
-    public BackendRegistryImpl(Side side, DataObjectCodec objects, Supplier<Side> source,
+    public BackendRegistryImpl(Side side, DataCodecRegistry objects, Supplier<Side> source,
                                Supplier<ServerDatabaseRegistry> database) {
         this.side = Objects.requireNonNull(side);
         this.source = Objects.requireNonNull(source);

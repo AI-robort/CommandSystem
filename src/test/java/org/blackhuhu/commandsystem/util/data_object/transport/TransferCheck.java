@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.util.data_object.transport;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Limits;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
 
@@ -11,15 +11,17 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromMap;
+
 public final class TransferCheck {
     private TransferCheck() {}
 
     /** 故意允许错误的元数据和可变数组，模拟来自连接的分段。 */
     private record Input(UUID transferId, int index, int count, int totalBytes, byte[] bytes) implements Part {}
 
-    public static void run(DataObjectCodec codec) {
-        DataObject object = codec.fromMap(Map.of("name", "分段测试")).withLocal("ref", new Object());
-        int total = codec.encode(object).length;
+    public static void run(DataCodecRegistry codec) {
+        DataObject object = fromMap(codec, Map.of("name", "分段测试")).withLocal("ref", new Object());
+        int total = codec.objectCodec().encode(object, codec).length;
         int size = Math.ceilDiv(total, 4);
         Limits limits = new Limits(size, 4, 2, total, 10);
         AtomicLong clock = new AtomicLong();
@@ -47,7 +49,7 @@ public final class TransferCheck {
                 check(receiver.accept(parts.get(i)).isEmpty());
             }
             DataObject restored = receiver.accept(first).orElseThrow();
-            check(restored.get("name", codec, String.class).equals("分段测试"));
+            check(restored.get("name").orElseThrow().toJava(String.class).equals("分段测试"));
             check(restored.get("ref").isEmpty());
             check(otherConnection.accept(second).isEmpty());
         }

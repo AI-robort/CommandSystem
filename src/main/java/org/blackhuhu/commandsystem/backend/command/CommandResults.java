@@ -2,7 +2,7 @@ package org.blackhuhu.commandsystem.backend.command;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry.Code;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,12 +11,14 @@ import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromMap;
+
 /** 统一构造本端指令回执。详细故障只写入本端日志。 */
 final class CommandResults {
     private static final Logger LOGGER = LoggerFactory.getLogger(CommandResults.class);
-    private final DataObjectCodec objects;
+    private final DataCodecRegistry objects;
 
-    CommandResults(DataObjectCodec objects) {
+    CommandResults(DataCodecRegistry objects) {
         this.objects = objects;
     }
 
@@ -29,7 +31,7 @@ final class CommandResults {
         fields.put("code", code.name());
         fields.put("message", message);
         fields.put("data", data);
-        return objects.fromMap(fields);
+        return fromMap(objects, fields);
     }
 
     CompletableFuture<DataObject> reject(Code code) {
@@ -67,10 +69,10 @@ final class CommandResults {
     DataObject forwarded(DataObject reply) {
         if (!(reply instanceof org.blackhuhu.commandsystem.util.data_object.DataObject))
             throw new IllegalArgumentException("转发回执需要受管的数据对象");
-        Code code = Code.valueOf(reply.get("code", objects, String.class));
-        String message = reply.get("message", objects, String.class);
+        Code code = Code.valueOf(reply.get("code").orElseThrow().toJava(String.class));
+        String message = reply.get("message").orElseThrow().toJava(String.class);
         if (reply.values().size() != 3) throw new IllegalArgumentException("转发回执字段无效");
-        var data = reply.get("data").orElseThrow();
+        var data = reply.get("data").orElseThrow().current();
         if (data.type() == null)
             throw new IllegalArgumentException("回执缺少数据字段");
         if (code == Code.SUCCESS) {

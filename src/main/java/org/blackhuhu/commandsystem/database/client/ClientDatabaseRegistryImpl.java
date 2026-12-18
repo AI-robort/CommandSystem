@@ -1,8 +1,8 @@
 package org.blackhuhu.commandsystem.database.client;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.Value;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.ValueContainer;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_client.ClientDatabaseRegistry;
 import org.blackhuhu.commandsystem.database.DatabaseProtocol.Tag;
@@ -23,10 +23,11 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 import static org.blackhuhu.commandsystem.database.DatabaseProtocol.*;
+import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs.fromMap;
 
 /** 一个逻辑客户端的本地存储和 COMMON 读取桩。每个查询目标共用一条远端订阅。 */
 public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl implements ClientDatabaseRegistry {
-    private record Query(String key, Map<String, Value> args) {}
+    private record Query(String key, Map<String, ValueContainer> args) {}
 
     private static final class Subscription {
         final long id;
@@ -54,7 +55,7 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     private boolean disconnected;
     private boolean closed;
 
-    public ClientDatabaseRegistryImpl(DataObjectCodec objects, Consumer<DataObject> send) {
+    public ClientDatabaseRegistryImpl(DataCodecRegistry objects, Consumer<DataObject> send) {
         super(false, objects);
         this.send = Objects.requireNonNull(send);
     }
@@ -111,7 +112,7 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         requests.put(request.id, request);
         try {
             if (tag != null) transmit(request);
-            else if (requests.size() == 1) send.accept(objects.fromMap(Map.of("op", "hello")));
+            else if (requests.size() == 1) send.accept(fromMap(objects, Map.of("op", "hello")));
         } catch (RuntimeException failure) {
             complete(request, null, failure);
         }
@@ -130,7 +131,7 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
 
     public synchronized void receive(DataObject packet) {
         if (closed || disconnected) return;
-        String op = packet.get("op", objects, String.class);
+        String op = packet.get("op").orElseThrow().toJava(String.class);
         Tag incoming = Tag.from(packet, objects);
         if ("binding".equals(op)) {
             boolean first = tag == null;
@@ -152,18 +153,18 @@ public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         }
         if (!incoming.equals(tag)) return;
         if ("dirty".equals(op)) {
-            Subscription sub = subscriptions.get(packet.get("subscription", objects, Long.class));
+            Subscription sub = subscriptions.get(packet.get("subscription").orElseThrow().toJava(Long.class));
             if (sub != null) {
                 sub.changes++;
                 sub.listeners.markDirty();
             }
             return;
         }
-        Request request = requests.get(packet.get("request", objects, Long.class));
+        Request request = requests.get(packet.get("request").orElseThrow().toJava(Long.class));
         if (request == null) return;
         switch (op) {
-            case "result" -> complete(request, packet.get("data", objects, DataObject.class), null);
-            case "error" -> complete(request, null, switch (packet.get("reason", objects, String.class)) {
+            case "result" -> complete(request, packet.get("data").orElseThrow().toJava(DataObject.class), null);
+            case "error" -> complete(request, null, switch (packet.get("reason").orElseThrow().toJava(String.class)) {
                 case "denied" -> new SecurityException("无权读取 " + request.key);
                 case "unsupported" -> new UnsupportedOperationException("不支持监听 " + request.key);
                 case "timeout" -> new TimeoutException("服务端读取超时 " + request.key);

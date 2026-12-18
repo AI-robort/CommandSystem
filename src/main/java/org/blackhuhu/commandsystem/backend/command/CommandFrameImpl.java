@@ -153,9 +153,9 @@ final class CommandFrameImpl implements CommandFrame {
         // 回执可由调用方修改。传播失败时使用交付时的结果，不能伪造失败或篡改错误码。
         var reply = snapshot(origin.host.nested(this, input));
         if (root.failure != null) throw new Abort(root.failure.code());
-        Code code = Code.valueOf(reply.get("code", origin.host.objects, String.class));
+        Code code = Code.valueOf(reply.get("code").orElseThrow().toJava(String.class));
         if (code != Code.SUCCESS)
-            failures.put(reply, new Failure(code, reply.get("message", origin.host.objects, String.class)));
+            failures.put(reply, new Failure(code, reply.get("message").orElseThrow().toJava(String.class)));
         return reply;
     }
 
@@ -242,10 +242,10 @@ final class CommandFrameImpl implements CommandFrame {
             if (!future.isDone() && action == null && view.hasWork()) throw abort(Code.EXECUTION_FAILED);
             if (future.isDone()) {
                 var reply = future.join();
-                Code code = Code.valueOf(reply.get("code", origin.host.objects, String.class));
+                Code code = Code.valueOf(reply.get("code").orElseThrow().toJava(String.class));
                 if (code != Code.SUCCESS) {
                     targetDenied = code == Code.FORBIDDEN && view.targetDenied() && origin.live();
-                    fail(code, reply.get("message", origin.host.objects, String.class));
+                    fail(code, reply.get("message").orElseThrow().toJava(String.class));
                     discard();
                     return invoked;
                 }

@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.database.server;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.database.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
@@ -37,9 +37,9 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         volatile long revision;
         DataObject initial;
 
-        Binding current(UUID player, DataObjectCodec objects) {
+        Binding current(UUID player, DataCodecRegistry objects) {
             DataObject account = byPlayer.get(player);
-            return new Binding(player, account == null ? null : account.get(ACCOUNT_ID, objects, UUID.class),
+            return new Binding(player, account == null ? null : account.get(ACCOUNT_ID).orElseThrow().toJava(UUID.class),
                     epochs.getOrDefault(player, 0L));
         }
     }
@@ -55,7 +55,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         this(defaultCodec());
     }
 
-    ServerDatabaseRegistryImpl(DataObjectCodec objects) {
+    ServerDatabaseRegistryImpl(DataCodecRegistry objects) {
         super(true, objects);
         accounts = new Accounts();
         binding = null;
@@ -200,7 +200,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
     public Optional<DatabaseRegistry> storageByAccount(UUID accountId) {
         synchronized (accounts) {
             return account(accountId).map(snapshot -> {
-                UUID player = snapshot.get(PLAYER_ID, objects, UUID.class);
+                UUID player = snapshot.get(PLAYER_ID).orElseThrow().toJava(UUID.class);
                 return bound(new Binding(player, accountId, accounts.epochs.get(player)), () -> true);
             });
         }
@@ -220,17 +220,17 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         account = copyOf(account);
         UUID player;
         try {
-            if (!accountId.equals(account.get(ACCOUNT_ID, objects, UUID.class))) {
+            if (!accountId.equals(account.get(ACCOUNT_ID).orElseThrow().toJava(UUID.class))) {
                 throw new IllegalArgumentException("账号 UUID 与索引键不一致");
             }
-            player = account.get(PLAYER_ID, objects, UUID.class);
+            player = account.get(PLAYER_ID).orElseThrow().toJava(UUID.class);
         } catch (NoSuchElementException missing) {
             throw new IllegalArgumentException("账号缺少 UUID 字段", missing);
         }
         synchronized (accounts) {
             manage(player);
             DataObject previous = accounts.byAccount.get(accountId);
-            if (previous != null && !player.equals(previous.get(PLAYER_ID, objects, UUID.class))) {
+            if (previous != null && !player.equals(previous.get(PLAYER_ID).orElseThrow().toJava(UUID.class))) {
                 throw new IllegalArgumentException("不能更改账号归属");
             }
             DataObject current = accounts.byPlayer.get(player);
@@ -249,7 +249,7 @@ public final class ServerDatabaseRegistryImpl extends DatabaseRegistryImpl imple
         synchronized (accounts) {
             manage(Objects.requireNonNull(playerId));
             DataObject account = accounts.byAccount.get(Objects.requireNonNull(accountId));
-            if (account == null || !playerId.equals(account.get(PLAYER_ID, objects, UUID.class))) {
+            if (account == null || !playerId.equals(account.get(PLAYER_ID).orElseThrow().toJava(UUID.class))) {
                 throw new IllegalArgumentException("该玩家没有此账号");
             }
             DataObject current = accounts.byPlayer.get(playerId);

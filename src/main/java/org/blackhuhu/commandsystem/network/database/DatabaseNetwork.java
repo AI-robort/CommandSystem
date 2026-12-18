@@ -22,7 +22,7 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiRegistry;
 import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.backend.ServerBackend;
@@ -156,7 +156,7 @@ public final class DatabaseNetwork {
     }
 
     private static final class ServerRuntime {
-        final DataObjectCodec objects = DataObjectTypeRegister.createDataObjects();
+        final DataCodecRegistry objects = DataObjectTypeRegister.createDataObjects();
         final ServerDatabaseRegistryImpl database;
         final ServerBackend backend;
         final MinecraftServer server;
@@ -234,7 +234,7 @@ public final class DatabaseNetwork {
     }
 
     private static final class ClientRuntime {
-        final DataObjectCodec objects = DataObjectTypeRegister.createDataObjects();
+        final DataCodecRegistry objects = DataObjectTypeRegister.createDataObjects();
         final ClientDatabaseRegistryImpl database;
         final BackendRegistryImpl backend;
         final GuiRegistryImpl gui;

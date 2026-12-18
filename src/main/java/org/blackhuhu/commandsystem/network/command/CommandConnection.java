@@ -5,11 +5,11 @@ import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.common.extensions.ICommonPacketListener;
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandChannel;
-import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage.Open;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
-import org.blackhuhu.commandsystem.network.ObjectParts;
+import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.database.DatabaseProtocol.Versions;
+import org.blackhuhu.commandsystem.network.ObjectParts;
 import org.blackhuhu.commandsystem.util.data_object.transport.DataObjectTransfer;
 
 import java.util.Optional;
@@ -21,7 +21,7 @@ public final class CommandConnection implements CommandChannel.Peer, AutoCloseab
     private final ICommonPacketListener listener;
     private final BackendRegistry.Networked backend;
     private final CommandWire wire;
-    private final DataObjectCodec codec;
+    private final DataCodecRegistry codec;
     private final Supplier<Versions> versions;
     private final Supplier<ServerPlayer> player;
     private final boolean supported;
@@ -34,7 +34,7 @@ public final class CommandConnection implements CommandChannel.Peer, AutoCloseab
     private Open pending;
     private CommandMessage.Catalog pendingCatalog;
 
-    public CommandConnection(ICommonPacketListener listener, BackendRegistry backend, DataObjectCodec codec,
+    public CommandConnection(ICommonPacketListener listener, BackendRegistry backend, DataCodecRegistry codec,
                              Supplier<Versions> versions, Supplier<ServerPlayer> player) {
         this.listener = listener;
         this.backend = (BackendRegistry.Networked) backend;

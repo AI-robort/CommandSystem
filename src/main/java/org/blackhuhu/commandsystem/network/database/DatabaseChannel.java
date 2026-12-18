@@ -4,8 +4,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type;
 import net.neoforged.neoforge.common.extensions.ICommonPacketListener;
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.network.ObjectParts;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.util.data_object.transport.DataObjectTransfer;
 
 import java.util.Optional;
@@ -20,7 +20,7 @@ final class DatabaseChannel implements AutoCloseable {
     private final boolean supported;
     private volatile boolean closed;
 
-    DatabaseChannel(ICommonPacketListener listener, Type<DatabasePayload> outboundType, DataObjectCodec codec) {
+    DatabaseChannel(ICommonPacketListener listener, Type<DatabasePayload> outboundType, DataCodecRegistry codec) {
         this.listener = listener;
         this.outboundType = outboundType;
         this.supported = listener.hasChannel(outboundType);
@@ -29,7 +29,7 @@ final class DatabaseChannel implements AutoCloseable {
         outgoing = new DataObjectTransfer(codec, limits);
     }
 
-    static DataObjectTransfer.Limits limits(DataObjectCodec codec) {
+    static DataObjectTransfer.Limits limits(DataCodecRegistry codec) {
         return ObjectParts.limits(codec);
     }
 

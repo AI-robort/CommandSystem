@@ -10,7 +10,7 @@ import org.blackhuhu.commandsystem.api.backend.command.CommandSource;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandChannel;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandRoute;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_server.ServerDatabaseRegistry;
 import org.blackhuhu.commandsystem.api.gui_vm.RenderContext;
@@ -111,7 +111,7 @@ public final class CommandRuntime implements CommandWatch, AutoCloseable {
     private final Map<String, Set<Node>> moduleCommands = new HashMap<>();
     // 由 root 锁保护。关闭后仅保留弱键和空值，迟到的刷新不能重新匹配到其他指令。
     private final Map<DirtyMarkTransfer, CommandSubscription> subscriptions = new WeakHashMap<>();
-    final DataObjectCodec objects;
+    final DataCodecRegistry objects;
     private final Map<UUID, CommandLink> channels = new ConcurrentHashMap<>();
     private final Map<UUID, CommandLink> players = new ConcurrentHashMap<>();
     private volatile CommandLink clientLink;
@@ -126,7 +126,7 @@ public final class CommandRuntime implements CommandWatch, AutoCloseable {
     private final Supplier<Side> source;
     private final Supplier<ServerDatabaseRegistry> database;
 
-    public CommandRuntime(Side side, DataObjectCodec objects, Supplier<Side> source,
+    public CommandRuntime(Side side, DataCodecRegistry objects, Supplier<Side> source,
                           Supplier<ServerDatabaseRegistry> database, Function<String, ModuleHandle<?>> lookup,
                           Consumer<Module> bindModule, BooleanSupplier ready) {
         this.lookup = Objects.requireNonNull(lookup);
@@ -489,8 +489,8 @@ public final class CommandRuntime implements CommandWatch, AutoCloseable {
 
     private CompletionStage<DataObject> query(CommandSubscription watch, ModuleHandle<?> owner, DataObject args,
                                               ServerDatabaseRegistry account, CallOrigin identity, String input) {
-        if (!watch.live() || account != null && !watch.database.account().get(ServerDatabaseRegistry.ACCOUNT_ID, objects, UUID.class)
-                .equals(account.account().get(ServerDatabaseRegistry.ACCOUNT_ID, objects, UUID.class))) {
+        if (!watch.live() || account != null && !watch.database.account().get(ServerDatabaseRegistry.ACCOUNT_ID).orElseThrow().toJava(UUID.class)
+                .equals(account.account().get(ServerDatabaseRegistry.ACCOUNT_ID).orElseThrow().toJava(UUID.class))) {
             watch.close();
             return results.reject(watch.context != null ? Code.UNAVAILABLE : Code.FORBIDDEN);
         }
@@ -499,7 +499,7 @@ public final class CommandRuntime implements CommandWatch, AutoCloseable {
                 .thenApply(reply -> {
                     if (reply == null || !watch.live()) return results.error(Code.UNAVAILABLE);
                     // 业务失败照常交付。已生效的订阅由调用方在消费回执后决定是否关闭。
-                    if (Code.SUCCESS.name().equals(reply.get("code", objects, String.class))) watch.activate();
+                    if (Code.SUCCESS.name().equals(reply.get("code").orElseThrow().toJava(String.class))) watch.activate();
                     return reply;
                 });
     }
@@ -508,8 +508,8 @@ public final class CommandRuntime implements CommandWatch, AutoCloseable {
         if (account != null) {
             DataObject record = account.account();
             return new CallOrigin(this, origin, CommandSource.Kind.PLAYER,
-                    record.get(ServerDatabaseRegistry.PLAYER_ID, objects, UUID.class),
-                    record.get(ServerDatabaseRegistry.ACCOUNT_ID, objects, UUID.class),
+                    record.get(ServerDatabaseRegistry.PLAYER_ID).orElseThrow().toJava(UUID.class),
+                    record.get(ServerDatabaseRegistry.ACCOUNT_ID).orElseThrow().toJava(UUID.class),
                     account instanceof DatabaseRegistryImpl registry ? registry : null, account, gui,
                     null, () -> null, () -> valid(account));
         }

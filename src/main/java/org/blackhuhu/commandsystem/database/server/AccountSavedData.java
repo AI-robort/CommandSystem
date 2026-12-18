@@ -7,7 +7,7 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
 import org.blackhuhu.commandsystem.Commandsystem;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -21,18 +21,18 @@ public final class AccountSavedData extends SavedData {
     private static final int FORMAT = 2;
     private static final String NAME = Commandsystem.MODID + "_accounts";
 
-    private final DataObjectCodec objects;
+    private final DataCodecRegistry objects;
     private final Map<UUID, CompoundTag> extensions = new HashMap<>();
     private CompoundTag pending;
     private ServerDatabaseRegistryImpl database;
     private long savedRevision;
 
-    AccountSavedData(DataObjectCodec objects, CompoundTag pending) {
+    AccountSavedData(DataCodecRegistry objects, CompoundTag pending) {
         this.objects = objects;
         this.pending = pending;
     }
 
-    public static ServerDatabaseRegistryImpl open(ServerLevel overworld, DataObjectCodec objects) {
+    public static ServerDatabaseRegistryImpl open(ServerLevel overworld, DataCodecRegistry objects) {
         var factory = new SavedData.Factory<>(() -> new AccountSavedData(objects, null),
                 (tag, provider) -> new AccountSavedData(objects, tag));
         // 在原版加载器返回后校验，避免它将反序列化异常当作找不到旧档，继而创建空表。
@@ -62,13 +62,13 @@ public final class AccountSavedData extends SavedData {
             CompoundTag entry = entries.getCompound(i);
             UUID id = entry.getUUID("id");
             if (target.account(id).isPresent()) throw new IllegalArgumentException("存档存在重复账号 " + id);
-            var account = objects.decode(entry.getByteArray("snapshot"));
+            var account = objects.objectCodec().decode(entry.getByteArray("snapshot"), objects);
             target.putAccount(id, account);
             for (String key : entry.getAllKeys()) {
                 if ("id".equals(key) || "snapshot".equals(key) || "selected".equals(key)) continue;
                 extensions.computeIfAbsent(id, ignored -> new CompoundTag()).put(key, entry.get(key).copy());
             }
-            UUID player = account.get(PLAYER_ID, objects, UUID.class);
+            UUID player = account.get(PLAYER_ID).orElseThrow().toJava(UUID.class);
             players.add(player);
             if (entry.getBoolean("selected") && selected.put(player, id) != null) {
                 throw new IllegalArgumentException("存档存在重复玩家绑定 " + player);
@@ -91,8 +91,8 @@ public final class AccountSavedData extends SavedData {
             var extra = extensions.get(id);
             var entry = extra == null ? new CompoundTag() : extra.copy();
             entry.putUUID("id", id);
-            entry.putByteArray("snapshot", objects.encode(account));
-            entry.putBoolean("selected", index.players().get(account.get(PLAYER_ID, objects, UUID.class)) == account);
+            entry.putByteArray("snapshot", objects.objectCodec().encode(account, objects));
+            entry.putBoolean("selected", index.players().get(account.get(PLAYER_ID).orElseThrow().toJava(UUID.class)) == account);
             entries.add(entry);
         });
         tag.putInt("format", FORMAT);

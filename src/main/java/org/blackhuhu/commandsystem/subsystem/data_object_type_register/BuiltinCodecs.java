@@ -1,18 +1,43 @@
 package org.blackhuhu.commandsystem.subsystem.data_object_type_register;
 
+import com.google.common.base.Utf8;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
+import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.data.DataType;
+import org.blackhuhu.commandsystem.api.data.Value;
+import org.blackhuhu.commandsystem.api.data.ValueContainer;
+import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.util.data_object.DataTypes;
+import org.blackhuhu.commandsystem.util.data_object.ValueNode;
+import org.blackhuhu.commandsystem.util.data_object.snapshot.BinarySnapshot;
+import org.blackhuhu.commandsystem.util.data_object.value.ByteValue;
+import org.blackhuhu.commandsystem.util.data_object.value.JavaValue;
+import org.blackhuhu.commandsystem.util.data_object.snapshot.LuaSnapshot;
 import org.squiddev.cobalt.*;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+import static org.blackhuhu.commandsystem.util.data_object.ValueContainer.of;
+import static org.blackhuhu.commandsystem.util.data_object.ValueContainer.protocol;
 
 /** 数值使用大端序，字符串使用 UTF-8。 */
 public final class BuiltinCodecs {
@@ -180,5 +205,329 @@ public final class BuiltinCodecs {
             if (value == null || !id.equals(value.toString())) throw new IllegalArgumentException("无效资源键: " + id);
             return value;
         }
+    }
+
+    /** 限额只属于当前同步读写，最外层返回即清除，注册实例没有请求状态。 */
+    private static final ThreadLocal<Budget> ACTIVE = new ThreadLocal<>();
+
+    private static final class Budget {
+        int depth;
+        int remaining;
+        Budget(int remaining) { this.remaining = remaining; }
+    }
+
+    private static <T> T nested(DataCodecRegistry registry, Supplier<T> operation) {
+        Budget budget = ACTIVE.get();
+        if (budget == null) {
+            budget = new Budget(registry.limits().elements());
+            ACTIVE.set(budget);
+        }
+        budget.depth++;
+        try {
+            if (budget.depth > registry.limits().depth()) throw new IllegalArgumentException("嵌套过深或循环引用");
+            return operation.get();
+        } finally {
+            if (--budget.depth == 0) ACTIVE.remove();
+        }
+    }
+
+    private static int count(int size, int bound) {
+        Budget budget = ACTIVE.get();
+        if (size < 0 || size > bound || size > budget.remaining) throw new IllegalArgumentException("字段或元素数量非法");
+        budget.remaining -= size;
+        return size;
+    }
+
+    private static byte[] write(DataCodecRegistry registry, int limit, Consumer<ByteBuf> operation) {
+        return nested(registry, () -> {
+            ByteBuf out = Unpooled.buffer(Math.min(256, limit), limit);
+            try {
+                operation.accept(out);
+                return ByteBufUtil.getBytes(out);
+            } catch (IndexOutOfBoundsException error) {
+                throw new IllegalArgumentException("编码结果超出字节限额", error);
+            } finally {
+                out.release();
+            }
+        });
+    }
+
+    private static <T> T read(DataCodecRegistry registry, byte[] input, int limit, Function<ByteBuf, T> operation) {
+        if (input == null || input.length > limit) throw new IllegalArgumentException("输入为空或超出字节限额");
+        return nested(registry, () -> {
+            ByteBuf in = Unpooled.wrappedBuffer(input);
+            try {
+                T result = operation.apply(in);
+                if (in.isReadable()) throw new IllegalArgumentException("容器有多余字节");
+                return result;
+            } catch (IndexOutOfBoundsException error) {
+                throw new IllegalArgumentException("数据被截断", error);
+            } finally {
+                in.release();
+            }
+        });
+    }
+
+    private static void writeText(ByteBuf out, String text, int limit) {
+        int size = Utf8.encodedLength(text);
+        if (size == 0 || size > limit) throw new IllegalArgumentException("名称为空或超限");
+        out.writeInt(size);
+        ByteBufUtil.reserveAndWriteUtf8(out, text, size);
+    }
+
+    private static ByteBuf slice(ByteBuf in, int limit) {
+        int size = in.readInt();
+        if (size < 0 || size > limit || size > in.readableBytes()) throw new IllegalArgumentException("字段长度非法");
+        return in.readSlice(size);
+    }
+
+    private static String readText(ByteBuf in, int limit) {
+        var text = slice(in, limit);
+        if (!text.isReadable() || !ByteBufUtil.isText(text, StandardCharsets.UTF_8))
+            throw new IllegalArgumentException("空名称或非法 UTF-8");
+        return text.toString(StandardCharsets.UTF_8);
+    }
+
+    private static void writeValue(ByteBuf out, DataType type, ValueContainer value, DataCodecRegistry registry) {
+        org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry.checkType(type);
+        writeText(out, type.id(), registry.limits().objectBytes());
+        out.writeInt(type.version());
+        byte[] data = of(value.current()).encode(registry);
+        out.writeInt(data.length).writeBytes(data);
+    }
+
+    private static ValueContainer readValue(ByteBuf in, DataCodecRegistry registry) {
+        var type = new DataType(readText(in, registry.limits().objectBytes()), in.readInt());
+        var bytes = ByteBufUtil.getBytes(slice(in, registry.limits().valueBytes()));
+        if (DataTypes.OBJECT.equals(type))
+            return of(JavaValue.container(null, type, registry.objectCodec().decode(bytes, registry)));
+        if (DataTypes.LIST.equals(type))
+            return of(JavaValue.container(null, type, registry.listCodec().decode(bytes, registry)));
+        return of(fromBytes(registry, type, bytes));
+    }
+
+    @Version("1.0.0")
+    @RegisterDataCodec(id = "commandsystem:object", javaType = DataObject.class)
+    public static final class ObjectCodec implements DataCodecRegistry.Binary<DataObject> {
+        @Override public byte[] encode(DataObject object, DataCodecRegistry registry) {
+            if (object == null) throw new IllegalArgumentException("对象不能为空");
+            return write(registry, registry.limits().objectBytes(), out -> {
+                // 格式 1 保留原修订号的 16 字节。跳过未注册的原始字段后再回填数量。
+                out.writeInt(1).writeZero(16);
+                int offset = out.writerIndex();
+                out.writeInt(0);
+                int size = 0;
+                var fields = object.values();
+                if (!(object instanceof org.blackhuhu.commandsystem.util.data_object.DataObject)) {
+                    if (fields.size() > registry.limits().fields()) throw new IllegalArgumentException("字段数超限");
+                    var unique = new LinkedHashMap<>(fields);
+                    if (unique.size() != fields.size()) throw new IllegalArgumentException("重复字段名");
+                    fields = unique;
+                }
+                for (var entry : fields.entrySet()) {
+                    var value = entry.getValue();
+                    var type = protocol(registry, ValueNode.source(value.current()));
+                    if (type == null) continue;
+                    if (++size > registry.limits().fields()) throw new IllegalArgumentException("对象字段数超限");
+                    count(1, 1);
+                    writeText(out, entry.getKey(), registry.limits().keyBytes());
+                    writeValue(out, type, value, registry);
+                }
+                out.setInt(offset, size);
+            });
+        }
+
+        @Override public DataObject decode(byte[] bytes, DataCodecRegistry registry) {
+            return read(registry, bytes, registry.limits().objectBytes(), in -> {
+                if (in.readInt() != 1) throw new IllegalArgumentException("不支持的对象格式");
+                in.skipBytes(16);
+                int size = count(in.readInt(), registry.limits().fields());
+                var fields = new LinkedHashMap<String, ValueContainer>();
+                for (int i = 0; i < size; i++) {
+                    String key = readText(in, registry.limits().keyBytes());
+                    if (fields.containsKey(key)) throw new IllegalArgumentException("重复字段名 " + key);
+                    fields.put(key, readValue(in, registry));
+                }
+                return new org.blackhuhu.commandsystem.util.data_object.DataObject(fields);
+            });
+        }
+    }
+
+    @Version("1.0.0")
+    @RegisterDataCodec(id = "commandsystem:list", javaType = List.class)
+    public static final class ListCodec implements DataCodecRegistry.Binary<List<ValueContainer>> {
+        @Override public byte[] encode(List<ValueContainer> list, DataCodecRegistry registry) {
+            return write(registry, registry.limits().valueBytes(), out -> {
+                out.writeInt(count(list.size(), registry.limits().elements()));
+                for (var item : list) writeValue(out, ValueNode.source(item.current()).type(), item, registry);
+            });
+        }
+
+        @Override public List<ValueContainer> decode(byte[] bytes, DataCodecRegistry registry) {
+            return read(registry, bytes, registry.limits().valueBytes(), in -> {
+                int size = count(in.readInt(), registry.limits().elements());
+                var list = new ArrayList<ValueContainer>();
+                for (int i = 0; i < size; i++) list.add(readValue(in, registry));
+                return List.copyOf(list);
+            });
+        }
+    }
+
+    /** 显式导入协议数据。普通 put 不使用这里的类型推断。 */
+    public static DataObject fromMap(DataCodecRegistry registry, Map<String, ?> fields) {
+        return (DataObject) ((JavaValue<?>) fromJava(registry, DataTypes.OBJECT, fields)).value();
+    }
+
+    public static Value fromJava(DataCodecRegistry registry, Object value) {
+        switch (value) {
+            case null -> {
+                return fromBytes(registry, DataTypes.NULL, new byte[0]);
+            }
+            case ValueContainer field -> {
+                return field.current();
+            }
+            case Value field -> {
+                return field;
+            }
+            default -> {
+            }
+        }
+        var type = registry.inferJavaType(value).orElseThrow(() ->
+                new IllegalArgumentException("无法推断唯一的数据类型 " + value.getClass().getName()));
+        return fromJava(registry, type, value);
+    }
+
+    public static Value fromJava(DataCodecRegistry registry, DataType type, Object value) {
+        if (value == null || value instanceof Value || value instanceof ValueContainer || DataTypes.NULL.equals(type))
+            throw new IllegalArgumentException("非法 Java 数据");
+        if (DataTypes.OBJECT.equals(type) || DataTypes.LIST.equals(type))
+            return nested(registry, () -> structure(registry, type, value));
+        var expected = ((org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry) registry).javaType(type);
+        Object actual = value;
+        if (expected == Long.class && (value instanceof Integer || value instanceof Short || value instanceof Byte))
+            actual = ((Number) value).longValue();
+        else if (expected == Double.class && value instanceof Float f) actual = f.doubleValue();
+        if (!expected.isInstance(actual)) throw new IllegalArgumentException("Java 类型不匹配 " + expected);
+        return JavaValue.typed(type, actual);
+    }
+
+    private static Value structure(DataCodecRegistry registry, DataType type, Object value) {
+        if (DataTypes.OBJECT.equals(type)) {
+            var map = value instanceof DataObject data ? data.values() : value;
+            if (!(map instanceof Map<?, ?> input)) throw new IllegalArgumentException("需要对象或字符串键 Map");
+            count(input.size(), registry.limits().fields());
+            var fields = new LinkedHashMap<String, ValueContainer>();
+            for (var entry : input.entrySet()) {
+                if (!(entry.getKey() instanceof String key) || key.isEmpty() || Utf8.encodedLength(key) > registry.limits().keyBytes())
+                    throw new IllegalArgumentException("无效字段名");
+                if (fields.putIfAbsent(key, element(registry, entry.getValue())) != null)
+                    throw new IllegalArgumentException("重复字段名 " + key);
+            }
+            var object = value instanceof org.blackhuhu.commandsystem.util.data_object.DataObject managed
+                    ? managed : new org.blackhuhu.commandsystem.util.data_object.DataObject(fields);
+            return JavaValue.container(null, type, object);
+        }
+        if (!(value instanceof List<?> list)) throw new IllegalArgumentException("需要列表");
+        count(list.size(), registry.limits().elements());
+        var items = new ArrayList<ValueContainer>();
+        for (Object item : list) items.add(element(registry, item));
+        return JavaValue.container(null, type, items);
+    }
+
+    private static ValueContainer element(DataCodecRegistry registry, Object item) {
+        if (!(item instanceof Value || item instanceof ValueContainer)) return of(fromJava(registry, item));
+        var field = item instanceof ValueContainer existing ? existing : of((Value) item);
+        ValueNode source = ValueNode.source(field.current());
+        if (source.structured()) fromJava(registry, source.structure());
+        return field;
+    }
+
+    public static ByteValue fromBytes(DataCodecRegistry registry, DataType type, byte[] bytes) {
+        org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry.checkType(type);
+        var snapshot = new BinarySnapshot(bytes, registry.limits().valueBytes());
+        if (DataTypes.NULL.equals(type) && snapshot.size() != 0) throw new IllegalArgumentException("显式空值不能携带内容");
+        Object parsed = null;
+        if (DataTypes.OBJECT.equals(type)) parsed = registry.objectCodec().decode(snapshot.copy(), registry);
+        if (DataTypes.LIST.equals(type)) parsed = registry.listCodec().decode(snapshot.copy(), registry);
+        return new ByteValue(null, type, snapshot, parsed);
+    }
+
+    public static org.blackhuhu.commandsystem.util.data_object.value.LuaValue fromLua(
+            DataCodecRegistry registry, DataType type, LuaValue value) {
+        org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry.checkType(type);
+        if (value == null || value.isNil() != DataTypes.NULL.equals(type))
+            throw new IllegalArgumentException("Lua 类型冲突 " + type);
+        var snapshot = new LuaSnapshot(value, registry.limits());
+        Object parsed = null;
+        if (DataTypes.OBJECT.equals(type) || DataTypes.LIST.equals(type))
+            parsed = readTable(registry, type, snapshot.copy());
+        return new org.blackhuhu.commandsystem.util.data_object.value.LuaValue(null, type, snapshot, parsed);
+    }
+
+    private static Object readTable(DataCodecRegistry registry, DataType type, LuaValue input) {
+        if (!(input instanceof LuaTable table)) throw new IllegalArgumentException("需要 Lua 表");
+        var fields = new LinkedHashMap<String, ValueContainer>();
+        var items = new ArrayList<ValueContainer>();
+        try {
+            LuaValue key = Constants.NIL;
+            int size = 0;
+            while (true) {
+                var entry = table.next(key);
+                key = entry.first();
+                if (key.isNil()) break;
+                size++;
+                if (DataTypes.LIST.equals(type)) {
+                    if (!(key instanceof LuaInteger) || key.toInteger() < 1) throw new IllegalArgumentException("非法列表下标");
+                } else {
+                    String name = text(luaBytes(key));
+                    if (size > registry.limits().fields() || Utf8.encodedLength(name) > registry.limits().keyBytes())
+                        throw new IllegalArgumentException("Lua 字段超限");
+                    fields.put(name, luaElement(registry, entry.arg(2)));
+                }
+            }
+            if (DataTypes.OBJECT.equals(type)) return new org.blackhuhu.commandsystem.util.data_object.DataObject(fields);
+            for (int i = 1; i <= size; i++) items.add(luaElement(registry, table.rawget(i)));
+            return List.copyOf(items);
+        } catch (LuaError error) {
+            throw new IllegalArgumentException("Lua 表读取失败", error);
+        }
+    }
+
+    private static ValueContainer luaElement(DataCodecRegistry registry, LuaValue value) {
+        DataType type = switch (value) {
+            case LuaBoolean ignored -> DataTypes.BOOLEAN;
+            case LuaInteger ignored -> DataTypes.LONG;
+            case LuaNumber ignored -> DataTypes.DOUBLE;
+            case LuaString ignored -> DataTypes.STRING;
+            case LuaTable table -> table.rawget(1).isNil() ? DataTypes.OBJECT : DataTypes.LIST;
+            default -> throw new IllegalArgumentException("无法推断 Lua 类型 " + value.typeName());
+        };
+        return of(fromLua(registry, type, value));
+    }
+
+    public static LuaSnapshot luaStructure(DataCodecRegistry registry, Object structure) {
+        return nested(registry, () -> {
+            var result = new LuaTable();
+            try {
+                if (structure instanceof DataObject object) {
+                    var fields = object.values();
+                    count(fields.size(), registry.limits().fields());
+                    for (var entry : fields.entrySet()) {
+                        var field = entry.getValue();
+                        if (protocol(registry, ValueNode.source(field.current())) != null)
+                            result.rawset(LuaString.valueOf(utf8(entry.getKey())), of(field.current()).readLua(registry));
+                    }
+                } else {
+                    var list = (List<?>) structure;
+                    count(list.size(), registry.limits().elements());
+                    int index = 1;
+                    for (var item : list)
+                        result.rawset(index++, of(((ValueContainer) item).current()).readLua(registry));
+                }
+                return new LuaSnapshot(result, registry.limits());
+            } catch (LuaError error) {
+                throw new IllegalArgumentException("Lua 表写入失败", error);
+            }
+        });
     }
 }

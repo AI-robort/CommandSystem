@@ -68,11 +68,11 @@ if (dirty.markClean()) {
 
 ## 快照与写入
 
-调用方可以用 `put` 写入已交付的 `DataObject`，持有同一实例的其他代码会看到变化。桥独立保存授权范围和事务基线，`put` 不会自动提交业务更新或触发置脏。调用方通过原句柄调用获授权的写桥，桥检查权限、字段和业务约束。下面的 `cell` 是桥已获准操作的 `BridgeValue`，`codec` 是共享编解码器，`speed` 已通过校验。
+调用方可以用 `put` 写入已交付的 `DataObject`，持有同一实例的其他代码会看到变化。桥独立保存授权范围和事务基线，`put` 不会自动提交业务更新或触发置脏。调用方通过原句柄调用获授权的写桥，桥检查权限、字段和业务约束。下面的 `cell` 是桥已获准操作的 `BridgeValue`，`speed` 已通过校验。
 
 ```java
 var next = cell.get();
-next.put("speed", codec.fromJava(speed));
+next.put("speed", speed);
 cell.set(next);
 ```
 
