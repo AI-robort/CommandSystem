@@ -6,7 +6,7 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
-import org.blackhuhu.commandsystem.util.data_object.transport.DataObjectTransferImpl;
+import org.blackhuhu.commandsystem.util.data_object.transport.DataObjectTransfer;
 
 import java.util.List;
 import java.util.Map;
@@ -30,8 +30,8 @@ public final class DatabasePayloadCheck {
         String text = "数据库".repeat(9_000);
         DataObject object = sender.fromMap(Map.of("body", text));
         var codec = DatabasePayload.codec(type);
-        try (var out = new DataObjectTransferImpl(sender, DatabaseChannel.limits(sender));
-             var in = new DataObjectTransferImpl(receiver, DatabaseChannel.limits(receiver))) {
+        try (var out = new DataObjectTransfer(sender, DatabaseChannel.limits(sender));
+             var in = new DataObjectTransfer(receiver, DatabaseChannel.limits(receiver))) {
             DataObject received = null;
             for (var part : out.split(object)) {
                 check(received == null && part.count() > 1);

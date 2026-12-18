@@ -6,8 +6,7 @@ import net.neoforged.neoforge.common.extensions.ICommonPacketListener;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.network.ObjectParts;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
-import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer;
-import org.blackhuhu.commandsystem.util.data_object.transport.DataObjectTransferImpl;
+import org.blackhuhu.commandsystem.util.data_object.transport.DataObjectTransfer;
 
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -26,8 +25,8 @@ final class DatabaseChannel implements AutoCloseable {
         this.outboundType = outboundType;
         this.supported = listener.hasChannel(outboundType);
         var limits = limits(codec);
-        incoming = new DataObjectTransferImpl(codec, limits);
-        outgoing = new DataObjectTransferImpl(codec, limits);
+        incoming = new DataObjectTransfer(codec, limits);
+        outgoing = new DataObjectTransfer(codec, limits);
     }
 
     static DataObjectTransfer.Limits limits(DataObjectCodec codec) {

@@ -11,12 +11,15 @@ import java.util.function.Consumer;
  * install 只替换状态，可用原值恢复；对外通知和不可撤销的动作留给 published。
  */
 public final class BridgeValue {
-    private volatile DataObject value;
+    // 每次发布有独立身份。即使再次安装同一份快照，也能识别两次读取之间发生过提交。
+    record Published(DataObject data) {}
+
+    private volatile Published current;
     private final Consumer<DataObject> install;
     private final Runnable published;
 
     public BridgeValue(DataObject initial, Consumer<DataObject> install, Runnable published) {
-        this.value = Objects.requireNonNull(initial);
+        this.current = new Published(DataObjectContents.readOnly(initial));
         this.install = Objects.requireNonNull(install);
         this.published = Objects.requireNonNull(published);
     }
@@ -29,11 +32,13 @@ public final class BridgeValue {
         BridgeTransaction.activeBridge().stage(this, DataObjectContents.readOnly(next));
     }
 
-    public DataObject committed() { return value; }
+    public DataObject committed() { return current.data(); }
 
-    void apply(DataObject next) {
-        value = next;
-        install.accept(next);
+    Published current() { return current; }
+
+    void apply(Published next) {
+        current = next;
+        install.accept(next.data());
     }
 
     void notifyChange() { published.run(); }

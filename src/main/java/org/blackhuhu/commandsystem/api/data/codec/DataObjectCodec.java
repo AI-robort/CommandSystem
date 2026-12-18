@@ -2,15 +2,17 @@ package org.blackhuhu.commandsystem.api.data.codec;
 
 import com.mojang.serialization.Codec;
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.data.LocalValue;
 
 import java.util.Map;
 
 /**
  * 对象级协议。实例绑定读写限额与本端已发布的类型索引，可跨线程使用。
  * 对象格式版本、快照修订标识、字段类型版本彼此独立。协议读写保留未知字段的原始字节。
- * 写出时只转换缺失或过期的字节。解包不调用业务类型的解码器。
- * 整次输出使用同一已提交版本。遇到并发提交时重试或明确失败，不能交付混合版本。
- * 生产戳、消费戳、Java 类名均不进入协议。
+ * 写出时按需生成缺失的字节。解包不调用业务类型的解码器。
+ * 编码只读取传入的快照。桥并发发布新快照不会改变本次输出。
+ * 本端戳和 Java 类名均不进入协议。递归跳过 {@link LocalValue} 的键和值，
+ * 不调用其转换器，不生成空值占位。仅含本地字段的对象可编码为空字段表。
  */
 public interface DataObjectCodec {
     /**
@@ -46,20 +48,22 @@ public interface DataObjectCodec {
 
     /**
      * JSON 与 NBT 共用的 Mojang Codec，分别配合 JsonOps 和 NbtOps。
-     * 使用带类型与版本的无损格式，保留顺序、修订标识、未知字节、显式空值及大整数。
+     * 对可传输字段保留顺序、修订标识、未知字节、显式空值及大整数。与二进制使用相同的本地字段过滤。
      * 与二进制入口使用相同的结构限制，读取失败通过 DataResult 返回错误。
      */
     Codec<DataObject> structured();
 
     /**
      * 按顺序写入对象协议版本、修订标识、字段数及各字段的键、类型、版本、长度和原始字节。
-     * 本地字段无法转换时，错误含字段路径、来源类型和目标形态，不交付部分结果。
+     * 先过滤本地字段再计算字段数。普通数据无法转换时，错误含字段路径、来源类型和目标形态，
+     * 不交付部分结果，也不把失败字段当成本地引用跳过。
      */
     byte[] encode(DataObject object);
 
     /**
      * 恢复独立的字段表，已有的二进制表示按当前版本复用。分配内存前检查长度与剩余字节，防止加法溢出。
-     * 未注册的字段类型仍保留类型标识和原始字节。业务入口另行校验允许的字段及类型。
+     * 解码只产生数据字段，不能从报文还原本地引用。未注册类型仍保留类型标识和原始字节。
+     * 业务入口另行校验允许的字段及类型。
      * 两个方向均拒绝超限、重复字段及非法类型标识。解码还应拒绝未知对象格式、
      * 非法 UTF-8、截断和多余字节。失败抛出 IllegalArgumentException，不返回部分对象。
      */

@@ -15,11 +15,7 @@ final class CommandFrameStoreImpl implements CommandFrameStore {
     private final Map<UUID, BridgeTransaction> views = new ConcurrentHashMap<>();
     private final ProducerStamp stamp = new ProducerStamp();
 
-    private record Version(long value) implements Stamp {
-        @Override public boolean same(Stamp other) { return other != null && value == other.value(); }
-    }
-
-    @Override public Stamp committedStamp() { return new Version(stamp.value()); }
+    @Override public Stamp committedStamp() { return stamp.snapshot(); }
 
     @Override public BridgeTransaction open(CommandFrame frame) {
         if (!(frame instanceof CommandFrameImpl call) || call.state() != CommandFrame.State.OPEN)

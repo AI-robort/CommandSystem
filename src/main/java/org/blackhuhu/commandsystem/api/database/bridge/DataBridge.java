@@ -1,15 +1,19 @@
 package org.blackhuhu.commandsystem.api.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.data.LocalValue;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 
 /**
  * 句柄内的一条业务通道。桥键及其协议决定请求字段、业务含义、可能产生的修改和结果字段。
  * 数据库不解析操作类型。桥只处理本桥已获准的目标，不接受业务字段覆盖身份、目标或授权。
+ * 同一逻辑端的参数和返回值可包含 {@link LocalValue}。桥只向获准的调用者交付原引用，
+ * 不从引用推断身份或放宽授权。跨端或持久化时由 DataObject 的序列化规则递归排除本地字段。
  *
  * <p>桥负责检查字段类型、范围和实际业务约束。例如移动桥根据服务端位置、时间与移动能力
- * 校验位移，不能采信请求中的速度上限。独立读取只访问已发布数据。修改须在宿主的写事务中
- * 暂存，提交成功后才发布状态、触发外部动作或通知监听者。拒绝时不留下部分修改。
+ * 校验位移，不能采信请求中的速度上限。独立读取只访问已发布数据。业务更新由获授权的
+ * 写桥从当前事务视图生成并暂存新快照。调用方构造或返回快照不会自动写回。
+ * 提交成功后才发布状态、触发外部动作或通知监听者。失败保留原值，已交付的快照始终不变。
  */
 @FunctionalInterface
 public interface DataBridge {

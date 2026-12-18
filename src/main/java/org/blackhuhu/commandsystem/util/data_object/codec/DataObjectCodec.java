@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.util.data_object;
+package org.blackhuhu.commandsystem.util.data_object.codec;
 
 import com.google.common.base.Utf8;
 import com.mojang.serialization.Codec;
@@ -8,7 +8,10 @@ import io.netty.buffer.Unpooled;
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.DataValue;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
+import org.blackhuhu.commandsystem.api.data.LocalValue;
+import org.blackhuhu.commandsystem.api.data.Value;
+import org.blackhuhu.commandsystem.util.data_object.Builder;
+import org.blackhuhu.commandsystem.util.data_object.DataTypes;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -25,12 +28,12 @@ import java.util.function.Function;
  * 字段依次为 UTF-8 键、类型标识、int 类型版本和内容。字符串及内容均以 int 字节数开头。
  * 列表以 int 元素数开头，元素沿用字段格式，省略键。每次读写独享一份整树额度。
  */
-public final class DataObjectCodecImpl implements DataObjectCodec {
-    private final DataCodecRegistryImpl registry;
+public final class DataObjectCodec implements org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec {
+    private final DataCodecRegistry registry;
     private final Limits limits;
     private final Codec<DataObject> structured;
 
-    public DataObjectCodecImpl(DataCodecRegistryImpl registry, Limits limits) {
+    public DataObjectCodec(DataCodecRegistry registry, Limits limits) {
         if (limits == null || limits.objectBytes() <= 0 || limits.fields() <= 0 || limits.keyBytes() <= 0
                 || limits.valueBytes() <= 0 || limits.depth() <= 0 || limits.elements() <= 0) {
             throw new IllegalArgumentException("所有数据限额必须为正数");
@@ -41,14 +44,14 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
         registry.bind(this);
     }
 
-    public DataCodecRegistryImpl registry() {
+    @Override public DataCodecRegistry registry() {
         return registry;
     }
 
     @Override public Limits limits() { return limits; }
     @Override public int formatVersion() { return 1; }
     @Override public Codec<DataObject> structured() { return structured; }
-    @Override public DataObject.Builder builder() { return new ObjectBuilder(this); }
+    @Override public DataObject.Builder builder() { return new Builder(this); }
 
     @Override
     public DataObject fromMap(Map<String, ?> fields) {
@@ -60,7 +63,7 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
         return builder().putPaths(fields).build();
     }
 
-    void key(String name) {
+    public void key(String name) {
         if (name == null || name.isEmpty() || name.length() > limits.keyBytes()
                 || Utf8.encodedLength(name) > limits.keyBytes()) {
             throw new IllegalArgumentException("字段名为空或超出 UTF-8 字节限额");
@@ -68,7 +71,9 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
     }
 
     /** 构建时只检查结构，不强制生成业务值的字节。 */
-    void validate(Map<String, DataValue> fields) {
+    public void validate(Map<String, Value> fields) {
+        if (fields.size() > limits.fields()) throw new IllegalArgumentException("对象字段数超限");
+        fields.keySet().forEach(this::key);
         new Traversal().writeFields(null, fields, 1);
     }
 
@@ -77,10 +82,7 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
         if (object == null) {
             throw new IllegalArgumentException("对象不能为空");
         }
-        var version = object.stamp();
-        byte[] bytes = write(limits.objectBytes(), out -> new Traversal().writeObject(out, object, 1));
-        if (!version.same(object.stamp())) throw new java.util.ConcurrentModificationException("编码期间数据更新");
-        return bytes;
+        return write(limits.objectBytes(), out -> new Traversal().writeObject(out, object, 1));
     }
 
     byte[] encodeList(List<DataValue> list) {
@@ -153,10 +155,10 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
     }
 
     /** 同一棵树的读写和 Java 导入使用相同的深度定义及元素计数规则。 */
-    final class Traversal {
+    public final class Traversal {
         private int remaining = limits.elements();
 
-        void consume(int count, int depth, boolean object) {
+        public void consume(int count, int depth, boolean object) {
             if (depth > limits.depth() || count < 0 || count > remaining || object && count > limits.fields()) {
                 throw new IllegalArgumentException("嵌套过深或字段、元素数量非法");
             }
@@ -164,23 +166,22 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
         }
 
         /** 父容器已计算字段或列表项本身。复用整棵子树时还需扣除内部的字段和列表项。 */
-        void embedded(DataValue value, int depth) {
-            if (value instanceof DataValueImpl local && !local.hasJava()) return;
-            if (DataTypes.OBJECT.equals(DataCodecRegistryImpl.shape(value))) {
+        public void embedded(DataValue value, int depth) {
+            if (DataTypes.OBJECT.equals(value.type())) {
                 writeObject(null, registry.object(value), depth);
-            } else if (DataTypes.LIST.equals(DataCodecRegistryImpl.shape(value))) {
+            } else if (DataTypes.LIST.equals(value.type())) {
                 writeList(null, registry.list(value), depth);
             }
         }
 
         private void writeObject(ByteBuf out, DataObject object, int depth) {
-            Map<String, DataValue> fields = object.values();
+            Map<String, Value> fields = object.values();
             // 外部实现可能使用按引用比较键的 Map，写入前按字段名内容检查唯一性。
-            if (!(object instanceof ObjectSnapshot)) {
+            if (!(object instanceof org.blackhuhu.commandsystem.util.data_object.DataObject)) {
                 if (fields.size() > limits.fields() || fields.size() > remaining) {
                     throw new IllegalArgumentException("对象字段数超限");
                 }
-                Map<String, DataValue> canonical = new LinkedHashMap<>(fields);
+                Map<String, Value> canonical = new LinkedHashMap<>(fields);
                 if (canonical.size() != fields.size()) {
                     throw new IllegalArgumentException("重复字段名");
                 }
@@ -197,18 +198,19 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
             writeFields(out, fields, depth);
         }
 
-        private void writeFields(ByteBuf out, Map<String, DataValue> fields, int depth) {
-            consume(fields.size(), depth, true);
-            if (out != null) {
-                out.writeInt(fields.size());
-            }
+        private void writeFields(ByteBuf out, Map<String, Value> fields, int depth) {
+            int count = fields.size();
+            for (Value value : fields.values()) if (value instanceof LocalValue<?>) count--;
+            consume(count, depth, true);
+            if (out != null) out.writeInt(count);
             for (var field : fields.entrySet()) {
+                if (field.getValue() instanceof LocalValue<?>) continue;
                 key(field.getKey());
                 if (out != null) {
                     writeText(out, field.getKey());
                 }
                 try {
-                    writeValue(out, field.getValue(), depth);
+                    writeValue(out, (DataValue) field.getValue(), depth);
                 } catch (IllegalArgumentException failure) {
                     throw new IllegalArgumentException(field.getKey() + " → 二进制 " + failure.getMessage(), failure);
                 }
@@ -238,12 +240,11 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
                 return;
             }
             DataType type = value.type();
-            DataCodecRegistryImpl.checkType(type);
+            DataCodecRegistry.checkType(type);
             writeText(out, type.id());
             out.writeInt(type.version());
             // 同一份子容器字节可在多个对象间复用，仍按目标协议核对累计深度和元素数。
             if (DataTypes.OBJECT.equals(type) || DataTypes.LIST.equals(type)) {
-                if (value instanceof DataValueImpl field && !field.hasJava()) field.javaValue();
                 embedded(value, depth + 1);
             }
             byte[] bytes = value.bytes();
@@ -261,7 +262,7 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
             UUID revision = new UUID(in.readLong(), in.readLong());
             int count = in.readInt();
             consume(count, depth, true);
-            Map<String, DataValue> fields = new LinkedHashMap<>();
+            Map<String, Value> fields = new LinkedHashMap<>();
             for (int i = 0; i < count; i++) {
                 String key = readText(in, limits.keyBytes());
                 if (fields.containsKey(key)) {
@@ -269,7 +270,7 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
                 }
                 fields.put(key, readValue(in, depth));
             }
-            return new ObjectSnapshot(DataObjectCodecImpl.this, revision, fields);
+            return new org.blackhuhu.commandsystem.util.data_object.DataObject(DataObjectCodec.this, revision, fields);
         }
 
         private List<DataValue> readList(ByteBuf in, int depth) {
@@ -285,7 +286,7 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
 
         private DataValue readValue(ByteBuf in, int depth) {
             DataType type = new DataType(readText(in, limits.objectBytes()), in.readInt());
-            DataCodecRegistryImpl.checkType(type);
+            DataCodecRegistry.checkType(type);
             ByteBuf body = readSlice(in, limits.valueBytes());
             if (DataTypes.OBJECT.equals(type) || DataTypes.LIST.equals(type)) {
                 Object parsed = DataTypes.OBJECT.equals(type) ? readObject(body, depth + 1) : readList(body, depth + 1);
@@ -295,7 +296,7 @@ public final class DataObjectCodecImpl implements DataObjectCodec {
             if (DataTypes.NULL.equals(type) && body.isReadable()) {
                 throw new IllegalArgumentException("显式空值不能携带内容");
             }
-            return registry.raw(type, ByteBufUtil.getBytes(body));
+            return registry.fromBytes(type, ByteBufUtil.getBytes(body));
         }
     }
 }

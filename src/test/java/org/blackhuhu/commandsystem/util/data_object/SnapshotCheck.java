@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.auto_register.data_object_type_register.BuiltinCodecs;
+import org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -129,25 +130,25 @@ public final class SnapshotCheck {
     }
 
     private static void deltaMetadata(DataObjectCodec.Limits limits) {
-        var registry = new DataCodecRegistryImpl();
-        DataObjectCodec codec = new DataObjectCodecImpl(registry, limits);
+        var registry = new DataCodecRegistry();
+        DataObjectCodec codec = new org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec(registry, limits);
         DataType customText = new DataType("test:custom_text", 1);
         registry.registerJava(DataTypes.STRING, new BuiltinCodecs.Text());
         registry.registerJava(customText, new BuiltinCodecs.Text());
         registry.setJavaDefault(customText);
         registry.registerJava(new DataType("test:array", 1), unexpected(ArrayList.class));
-        registry.registerJava(new DataType("test:object", 1), unexpected(ObjectSnapshot.class));
+        registry.registerJava(new DataType("test:object", 1), unexpected(org.blackhuhu.commandsystem.util.data_object.DataObject.class));
         registry.freeze();
 
         DataObject base = codec.builder().put("old", "old").put("a", "one").put("b", "two").build();
         DataObject target = codec.builder().put("b", "two").put("a", "updated").build();
         DataObject delta = codec.decode(codec.encode(base.diff(target)));
-        check(delta.values().get("baseRevision").type().equals(DataTypes.STRING)
-                && delta.values().get("targetRevision").type().equals(DataTypes.STRING)
+        check(delta.getDataValue("baseRevision").type().equals(DataTypes.STRING)
+                && delta.getDataValue("targetRevision").type().equals(DataTypes.STRING)
                 && delta.getList("remove").getFirst().type().equals(DataTypes.STRING)
                 && delta.getList("order").stream().allMatch(v -> v.type().equals(DataTypes.STRING)),
                 "增量元数据类型固定");
-        check(delta.get("set.a").orElseThrow().type().equals(customText)
+        check(delta.getDataValue("set.a").type().equals(customText)
                 && Arrays.equals(codec.encode(base.apply(delta)), codec.encode(target)), "保留业务默认类型");
         invalid(() -> base.apply(delta.with("baseRevision", customText, base.revision().toString())));
         invalid(() -> base.apply(delta.with("targetRevision", customText, target.revision().toString())));

@@ -2,7 +2,6 @@ package org.blackhuhu.commandsystem.util.data_object.transport;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
-import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -16,7 +15,7 @@ import java.util.function.LongSupplier;
 import java.util.stream.IntStream;
 
 /** 每个连接的每个方向单独创建，所有操作由该连接串行调用。 */
-public final class DataObjectTransferImpl implements DataObjectTransfer {
+public final class DataObjectTransfer implements org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer {
     private final DataObjectCodec codec;
     private final Limits limits;
     private final LongSupplier nanoTime;
@@ -25,11 +24,11 @@ public final class DataObjectTransferImpl implements DataObjectTransfer {
     private long reservedBytes;
     private boolean closed;
 
-    public DataObjectTransferImpl(DataObjectCodec codec, Limits limits) {
+    public DataObjectTransfer(DataObjectCodec codec, Limits limits) {
         this(codec, limits, System::nanoTime);
     }
 
-    DataObjectTransferImpl(DataObjectCodec codec, Limits limits, LongSupplier nanoTime) {
+    DataObjectTransfer(DataObjectCodec codec, Limits limits, LongSupplier nanoTime) {
         this.codec = Objects.requireNonNull(codec);
         this.limits = Objects.requireNonNull(limits);
         this.nanoTime = Objects.requireNonNull(nanoTime);
@@ -59,15 +58,8 @@ public final class DataObjectTransferImpl implements DataObjectTransfer {
         return () -> IntStream.range(0, count).<Part>mapToObj(index -> {
             int start = index * size;
             int end = start + Math.min(size, encoded.length - start);
-            return new Segment(id, index, count, encoded.length, Arrays.copyOfRange(encoded, start, end));
+            return new org.blackhuhu.commandsystem.util.data_object.transport.Part(id, index, count, encoded.length, Arrays.copyOfRange(encoded, start, end));
         }).iterator();
-    }
-
-    private record Segment(UUID transferId, int index, int count, int totalBytes, byte[] bytes) implements Part {
-        @Override
-        public byte[] bytes() {
-            return bytes.clone();
-        }
     }
 
     @Override
@@ -115,8 +107,8 @@ public final class DataObjectTransferImpl implements DataObjectTransfer {
                 transfers.put(id, pending);
                 reservedBytes += total;
             }
-            // 本实现的 Segment.bytes() 已创建副本。隔离其他 Part 实现可能持有的可变数组。
-            pending.parts.put(index, part instanceof Segment ? bytes : bytes.clone());
+            // 本实现的 Part.bytes() 已创建副本。隔离其他 Part 实现可能持有的可变数组。
+            pending.parts.put(index, part instanceof org.blackhuhu.commandsystem.util.data_object.transport.Part ? bytes : bytes.clone());
             pending.received += bytes.length;
             if (remainingParts != 0) {
                 return Optional.empty();

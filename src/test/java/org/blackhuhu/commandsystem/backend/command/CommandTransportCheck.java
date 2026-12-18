@@ -8,6 +8,7 @@ import org.blackhuhu.commandsystem.api.backend.Command;
 import org.blackhuhu.commandsystem.api.backend.command.CommandFrame;
 import org.blackhuhu.commandsystem.api.backend.command.transport.*;
 import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage.*;
+import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
@@ -15,11 +16,12 @@ import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 import org.blackhuhu.commandsystem.api.module.Module;
 import org.blackhuhu.commandsystem.api.module.ModuleHandle;
 import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
-import org.blackhuhu.commandsystem.network.command.CommandWire;
-import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.database.bridge.BridgeValue;
+import org.blackhuhu.commandsystem.network.command.CommandWire;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.util.Side;
+import org.squiddev.cobalt.ValueFactory;
 
 import java.lang.invoke.MethodHandles;
 import java.util.*;
@@ -78,8 +80,12 @@ public final class CommandTransportCheck {
         DataObject change(CommandFrame frame, DataObject args) {
             try (var handle = frame.database().open(frame.identity(), "local:only", EMPTY)) {
                 var data = handle.call("apply", args);
-                if (args.getString("id").equals("invalid")) return data.with("unregistered", new Object());
-                return data;
+                // 普通 Java 数据写入时即编码。用缺少 Lua 编解码器的快照测试回执序列化失败时回滚。
+                if (args.getString("id").equals("invalid")) {
+                    var pending = OBJECTS.registry().fromLua(new DataType("test:unregistered", 1), ValueFactory.valueOf(1));
+                    return data.with("unregistered", pending);
+                }
+                return data.withLocal("reference", this);
             }
         }
 
@@ -235,7 +241,9 @@ public final class CommandTransportCheck {
         check(stored.committed() == EMPTY, "回执不能编码却已发布数据");
         var written = new Request(SESSION, 6, change, "protected initial", 0);
         link.receive(copy(written));
-        code(peer.take(Reply.class).result(), Code.SUCCESS);
+        var delivered = peer.take(Reply.class).result();
+        code(delivered, Code.SUCCESS);
+        check(delivered.get("data.reference").isEmpty(), "跨端回执泄漏本地引用");
         check(stored.committed().getString("id").equals("initial"), "正常结果未发布");
         allowed = false;
         link.receive(copy(written));

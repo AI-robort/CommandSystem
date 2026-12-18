@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.database.client;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.DataValue;
+import org.blackhuhu.commandsystem.api.data.Value;
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.data_base_client.ClientDatabaseRegistry;
@@ -26,7 +26,7 @@ import static org.blackhuhu.commandsystem.database.DatabaseProtocol.*;
 
 /** 一个逻辑客户端的本地存储和 COMMON 读取桩。每个查询目标共用一条远端订阅。 */
 public final class ClientDatabaseRegistryImpl extends DatabaseRegistryImpl implements ClientDatabaseRegistry {
-    private record Query(String key, Map<String, DataValue> args) {}
+    private record Query(String key, Map<String, Value> args) {}
 
     private static final class Subscription {
         final long id;

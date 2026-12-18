@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.data.DataValue;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.bridge.DataBridge;
 import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
@@ -40,8 +41,9 @@ final class BoundHandle implements DataHandle {
 
         private Builder add(String key, DataObject scope, DataBridge.Watch bridge, boolean watchable) {
             check();
-            if (key.isBlank() || grants.putIfAbsent(key,
-                    new Grant(DataObjectContents.readOnly(scope), bridge, watchable)) != null)
+            var frozen = DataObjectContents.readOnly(scope);
+            if (DataObjectContents.hasLocal(frozen)) throw new IllegalArgumentException("授权范围不能包含本地引用");
+            if (key.isBlank() || grants.putIfAbsent(key, new Grant(frozen, bridge, watchable)) != null)
                 throw new IllegalArgumentException("桥键为空或重复 " + key);
             return this;
         }
@@ -103,8 +105,8 @@ final class BoundHandle implements DataHandle {
         if (DataObjectContents.same(outer, inner)) return true;
         if (!outer.values().keySet().equals(inner.values().keySet())) return false;
         for (var field : inner.values().entrySet()) {
-            var a = outer.values().get(field.getKey());
-            var b = field.getValue();
+            if (!(outer.values().get(field.getKey()) instanceof DataValue a)
+                    || !(field.getValue() instanceof DataValue b)) return false;
             if (a.equals(b)) continue;
             if (!DataTypes.LIST.equals(a.type()) || !DataTypes.LIST.equals(b.type())) return false;
             var codec = DataObjectContents.codecOf(outer).orElseThrow().registry();

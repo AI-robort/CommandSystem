@@ -52,7 +52,11 @@ public abstract class AbstractStamp implements Stamp {
      */
     @Override
     public boolean same(Stamp other) {
-        return other == this || other != null && value == other.value();
+        return other == this || sameValue(value, other);
+    }
+
+    static boolean sameValue(long value, Stamp other) {
+        return other != null && value == other.value();
     }
 
     @Override

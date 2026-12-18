@@ -7,17 +7,17 @@ import net.neoforged.neoforgespi.language.ModFileScanData;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.AutoRegistry;
 import org.blackhuhu.commandsystem.api.data.DataType;
-import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
+import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.auto_register.data_object_type_register.BuiltinCodecs;
-import org.blackhuhu.commandsystem.util.data_object.DataCodecRegistryImpl;
-import org.blackhuhu.commandsystem.util.data_object.DataObjectCodecImpl;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
+import org.blackhuhu.commandsystem.util.data_object.codec.DataCodecRegistry;
+import org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.util.infrastructure.RegistrationFactory;
-import org.blackhuhu.commandsystem.version.VersionManager;
 import org.blackhuhu.commandsystem.version.VersionManager.Entry;
+import org.blackhuhu.commandsystem.version.VersionManager;
 
 import java.lang.reflect.TypeVariable;
 import java.util.LinkedHashMap;
@@ -34,13 +34,15 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
     }
 
     /** 各逻辑端按扫描结果创建各自的编解码器。 */
-    public static DataObjectCodecImpl createDataObjects() {
+    public static DataObjectCodec createDataObjects() {
         if (!AutoRegistry.isReady()) throw new IllegalStateException("自动注册尚未完成");
         return SCANNED.create();
     }
 
     private record Declaration(Class<?> javaType, boolean isDefault, Supplier<?> factory) {}
 
+    private final Map<DataType, Entry<Supplier<?>>> luaEntries = new LinkedHashMap<>();
+    private final VersionManager<DataType, Supplier<?>> luaVersions = new VersionManager<>("data/lua", luaEntries);
     private final Map<DataType, Entry<Declaration>> javaEntries = new LinkedHashMap<>();
     private final VersionManager<DataType, Declaration> javaVersions = new VersionManager<>("data/java", javaEntries);
 
@@ -56,18 +58,23 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
         RegisterDataCodec spec = type.getDeclaredAnnotation(RegisterDataCodec.class);
         if (spec == null) throw new IllegalArgumentException("缺少编解码注册声明 " + type.getName());
         DataType key = new DataType(spec.id(), spec.version());
-        DataCodecRegistryImpl.checkType(key);
+        DataCodecRegistry.checkType(key);
         if (DataTypes.structural(key)) throw new IllegalArgumentException("不能覆盖协议结构 " + key);
 
-        if (!JavaDataCodec.class.isAssignableFrom(type))
+        boolean java = JavaDataCodec.class.isAssignableFrom(type);
+        boolean lua = LuaDataCodec.class.isAssignableFrom(type);
+        if (!java && (!lua || spec.defaultForJava()))
             throw new IllegalArgumentException("编解码接口与声明不符 " + type.getName());
-        Class<?> javaType = valueType(type, JavaDataCodec.class);
-        var current = javaEntries.get(key);
-        if (current != null && current.declaration().javaType() != javaType)
-            throw new IllegalArgumentException("同一数据类型的 Java 契约不一致 " + key);
-        var declaration = new Declaration(javaType, spec.defaultForJava(), RegistrationFactory.factory(type));
-        var entry = new Entry<>(version, provider, type.getName(), declaration);
-        javaVersions.register(key, entry);
+        var factory = RegistrationFactory.factory(type);
+        if (java) {
+            Class<?> javaType = valueType(type, JavaDataCodec.class);
+            var current = javaEntries.get(key);
+            if (current != null && current.declaration().javaType() != javaType)
+                throw new IllegalArgumentException("同一数据类型的 Java 契约不一致 " + key);
+            var declaration = new Declaration(javaType, spec.defaultForJava(), factory);
+            javaVersions.register(key, new Entry<>(version, provider, type.getName(), declaration));
+        }
+        if (lua) luaVersions.register(key, new Entry<>(version, provider, type.getName(), factory));
     }
 
     private static Class<?> valueType(Class<?> type, Class<?> contract) {
@@ -92,19 +99,21 @@ public final class DataObjectTypeRegister implements AutoRegistry.VersionedRegis
         return register;
     }
 
-    public DataObjectCodecImpl create() {
-        return create(DataCodecRegistryImpl.DEFAULT_LIMITS);
+    public DataObjectCodec create() {
+        return create(DataCodecRegistry.DEFAULT_LIMITS);
     }
 
     /** 每次构建一份独立索引。 */
-    public DataObjectCodecImpl create(DataObjectCodec.Limits limits) {
-        var registry = new DataCodecRegistryImpl();
-        var codec = new DataObjectCodecImpl(registry, limits);
+    public DataObjectCodec create(DataObjectCodec.Limits limits) {
+        var registry = new DataCodecRegistry();
+        var codec = new DataObjectCodec(registry, limits);
         javaEntries.forEach((key, entry) -> {
             var definition = entry.declaration();
             registry.registerLazyJava(key, definition.javaType(), Lazy.of(() -> (JavaDataCodec<?>) definition.factory().get()));
             if (definition.isDefault()) registry.setJavaDefault(key);
         });
+        luaEntries.forEach((key, entry) ->
+                registry.registerLazyLua(key, Lazy.of(() -> (LuaDataCodec) entry.declaration().get())));
         registry.freeze();
         return codec;
     }

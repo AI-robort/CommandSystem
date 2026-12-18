@@ -51,7 +51,7 @@ final class CommandResults {
         Code code = Code.valueOf(reply.getString("code"));
         String message = reply.getString("message");
         if (reply.values().size() != 3) throw new IllegalArgumentException("转发回执字段无效");
-        var data = reply.get("data").orElseThrow();
+        var data = reply.getDataValue("data");
         if (code == Code.SUCCESS) {
             if (!message.isEmpty()) throw new IllegalArgumentException("成功回执的消息应为空");
             if (!DataTypes.OBJECT.equals(data.type())) throw new IllegalArgumentException("成功回执缺少业务快照");

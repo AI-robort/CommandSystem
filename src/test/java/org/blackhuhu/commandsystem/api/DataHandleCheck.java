@@ -84,7 +84,8 @@ public final class DataHandleCheck {
                     changes.add(mark);
                     if (data.get("signal").isPresent()) mark.markDirty();
                 }
-                return E.with("values", read.stream().map(k -> cells.get(k).get()).toList());
+                var result = E.with("values", read.stream().map(k -> cells.get(k).get()).toList());
+                return data.get("local").isPresent() ? result.withLocal("echo", data.get("local", Object.class)) : result;
             });
             if (!move.isEmpty()) builder.bind("move", E.with("ids", move), data -> {
                 calls++;
@@ -161,6 +162,8 @@ public final class DataHandleCheck {
             expect(IllegalStateException.class, () -> invalid.install(Side.SERVER, master));
             stores.install(Side.SERVER, master);
             master.registerDataHandle("units:manual", Store::select);
+            master.registerDataHandle("units:invalid_scope", (storage, identity, request, builder) ->
+                    builder.bind("test", E.with("list", List.of(E.withLocal("ref", storage))), data -> data).build());
             expect(IllegalArgumentException.class, () -> master.registerDataHandle("units:manual", Store::select));
             expect(IllegalArgumentException.class, () -> master.registerDataHandle("other:manual", Store::select));
             master.putAccount(ACCOUNT, E.with("playerId", PLAYER).with("accountId", ACCOUNT));
@@ -171,6 +174,7 @@ public final class DataHandleCheck {
             check(constructed == 0, "登记提前创建存储");
             var original = account.identity();
             checkIdentities(master, account, original);
+            expect(IllegalArgumentException.class, () -> account.open(original, "units:invalid_scope", E));
             run(f -> {
                 check(f.source().kind() == CommandSource.Kind.PLAYER && PLAYER.equals(f.source().id()), "调用来源");
                 var req = E.with("ids", List.of("A", "B", "C", "hidden"));
@@ -180,6 +184,9 @@ public final class DataHandleCheck {
                 check(first.scope("position").getList("ids").size() == 3, "可见范围");
                 check(first.scope("move").getList("ids").size() == 2, "可控范围");
                 expect(UnsupportedOperationException.class, () -> first.bridges().clear());
+                Object ref = new Object();
+                check(first.call("position", E.withLocal("local", ref)).get("echo", Object.class) == ref,
+                        "同端桥调用丢失原始引用");
                 retained = first.bridges().get("move");
                 return E;
             }, Code.SUCCESS);
@@ -284,22 +291,40 @@ public final class DataHandleCheck {
             check(!mark.isDirty(), "已断开连接的监听仍在交付");
         }
 
-        run(f -> {
-            parentIdentity = f.identity();
-            try {
-                var reply = f.call("move A 12");
-                check("SUCCESS".equals(reply.getString("code")), "内部函数未取得可写句柄");
-                check(store.value("A") != 12, "子调用提前发布了修改");
-            } finally {
-                parentIdentity = null;
-            }
-            return E;
-        }, Code.SUCCESS);
-        check(store.value("A") == 12, "可写句柄没有提交修改");
         try (var handle = account.open(account.identity(), "units:selection", request)) {
-            var value = handle.call("position", E).getList("values").getFirst();
-            check(E.with("row", value).getInt("row.value") == 12, "独立读取未看到指令的提交结果");
+            var dirty = new DirtyMarkTransfer();
+            var before = handle.call("position", E, dirty);
+            int old = position(before);
+            var draft = before.with("values", List.of(E.with("value", 99)));
+            check(position(draft) == 99 && position(before) == old && store.value("A") == old && !dirty.isDirty(),
+                    "派生快照不应写回或置脏");
+            run(f -> {
+                try (var writer = select(f, "A")) {
+                    writer.call("move", E.with("value", 10).with("lateFailure", true));
+                }
+                return E;
+            }, Code.EXECUTION_FAILED);
+            check(!dirty.isDirty() && position(handle.call("position", E)) == old, "失败的桥调用写回或置脏");
+            run(f -> {
+                parentIdentity = f.identity();
+                try {
+                    var reply = f.call("move A 12");
+                    check("SUCCESS".equals(reply.getString("code")), "内部函数未取得可写句柄");
+                    check(store.value("A") == old && !dirty.isDirty(), "子调用提前发布或置脏");
+                } finally {
+                    parentIdentity = null;
+                }
+                return E;
+            }, Code.SUCCESS);
+            check(store.value("A") == 12 && dirty.markClean(), "可写句柄没有提交或置脏");
+            var after = handle.call("position", E, dirty);
+            check(position(before) == old && position(after) == 12 && !dirty.isDirty(),
+                    "重新读取应取得新快照，旧快照保持原值");
         }
+    }
+
+    private static int position(DataObject response) {
+        return E.with("row", response.getList("values").getFirst()).getInt("row.value");
     }
 
     private static void listeners() {
@@ -362,7 +387,11 @@ public final class DataHandleCheck {
         run(f -> {
             for (var input : List.of("unknown", "move B 1", "move A 2")) {
                 var reply = f.call(input);
-                expect(UnsupportedOperationException.class, () -> reply.markChanged("code"));
+                var originalCode = reply.getString("code");
+                var edited = reply.with("code", "edited");
+                check(edited.getString("code").equals("edited") && reply.getString("code").equals(originalCode),
+                        "派生快照改变了已交付的子指令回执");
+                expect(UnsupportedOperationException.class, () -> reply.values().clear());
             }
             return E;
         }, Code.SUCCESS);

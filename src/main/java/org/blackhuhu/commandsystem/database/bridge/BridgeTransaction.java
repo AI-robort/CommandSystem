@@ -5,7 +5,6 @@ import org.blackhuhu.commandsystem.api.database.bridge.DataHandle;
 import org.blackhuhu.commandsystem.api.database.bridge.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.database.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.database.identity.DatabaseIdentityImpl;
 import org.blackhuhu.commandsystem.util.data_object.DataObjectContents;
@@ -20,15 +19,13 @@ public final class BridgeTransaction implements DataHandle.Access {
     private static final ThreadLocal<BridgeTransaction> ACTIVE = new ThreadLocal<>();
 
     private static final class Row {
-        final DataObject original;
-        final Stamp version;
+        final BridgeValue.Published original;
         final DataObject base;
         DataObject next;
 
         Row(BridgeValue cell, Row previous) {
-            original = previous == null ? cell.committed() : previous.original;
-            version = previous == null ? original.stamp() : previous.version;
-            base = previous == null ? DataObjectContents.readOnly(original) : previous.value();
+            original = previous == null ? cell.current() : previous.original;
+            base = previous == null ? original.data() : previous.value();
         }
         DataObject value() { return next == null ? base : next; }
     }
@@ -221,7 +218,7 @@ public final class BridgeTransaction implements DataHandle.Access {
         if (!live.getAsBoolean()) throw new SecurityException("原绑定已失效");
         checks.forEach(Runnable::run);
         rows.forEach((cell, row) -> {
-            if (cell.committed() != row.original || !row.version.same(row.original.stamp()))
+            if (cell.current() != row.original)
                 throw new ConcurrentModificationException("数据项版本冲突");
         });
     }
@@ -247,7 +244,7 @@ public final class BridgeTransaction implements DataHandle.Access {
             rows.forEach((cell, row) -> {
                 if (row.next != null) {
                     attempted.add(cell);
-                    cell.apply(row.next);
+                    cell.apply(new BridgeValue.Published(row.next));
                 }
             });
         } catch (RuntimeException | Error fault) {

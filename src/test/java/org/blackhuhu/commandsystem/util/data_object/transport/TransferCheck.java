@@ -18,17 +18,17 @@ public final class TransferCheck {
     private record Input(UUID transferId, int index, int count, int totalBytes, byte[] bytes) implements Part {}
 
     public static void run(DataObjectCodec codec) {
-        DataObject object = codec.fromMap(Map.of("name", "分段测试"));
+        DataObject object = codec.fromMap(Map.of("name", "分段测试")).withLocal("ref", new Object());
         int total = codec.encode(object).length;
         int size = Math.ceilDiv(total, 4);
         Limits limits = new Limits(size, 4, 2, total, 10);
         AtomicLong clock = new AtomicLong();
-        try (var single = new DataObjectTransferImpl(codec, new Limits(total, 1, 1, total, 10))) {
+        try (var single = new DataObjectTransfer(codec, new Limits(total, 1, 1, total, 10))) {
             Part part = split(single, object).getFirst();
             check(part.count() == 1 && single.accept(part).orElseThrow().revision().equals(object.revision()));
         }
 
-        var receiver = new DataObjectTransferImpl(codec, limits, clock::get);
+        var receiver = new DataObjectTransfer(codec, limits, clock::get);
         List<Part> parts = split(receiver, object);
         Part first = parts.getFirst();
         Part second = parts.get(1);
@@ -41,13 +41,14 @@ public final class TransferCheck {
         check(!id.equals(other.transferId()));
 
         // 同一 ID 在两条连接中相互隔离。乱序到达后仍按原下标拼接。
-        try (var otherConnection = new DataObjectTransferImpl(codec, limits, clock::get)) {
+        try (var otherConnection = new DataObjectTransfer(codec, limits, clock::get)) {
             check(otherConnection.accept(first).isEmpty());
             for (int i = parts.size() - 1; i > 0; i--) {
                 check(receiver.accept(parts.get(i)).isEmpty());
             }
             DataObject restored = receiver.accept(first).orElseThrow();
             check(restored.revision().equals(object.revision()) && restored.getString("name").equals("分段测试"));
+            check(restored.get("ref").isEmpty());
             check(otherConnection.accept(second).isEmpty());
         }
 
@@ -85,17 +86,17 @@ public final class TransferCheck {
         expect(IllegalStateException.class, () -> receiver.split(object));
         expect(IllegalStateException.class, () -> receiver.accept(first));
 
-        try (var limited = new DataObjectTransferImpl(codec, new Limits(size, 4, 1, 2L * total, 10), clock::get)) {
+        try (var limited = new DataObjectTransfer(codec, new Limits(size, 4, 1, 2L * total, 10), clock::get)) {
             limited.accept(first);
             invalid(() -> limited.accept(other));
             check(limited.accept(second).isEmpty());
         }
-        try (var tiny = new DataObjectTransferImpl(codec, new Limits(1, 1, 1, total, 10))) {
+        try (var tiny = new DataObjectTransfer(codec, new Limits(1, 1, 1, total, 10))) {
             invalid(() -> tiny.split(object));
         }
     }
 
-    private static List<Part> split(DataObjectTransferImpl transfer, DataObject object) {
+    private static List<Part> split(DataObjectTransfer transfer, DataObject object) {
         List<Part> result = new ArrayList<>();
         transfer.split(object).forEach(result::add);
         return result;

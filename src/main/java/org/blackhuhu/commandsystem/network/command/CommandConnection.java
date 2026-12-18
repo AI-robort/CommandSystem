@@ -10,7 +10,7 @@ import org.blackhuhu.commandsystem.api.backend.command.transport.CommandMessage.
 import org.blackhuhu.commandsystem.api.data.codec.DataObjectCodec;
 import org.blackhuhu.commandsystem.network.ObjectParts;
 import org.blackhuhu.commandsystem.database.DatabaseProtocol.Versions;
-import org.blackhuhu.commandsystem.util.data_object.transport.DataObjectTransferImpl;
+import org.blackhuhu.commandsystem.util.data_object.transport.DataObjectTransfer;
 
 import java.util.Optional;
 import java.util.UUID;
@@ -25,8 +25,8 @@ public final class CommandConnection implements CommandChannel.Peer, AutoCloseab
     private final Supplier<Versions> versions;
     private final Supplier<ServerPlayer> player;
     private final boolean supported;
-    private DataObjectTransferImpl incoming;
-    private final DataObjectTransferImpl outgoing;
+    private DataObjectTransfer incoming;
+    private final DataObjectTransfer outgoing;
     private CommandChannel channel;
     private Open binding;
     private boolean closed;
@@ -43,8 +43,8 @@ public final class CommandConnection implements CommandChannel.Peer, AutoCloseab
         this.player = player;
         supported = listener.hasChannel(CommandPayload.TYPE);
         wire = new CommandWire(codec);
-        incoming = new DataObjectTransferImpl(codec, ObjectParts.limits(codec));
-        outgoing = new DataObjectTransferImpl(codec, ObjectParts.limits(codec));
+        incoming = new DataObjectTransfer(codec, ObjectParts.limits(codec));
+        outgoing = new DataObjectTransfer(codec, ObjectParts.limits(codec));
     }
 
     @Override public Optional<ServerPlayer> player() {
@@ -67,7 +67,7 @@ public final class CommandConnection implements CommandChannel.Peer, AutoCloseab
     private void bind(Open next) {
         if (channel != null) channel.close();
         incoming.close();
-        incoming = new DataObjectTransferImpl(codec, ObjectParts.limits(codec));
+        incoming = new DataObjectTransfer(codec, ObjectParts.limits(codec));
         binding = next;
         channel = backend.connect(next, this);
     }

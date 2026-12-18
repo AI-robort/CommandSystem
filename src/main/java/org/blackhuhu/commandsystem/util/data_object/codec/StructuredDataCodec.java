@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.util.data_object;
+package org.blackhuhu.commandsystem.util.data_object.codec;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;

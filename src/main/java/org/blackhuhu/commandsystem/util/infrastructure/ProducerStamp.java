@@ -23,6 +23,10 @@ public final class ProducerStamp extends AbstractStamp {
     /** 计时器：全局唯一，只在这里（首号 1）。 */
     private static final AtomicLong CLOCK = new AtomicLong();
 
+    private record Snapshot(long value) implements Stamp {
+        @Override public boolean same(Stamp other) { return sameValue(value, other); }
+    }
+
     /**
      * 初值 0 = <b>"我从没变过"</b>。
      *
@@ -36,4 +40,10 @@ public final class ProducerStamp extends AbstractStamp {
 
     /** 数据写入后领新刻度。并发领号和发布的顺序可能不同，始终保留较新的刻度。 */
     public void now() { advanceTo(CLOCK.incrementAndGet()); }
+
+    /** 领取一个新刻度并直接返回不可变戳，供创建后内容固定的数据使用。 */
+    public static Stamp createSnapshot() { return new Snapshot(CLOCK.incrementAndGet()); }
+
+    /** 固定本次读取的刻度，不领新号。后续调用 now() 不会影响已返回的戳。 */
+    public Stamp snapshot() { return new Snapshot(value()); }
 }

@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.api.database.bridge;
 
 import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.data.LocalValue;
 import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.identity.DatabaseIdentity;
 
@@ -10,6 +11,9 @@ import java.util.Map;
  * 某个调用者对一次申请中获准目标的访问句柄。每条桥独立保存已筛选的目标范围。
  * 句柄与桥都绑定原身份证、存储和注册版本，不能转交给其他调用方。
  * 后续操作由句柄复核原身份证，调用方无需重复传证。当前访问身份与原身份不符时拒绝访问。
+ * 请求和结果均为只读快照。业务更新通过写桥提交，收到脏标记后须重新读取才能获得新快照。
+ * 同端请求和返回值里的 {@link LocalValue} 保留引用身份，不得用作授权范围。
+ * 关闭句柄不能收回已交付的 Java 引用，资源的有效期由所属模块管理。
  */
 public interface DataHandle extends AutoCloseable {
     /** 调用方持有的数据库入口。申请和读取只需要有效的身份及对应的数据访问范围。 */
@@ -86,7 +90,7 @@ public interface DataHandle extends AutoCloseable {
     interface Builder {
         /**
          * 绑定一条桥及其已授权的请求范围。键在本句柄内唯一，范围和绑定均须排除无权目标。
-         * 数据库隔离可变输入，无法隔离时拒绝签发。
+         * 数据库隔离授权范围中的可变输入，范围含本地引用或无法隔离时拒绝签发。
          */
         Builder bind(String key, DataObject scope, DataBridge bridge);
 

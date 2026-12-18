@@ -1,33 +1,34 @@
 package org.blackhuhu.commandsystem.util.data_object;
 
-import org.blackhuhu.commandsystem.api.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
-import org.blackhuhu.commandsystem.api.data.DataValue;
+import org.blackhuhu.commandsystem.api.data.Value;
+import org.blackhuhu.commandsystem.util.data_object.codec.DataObjectCodec;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
+import java.util.Objects;
 
 /** 构建器只拥有顶层目录，子对象更新按路径复制。 */
-final class ObjectBuilder implements DataObject.Builder {
-    private final DataObjectCodecImpl codec;
-    private Map<String, DataValue> fields;
-    private ObjectSnapshot snapshot;
+public final class Builder implements org.blackhuhu.commandsystem.api.DataObject.Builder {
+    private final DataObjectCodec codec;
+    private Map<String, Value> fields;
+    private DataObject snapshot;
+    private DataObject previous;
 
-    ObjectBuilder(DataObjectCodecImpl codec) {
+    public Builder(DataObjectCodec codec) {
         this.codec = codec;
         fields = new LinkedHashMap<>();
     }
 
-    ObjectBuilder(ObjectSnapshot source) {
+    Builder(DataObject source) {
         codec = source.codec;
         fields = new LinkedHashMap<>(source.values());
-        snapshot = source;
+        snapshot = previous = source;
     }
 
-    static List<String> path(DataObjectCodecImpl codec, String key) {
+    static List<String> path(DataObjectCodec codec, String key) {
         if (key == null || key.isEmpty()) throw new IllegalArgumentException("字段路径不能为空");
         if (key.indexOf('.') < 0 && key.indexOf('\\') < 0) {
             codec.key(key);
@@ -59,9 +60,9 @@ final class ObjectBuilder implements DataObject.Builder {
         return parts;
     }
 
-    private DataValue convert(String key, Object input) {
+    private Value convert(String key, Object input) {
         if (input == null) throw new IllegalArgumentException("字段 " + key + " 不能直接传入 null，请使用 putNull");
-        if (input instanceof DataValue value) return value;
+        if (input instanceof Value value) return value;
         try {
             return codec.registry().fromJava(input);
         } catch (IllegalArgumentException e) {
@@ -69,61 +70,64 @@ final class ObjectBuilder implements DataObject.Builder {
         }
     }
 
-    @Override public ObjectBuilder put(String key, DataValue value) { return put(key, (Object) value); }
-    @Override public ObjectBuilder put(String key, Object value) { return write(key, convert(key, value), false); }
-    @Override public ObjectBuilder putNull(String key) { return write(key, codec.registry().nullValue(), false); }
-    @Override public ObjectBuilder set(String key, Object value) { return write(key, convert(key, value), true); }
-    @Override public ObjectBuilder remove(String key) { return write(key, null, true); }
+    @Override public Builder put(String key, Value value) { return put(key, (Object) value); }
+    @Override public Builder put(String key, Object value) { return write(key, convert(key, value), false); }
+    @Override public Builder putLocal(String key, Object value) { return write(key, new LocalValue<>(value), false); }
+    @Override public Builder setLocal(String key, Object value) { return write(key, new LocalValue<>(value), true); }
+    @Override public Builder putNull(String key) { return write(key, codec.registry().nullValue(), false); }
+    @Override public Builder set(String key, Object value) { return write(key, convert(key, value), true); }
+    @Override public Builder remove(String key) { return write(key, null, true); }
 
     @Override
-    public ObjectBuilder put(String key, DataType type, Object value) {
+    public Builder put(String key, DataType type, Object value) {
         if (value == null) throw new IllegalArgumentException("显式空值请使用 putNull");
         return write(key, codec.registry().fromJava(type, value), false);
     }
 
-    private ObjectBuilder write(String key, DataValue value, boolean overwrite) {
+    private Builder write(String key, Value value, boolean overwrite) {
         if (edit(fields, path(codec, key), 0, value, overwrite)) snapshot = null;
         return this;
     }
 
-    private Map<String, DataValue> children(DataValue parent) {
+    private Map<String, Value> children(Value parent) {
         return parent == null ? new LinkedHashMap<>() : new LinkedHashMap<>(codec.registry().object(parent).values());
     }
 
-    private DataValue wrap(Map<String, DataValue> children) {
-        return codec.registry().fromJava(new ObjectSnapshot(codec, UUID.randomUUID(), children));
+    private Value wrap(Value old, Map<String, Value> children) {
+        var previous = old == null ? null : codec.registry().object(old);
+        return codec.registry().fromJava(DataTypes.OBJECT, DataObject.updated(codec, previous, children));
     }
 
     /** null 只在此处表示删除。回溯时才写入父目录，失败不会留下半条路径。 */
-    private boolean edit(Map<String, DataValue> local, List<String> path, int index, DataValue value, boolean overwrite) {
+    private boolean edit(Map<String, Value> local, List<String> path, int index, Value value, boolean overwrite) {
         String key = path.get(index);
-        DataValue old = local.get(key);
+        Value old = local.get(key);
         if (value == null && old == null) return false;
         if (old == null && local.size() >= codec.limits().fields()) {
             throw new IllegalArgumentException("对象字段数量超限");
         }
         if (index + 1 < path.size()) {
-            Map<String, DataValue> child = children(old);
+            Map<String, Value> child = children(old);
             if (!edit(child, path, index + 1, value, overwrite)) return false;
-            local.put(key, wrap(child));
+            local.put(key, wrap(old, child));
         } else if (value == null) {
             local.remove(key);
         } else {
             if (!overwrite && old != null) throw new IllegalArgumentException("重复字段 " + key);
-            if (ObjectSnapshot.sameValue(old, value)) return false;
+            if (Objects.equals(old, value)) return false;
             local.put(key, value);
         }
         return true;
     }
 
-    @Override public ObjectBuilder putAll(Map<String, ?> input) { return batch(input, false); }
-    @Override public ObjectBuilder putPaths(Map<String, ?> input) { return batch(input, true); }
+    @Override public Builder putAll(Map<String, ?> input) { return batch(input, false); }
+    @Override public Builder putPaths(Map<String, ?> input) { return batch(input, true); }
 
-    /** 暂存的叶子为 DataValue，分支为 Batch。共用前缀的写入只需复制一次子目录。 */
+    /** 暂存的叶子为 Value，分支为 Batch。共用前缀的写入只需复制一次子目录。 */
     private static final class Batch {
         final Map<String, Object> members = new LinkedHashMap<>();
 
-        void insert(List<String> path, DataValue value) {
+        void insert(List<String> path, Value value) {
             Batch parent = this;
             for (int i = 0; i < path.size() - 1; i++) {
                 Object branch = parent.members.computeIfAbsent(path.get(i), ignored -> new Batch());
@@ -136,7 +140,7 @@ final class ObjectBuilder implements DataObject.Builder {
         }
     }
 
-    private ObjectBuilder batch(Map<?, ?> input, boolean paths) {
+    private Builder batch(Map<?, ?> input, boolean paths) {
         if (input == null) throw new IllegalArgumentException("字段表不能为 null");
         if (input.size() > codec.limits().elements()
                 || !paths && input.size() > codec.limits().fields() - fields.size()) {
@@ -158,13 +162,13 @@ final class ObjectBuilder implements DataObject.Builder {
         return this;
     }
 
-    private void append(Map<String, DataValue> target, Batch batch) {
+    private void append(Map<String, Value> target, Batch batch) {
         batch.members.forEach((name, addition) -> {
             if (addition instanceof Batch nested) {
-                Map<String, DataValue> child = children(target.get(name));
+                Map<String, Value> child = children(target.get(name));
                 append(child, nested);
-                target.put(name, wrap(child));
-            } else if (target.putIfAbsent(name, (DataValue) addition) != null) {
+                target.put(name, wrap(target.get(name), child));
+            } else if (target.putIfAbsent(name, (Value) addition) != null) {
                 throw new IllegalArgumentException("重复字段 " + name);
             }
         });
@@ -174,7 +178,7 @@ final class ObjectBuilder implements DataObject.Builder {
     public DataObject build() {
         if (snapshot == null) {
             codec.validate(fields);
-            snapshot = new ObjectSnapshot(codec, UUID.randomUUID(), fields);
+            snapshot = previous = DataObject.updated(codec, previous, fields);
         }
         return snapshot;
     }

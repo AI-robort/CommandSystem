@@ -4,7 +4,7 @@ package org.blackhuhu.commandsystem.api.data.codec;
  * 一种类型和版本的 Java 编解码器，允许单独注册。
  * 实现可并发调用，不得保留调用方的可变数据或跨请求共享可变临时状态。
  * 同一版本应稳定编码同一内容。仅在二进制与 Java 之间实际转换时调用。
- * 本地写入不要求提供本接口，也不以编码代替复制。
+ * 显式写入的 LocalValue 不经过本接口。普通 Java 值按协议编码，不能保留原始业务引用。
  * 不支持的输入、截断、尾随字节及超限内容以 IllegalArgumentException 拒绝。
  */
 public interface JavaDataCodec<J> {
@@ -16,9 +16,8 @@ public interface JavaDataCodec<J> {
     J decodeJava(byte[] bytes);
 
     /**
-     * 可选的复制能力。转换边界需要独立副本时使用。不会为本地存入引用提前构造转换器。
-     * 从二进制首次读取 Java 值时可缓存隔离后的结果。缓存只属于该值与本转换器，
-     * 不跨逻辑端或不同转换器实例复用。不得依赖已关闭的世界、线程或会话。
+     * 可选的复制能力。转换边界需要独立副本时使用。
+     * 不跨逻辑端或不同转换器实例复用可变结果。不得依赖已关闭的世界、线程或会话。
      */
     interface Snapshotting<J> extends JavaDataCodec<J> {
         /**

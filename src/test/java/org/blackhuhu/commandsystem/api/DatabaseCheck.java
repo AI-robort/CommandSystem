@@ -231,8 +231,11 @@ public final class DatabaseCheck {
         check(server.account(a).orElseThrow() == server.accountByPlayer(player).orElseThrow()
                 && server.account(a).orElseThrow().revision().equals(first.revision()),
                 "新建第二个账号不切号，两个索引仍指向同一份资料");
-        reject(UnsupportedOperationException.class, () -> server.account(a).orElseThrow()
-                .get("playerId").orElseThrow().commitJava(other));
+        var published = server.account(a).orElseThrow();
+        var edited = published.with("playerId", other);
+        check(edited.get("playerId", UUID.class).equals(other)
+                && server.account(a).orElseThrow().get("playerId", UUID.class).equals(player),
+                "派生新快照不能改写已发布的账号资料");
         reject(IllegalArgumentException.class, () -> server.putAccount(a, account(other, a)));
         reject(IllegalArgumentException.class, () -> server.bindAccount(other, a));
         var bound = server.forPlayer(player);
