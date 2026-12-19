@@ -1,13 +1,19 @@
 package org.blackhuhu.commandsystem.util.infrastructure.file_watch;
 
+import net.neoforged.fml.util.thread.SidedThreadGroups;
+import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.util.file_watch.FileWatcher;
 
 import java.io.IOException;
+import java.lang.ref.Reference;
+import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /** 使用真实文件系统，按登记文件检查通知，不依赖底层事件的合并次数。 */
@@ -20,12 +26,97 @@ public final class FileWatcherCheck {
             recovery(Files.createDirectory(root.resolve("recovery")));
             movedDirectory(Files.createDirectory(root.resolve("rename")));
             replacement(Files.createDirectory(root.resolve("replacement")));
+            serviceLifecycle(root);
+            unwatchDuringDispatch(Files.createDirectory(root.resolve("cancel")));
         } finally {
             try (var files = Files.walk(root)) {
                 for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(file);
             }
         }
         System.out.println("FileWatcherCheck OK");
+    }
+
+    /** 始终不报告文件事件，确保清理只依赖脏标记的生命周期。 */
+    private static final class IdleWatcher implements FileWatcher {
+        final Set<Path> files = ConcurrentHashMap.newKeySet();
+        volatile Thread worker;
+
+        @Override public void watch(Path file) { check(files.add(file), "同一文件重复登记底层监听"); }
+        @Override public Set<Path> poll() { worker = Thread.currentThread(); return Set.of(); }
+        @Override public void unwatch(Path file) { files.remove(file); }
+        @Override public void retain(Set<Path> keep) { files.retainAll(keep); }
+        @Override public void close() { files.clear(); }
+    }
+
+    private static void serviceLifecycle(Path dir) throws Exception {
+        var backend = new IdleWatcher();
+        var service = new FileWatchServiceImpl(SidedThreadGroups.SERVER, backend);
+        Path shared = dir.resolve("shared.dat");
+        Path other = dir.resolve("other.dat");
+        var keep = new DirtyMarkTransfer();
+        expect(IllegalStateException.class, () -> service.watch(shared, keep));
+        try (service) {
+            service.start();
+            service.start();
+            service.watch(shared, keep);
+            service.watch(dir.resolve("./shared.dat"), keep);
+            var temporary = new DirtyMarkTransfer();
+            service.watch(shared, temporary);
+            service.watch(other, temporary);
+            check(backend.files.size() == 2, "同一标记应能关联多个文件");
+            var released = new WeakReference<>(temporary);
+            temporary = null;
+            long start = System.nanoTime();
+            while (backend.files.contains(other)) {
+                check(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(10), "空闲文件未自动解除监听");
+                if (!released.refersTo(null)) System.gc();
+                Thread.sleep(50);
+            }
+            check(released.refersTo(null), "服务强持有了标记");
+            check(backend.files.equals(Set.of(shared)) && !keep.isDirty(), "清理影响了同一文件的存活标记");
+
+            var second = new DirtyMarkTransfer();
+            service.watch(shared, second);
+            service.watch(other, second);
+            keep.markDirty();
+            service.unwatch(dir.resolve("unused/../shared.dat"));
+            service.unwatch(shared);
+            check(backend.files.equals(Set.of(other)), "按路径取消应立即解除该文件的全部监听");
+            check(keep.isDirty() && !second.isDirty(), "取消监听不能修改标记的脏状态");
+            service.unwatch(other);
+            check(backend.files.isEmpty(), "剩余路径未释放");
+            Reference.reachabilityFence(second);
+        }
+        service.close();
+        check(backend.files.isEmpty() && !backend.worker.isAlive(), "关闭后仍占用监听资源");
+        expect(IllegalStateException.class, service::start);
+        expect(IllegalStateException.class, () -> service.watch(shared, keep));
+    }
+
+    private static void unwatchDuringDispatch(Path dir) throws Exception {
+        Path file = Files.writeString(dir.resolve("value.txt"), "before");
+        try (var service = new FileWatchServiceImpl(SidedThreadGroups.CLIENT)) {
+            service.start();
+            var cancelled = new CountDownLatch(1);
+            Runnable cancel = () -> {
+                service.unwatch(file);
+                cancelled.countDown();
+            };
+            var first = new DirtyMarkTransfer(cancel);
+            var second = new DirtyMarkTransfer(cancel);
+            service.watch(file, first);
+            service.watch(file, second);
+            Files.writeString(file, "changed");
+            check(cancelled.await(5, TimeUnit.SECONDS), "首次置脏未触发取消");
+
+            var updated = new CountDownLatch(1);
+            var next = new DirtyMarkTransfer(updated::countDown);
+            service.watch(file, next);
+            Files.writeString(file, "new");
+            check(updated.await(5, TimeUnit.SECONDS), "重新登记后未收到新变化");
+            check(first.isDirty() != second.isDirty(), "取消后仍向同一路径的其他旧标记分发");
+            Reference.reachabilityFence(next);
+        }
     }
 
     private static void independent(Path dir) throws Exception {
