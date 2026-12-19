@@ -6,15 +6,15 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 直接标注在 {@code public static} 读写方法上，每个方法独立声明文件后缀。
- * 例如只支持读取 PNG 时，在读取方法上标注 {@code @RegisterFileCodec("png")} 即可。
+ * 标注在实现 {@link DataFileReader.Reader} 或 {@link DataFileReader.Writer} 的类上。
+ * 每个类只实现其中一个接口，提供无参构造器并直接声明
+ * {@link org.blackhuhu.commandsystem.api.util.version.Version}。
  *
- * <p>按方法签名区分 {@link DataFileReader.Reader} 和 {@link DataFileReader.Writer}，
- * 方法名不限。同一后缀的读取和写入分别按所属类声明的
- * {@link org.blackhuhu.commandsystem.api.util.version.Version} 选版。
+ * <p>同一后缀的读取和写入分别选版。各端首次调用时才创建胜出的实例，
+ * 后续调用复用该实例。并发读写所需的临时状态应由每次调用独立持有。
  */
 @Retention(RetentionPolicy.RUNTIME)
-@Target(ElementType.METHOD)
+@Target(ElementType.TYPE)
 public @interface RegisterFileCodec {
     /** 必填的文件后缀，不带前导点。 */
     String value();

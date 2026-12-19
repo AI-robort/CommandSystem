@@ -92,7 +92,9 @@ assert field.toJava(String.class).equals("drone");
 
 每个值包含类型键、格式版本、内容长度和内容。标量通过字段容器按需取出字节。对象和列表通过各自注册的 `DataCodecRegistry.Binary<T>` 递归读写，整树共用深度和元素额度。解包时只解析结构，未知类型保留字节，业务读取时再解码。
 
-网络、JSON、NBT 和账号存档统一调用 `registry.objectCodec().encode(data, registry)` 与 `registry.objectCodec().decode(bytes, registry)`。网络分段只切分一次整包编码的结果，收齐所有分段后才解码。
+网络、[StructuredDataCodec](../../util/data_object/codec/StructuredDataCodec.java) 的 JSON 和 NBT 存档统一调用 `registry.objectCodec().encode(data, registry)` 与 `registry.objectCodec().decode(bytes, registry)`。网络分段只切分一次整包编码的结果，收齐所有分段后才解码。
+
+文件服务通过 [JsonFileReader](../../subsystem/file_reader_write/JsonFileReader.java) 读取普通 UTF-8 JSON 对象，通过 [JsonFileWriter](../../subsystem/file_reader_write/JsonFileWriter.java) 写入。使用 `FileWatchEvents.files().reader(path)` 和 `FileWatchEvents.files().write(path, data)`。不支持的字段会使整次写入失败，保留原文件。
 
 ## 自动转换和传输
 
@@ -103,7 +105,7 @@ assert field.toJava(String.class).equals("drone");
 `@RegisterDataCodec(id = "commandsystem:string", javaType = String.class)` 显式允许把原始字符串写入二进制。按原始对象的实际类精确匹配。省略 `javaType` 时不参与这项自动转换。按协议键和格式版本完成选版后，同一个 Java 类只能有一个自动写出格式。
 
 - `put(Map.of("child", child))` 中的项目 DataObject 现在也会自动写出，子对象内部继续按字段过滤。直接放入普通 Java Map 或 List 仍按原始引用处理。要发送协议列表，显式使用 `BuiltinCodecs.fromJava(registry, list)`。
-- 网络、JSON 和 NBT 使用相同的字段规则。未登记的原始 Java 引用整项跳过，列表内的子对象保持下标。已登记的转换失败会报错。直接请求未登记引用的字节或 Lua 数据返回 `null`。
+- 网络和 `StructuredDataCodec` 存档使用相同的字段规则。未登记的原始 Java 引用整项跳过，列表内的子对象保持下标。已登记的转换失败会报错。直接请求未登记引用的字节或 Lua 数据返回 `null`。
 - `put(Map.of("n", 8))` 存入原始 Integer，内置 Long 注册不会匹配它。需要按长整数传输时可传 `8L`，或显式写入 `BuiltinCodecs.fromJava(registry, 8)`。显式批量导入使用 `BuiltinCodecs.fromMap(registry, map)`。Java null 的协议空值用 `BuiltinCodecs.fromJava(registry, null)` 表示。
 - **JavaValue 和 withLocal 不保证数据只留在本地**。组包前必须排除不允许交付的字段。原始引用不能作为授权依据，转换也不增加权限。
 - 保留格式 1 的协议布局。只写字段键、协议类型、格式版本和内容，不写节点链接。未知类型可以保留原始字节并转发。

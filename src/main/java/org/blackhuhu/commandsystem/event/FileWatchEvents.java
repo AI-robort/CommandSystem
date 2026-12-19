@@ -11,6 +11,7 @@ import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.util.file_watch.FileWatchService;
+import org.blackhuhu.commandsystem.register_list.FileCodecRegister;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.file_reader_write.DataFileReaderImpl;
 import org.blackhuhu.commandsystem.util.infrastructure.file_watch.FileWatchServiceImpl;
@@ -51,6 +52,7 @@ public final class FileWatchEvents {
                 case COMMON -> throw new IllegalArgumentException("文件服务需要具体逻辑端");
             });
             var files = new DataFileReaderImpl(watcher);
+            FileCodecRegister.install(files);
             watcher.start();
             return new Services(watcher, files);
         });

@@ -54,7 +54,8 @@ def previousCheck = moduleHandleCheck
 [
     stampCheck: 'util.infrastructure.StampCheck',
     fileWatcherCheck: 'util.infrastructure.file_watch.FileWatcherCheck',
-    dataFileReaderCheck: 'util.file_reader_write.DataFileReaderCheck'
+    dataFileReaderCheck: 'util.file_reader_write.DataFileReaderCheck',
+    jsonFileCodecCheck: 'api.JsonFileCodecCheck'
 ].each { taskName, entry ->
     def previous = previousCheck
     def verification = tasks.register(taskName, JavaExec) {
