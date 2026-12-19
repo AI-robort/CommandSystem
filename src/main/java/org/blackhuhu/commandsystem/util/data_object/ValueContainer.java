@@ -164,7 +164,7 @@ public final class ValueContainer implements org.blackhuhu.commandsystem.api.dat
             selectSource();
             return value;
         }
-        return readLua(DataObjectTypeRegister.shared());
+        return readLua(DataObjectTypeRegister.shared(), null);
     }
 
     @Override public byte[] toBytes() {
@@ -173,7 +173,8 @@ public final class ValueContainer implements org.blackhuhu.commandsystem.api.dat
             selectSource();
             return value;
         }
-        return encode(DataObjectTypeRegister.shared());
+        var fields = DataObjectTypeRegister.shared();
+        return encodingType(fields) == null ? null : encode(fields);
     }
 
     /** 缓存以当前调用环境的独立标识区分，不通过标识反向持有注册表。 */
@@ -186,6 +187,15 @@ public final class ValueContainer implements org.blackhuhu.commandsystem.api.dat
     /** 协议依据原始节点确定，切换环入口不会改变原始引用的传输资格。 */
     public static DataType protocol(DataCodecRegistry fields, ValueNode source) {
         return source.type() != null ? source.type() : fields.automaticType(source.original());
+    }
+
+    /** 跨表示转换需要先取得字节。已有字节和协议空值不需要源编码器。 */
+    private DataType encodingType(DataCodecRegistry fields) {
+        var source = ring.source;
+        DataType type = protocol(fields, source);
+        if (type == null || source instanceof ByteValue || source.isNull()) return type;
+        boolean supported = source instanceof LuaValue ? fields.hasLua(type) : fields.hasJava(type);
+        return supported ? type : null;
     }
 
     private DataType protocol(DataCodecRegistry fields) {
@@ -242,6 +252,7 @@ public final class ValueContainer implements org.blackhuhu.commandsystem.api.dat
                 if (java == null) java = JavaValue.container(source, source.type(), source.structure());
                 result = checkedJava(java, expectedType);
             } else {
+                if (encodingType(fields) == null || !fields.hasJava(source.type())) return null;
                 var decoder = fields.javaCodec(source.type());
                 if (java == null || !(decoder instanceof JavaDataCodec.Snapshotting<?>))
                     bytes = binary(fields, context, find(context, ByteValue.class));
@@ -259,7 +270,12 @@ public final class ValueContainer implements org.blackhuhu.commandsystem.api.dat
         }
     }
 
+    /** 组装 Lua 表时用 nil 省略不支持的字段，避免向 Cobalt 写入 Java null。 */
     public org.squiddev.cobalt.LuaValue readLua(DataCodecRegistry fields) {
+        return readLua(fields, Constants.NIL);
+    }
+
+    private org.squiddev.cobalt.LuaValue readLua(DataCodecRegistry fields, org.squiddev.cobalt.LuaValue missing) {
         Object context = context(fields);
         var source = ring.source;
         LuaValue lua = find(context, LuaValue.class);
@@ -268,7 +284,8 @@ public final class ValueContainer implements org.blackhuhu.commandsystem.api.dat
             if (structured()) {
                 lua = new LuaValue(source, protocol(fields), BuiltinCodecs.luaStructure(fields, source.structure()), null);
             } else if (lua == null) {
-                DataType type = protocol(fields);
+                DataType type = encodingType(fields);
+                if (type == null || !fields.hasLua(type)) return missing;
                 org.squiddev.cobalt.LuaValue result = Constants.NIL;
                 if (!source.isNull()) {
                     var decoder = fields.luaCodec(type);

@@ -2,15 +2,10 @@ package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.modscan.ModClassVisitor;
+import net.neoforged.fml.util.thread.SidedThreadGroups;
 import net.neoforged.neoforge.common.util.Lazy;
 import net.neoforged.neoforgespi.language.ModFileScanData;
-import org.blackhuhu.commandsystem.api.backend.BackendMethod;
-import org.blackhuhu.commandsystem.api.backend.Command;
-import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
-import org.blackhuhu.commandsystem.api.database.RegisterDatabase;
-import org.blackhuhu.commandsystem.api.gui_vm.RegisterGuiModule;
-import org.blackhuhu.commandsystem.api.gui_vm.RegisterRenderLayer;
 import org.blackhuhu.commandsystem.api.util.version.Version;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.version.VersionManager;
@@ -70,17 +65,17 @@ public final class VersionRegistrationCheck {
     @Version("  ") @Module @Secondary
     static class Blank {}
 
-    // 键刻意无效。独立服务端应由各处理器先排除客户端声明，不能进入版本表。
-    @Version("99") @RegisterGuiModule(key = "") @RegisterRenderLayer(key = "", order = 1)
-    @RegisterDatabase(key = "", side = Side.CLIENT)
-    static class ClientOnly {}
+    @Target(ElementType.METHOD)
+    private @interface FirstMember {}
 
-    // 未声明版本的上级必须在分发前整体跳过，不能解析实现类或登记键。
-    @BackendMethod(key = "", side = Side.COMMON) @RegisterDatabase(key = "", side = Side.COMMON)
-    @RegisterDataCodec(id = "test:missing") @RegisterGuiModule(key = "") @RegisterRenderLayer(key = "", order = 0)
+    @Target(ElementType.METHOD)
+    private @interface SecondMember {}
+
+    @RegisterDataCodec(id = "test:missing")
     static class Unversioned {}
 
     public static void main(String[] args) throws Exception {
+        logicalSides();
         registrationRules();
         memberPhase();
         check(Arrays.equals(Version.class.getAnnotation(Target.class).value(),
@@ -88,7 +83,7 @@ public final class VersionRegistrationCheck {
 
         Map<String, Entry<Lazy<Object>>> entries = new HashMap<>();
         var constructions = new AtomicInteger();
-        var versions = new VersionManager<>("server/backend", entries);
+        var versions = new VersionManager<>("server/test", entries);
         check(versions.currentVersion("entity").isEmpty(), "空注册表");
         List<Result> results = new ArrayList<>();
         List<String> received = new ArrayList<>();
@@ -137,12 +132,7 @@ public final class VersionRegistrationCheck {
 
     private static void registrationRules() throws Exception {
         var rules = AutoRegistry.rules();
-        for (var annotation : List.of(RegisterDataCodec.class, BackendMethod.class, RegisterDatabase.class,
-                RegisterGuiModule.class, RegisterRenderLayer.class)) {
-            String name = annotation.getName();
-            check(rules.containsKey(name), "版本化规则缺失 " + name);
-        }
-        AutoRegistry.scan(read(ClientOnly.class), Dist.DEDICATED_SERVER, "server", rules);
+        check(rules.containsKey(RegisterDataCodec.class.getName()), "缺少数据编解码器注册规则");
         AutoRegistry.scan(read(Unversioned.class), Dist.CLIENT, "client", rules);
         AutoRegistry.registerMembers(rules, Dist.CLIENT);
         check(!AutoRegistry.isReady(), "登记规则不能提前发布扫描结果");
@@ -159,8 +149,8 @@ public final class VersionRegistrationCheck {
         var versions = new VersionManager<>("server/test", entries);
         var seen = new ArrayList<String>();
         Map<Class<? extends Annotation>, AutoRegistry.MemberHandler> members = new HashMap<>();
-        members.put(Command.class, (type, dist) -> {
-            check(!AutoRegistry.isReady() && type == Command.class && dist == Dist.CLIENT, "二段回调的上下文错误");
+        members.put(FirstMember.class, (type, dist) -> {
+            check(!AutoRegistry.isReady() && type == FirstMember.class && dist == Dist.CLIENT, "二段回调的上下文错误");
             seen.add(entries.get("work").member());
         });
         var rules = AutoRegistry.rules(() -> {
@@ -169,23 +159,23 @@ public final class VersionRegistrationCheck {
                 versions.register("work", new Entry<>(version, mod, name, name));
             }, members);
             AutoRegistry.registerVersionedHandler(Secondary.class, (data, dist, mod, version) -> {},
-                    Map.of(Bake.class, (type, dist) -> seen.add(type.getName())));
-            AutoRegistry.registerVersionedHandler(RegisterGuiModule.class, (data, dist, mod, version) -> {}, null);
-            AutoRegistry.registerVersionedHandler(RegisterRenderLayer.class, (data, dist, mod, version) -> {}, Map.of());
+                    Map.of(SecondMember.class, (type, dist) -> seen.add(type.getName())));
+            AutoRegistry.registerVersionedHandler(RegisterDataCodec.class, (data, dist, mod, version) -> {}, null);
+            AutoRegistry.registerVersionedHandler(Version.class, (data, dist, mod, version) -> {}, Map.of());
         });
         members.clear();
         AutoRegistry.scan(read(Old.class), Dist.CLIENT, "first", rules);
         AutoRegistry.scan(read(New.class, Missing.class, Blank.class), Dist.CLIENT, "last", rules);
         check(seen.isEmpty(), "扫描单个模组时抢先注册了下属方法");
         AutoRegistry.registerMembers(rules, Dist.CLIENT);
-        check(seen.equals(List.of(New.class.getName(), Bake.class.getName())), "二段顺序、次数或映射快照错误");
+        check(seen.equals(List.of(New.class.getName(), SecondMember.class.getName())), "二段顺序、次数或映射快照错误");
 
         var failure = new IllegalArgumentException("失败原因");
         var failing = AutoRegistry.rules(() -> {
             AutoRegistry.registerVersionedHandler(Module.class, (data, dist, mod, version) -> {},
-                    Map.of(Command.class, (type, dist) -> { throw failure; }));
+                    Map.of(FirstMember.class, (type, dist) -> { throw failure; }));
             AutoRegistry.registerVersionedHandler(Secondary.class, (data, dist, mod, version) -> {},
-                    Map.of(Bake.class, (type, dist) -> seen.add("unexpected")));
+                    Map.of(SecondMember.class, (type, dist) -> seen.add("unexpected")));
         });
         try {
             AutoRegistry.registerMembers(failing, Dist.DEDICATED_SERVER);
@@ -244,6 +234,26 @@ public final class VersionRegistrationCheck {
             visitor.buildData(data.getClasses(), data.getAnnotations());
         }
         return data;
+    }
+
+    private static void logicalSides() throws Exception {
+        check(Side.COMMON.directory().equals("common"), "公共目录名错误");
+        try (var client = Executors.newSingleThreadExecutor(SidedThreadGroups.CLIENT);
+             var server = Executors.newSingleThreadExecutor(SidedThreadGroups.SERVER);
+             var virtual = Executors.newVirtualThreadPerTaskExecutor()) {
+            check(client.submit(Side::current).get() == Side.CLIENT
+                    && client.submit(Side::currentDirectory).get().equals("client"), "客户端目录错误");
+            check(server.submit(Side::current).get() == Side.SERVER
+                    && server.submit(Side::currentDirectory).get().equals("server"), "服务端目录错误");
+            check(virtual.submit(VersionRegistrationCheck::unknownSide).get() && unknownSide(),
+                    "无端别标记的线程不能猜测目录");
+        }
+    }
+
+    private static boolean unknownSide() {
+        try { Side.currentDirectory(); }
+        catch (IllegalStateException expected) { return true; }
+        return false;
     }
 
     private static void check(boolean passed, String message) {

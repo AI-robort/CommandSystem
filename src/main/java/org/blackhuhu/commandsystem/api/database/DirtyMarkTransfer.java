@@ -1,6 +1,5 @@
 package org.blackhuhu.commandsystem.api.database;
 
-import org.blackhuhu.commandsystem.api.DataObject;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.lang.ref.WeakReference;
@@ -8,14 +7,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 /**
- * 由调用方持有的脏标记。每个新对象初始为净，三个操作均为线程安全的原子操作。
- * 调用方可在多次 {@link DatabaseRegistry#read(String, DataObject, DirtyMarkTransfer)}
- * 中传入同一个标记。任一目标更新都会置脏，同一轮只在从净变脏时通知一次。
+ * 由权限包装持有的脏标记。每个新对象初始为净，三个操作均为线程安全的原子操作。
+ * 同一包装依赖的多个数据源可以共用标记。任一目标更新都会置脏，同一轮只在从净变脏时通知一次。
  * 标记不记录哪个目标发生了变化。需要分别刷新时，各自使用独立标记。
  *
- * <p>调用方在自己的生命周期内强持有标记，数据源、注册表和请求桩只弱引用它。
+ * <p>包装在自己的生命周期内强持有标记，对外只提供只读视图。数据源、注册表和请求桩只弱引用它。
  * 清除脏状态不取消监听。弱引用被清除后跳过并清理该项，账号绑定失效或断连时
- * 立即停用相关监听。不同调用方需要独立置净时，不应共用一个标记。
+ * 立即停用相关监听。需要独立置净的包装各自持有标记。
  */
 public final class DirtyMarkTransfer {
     private static final System.Logger LOGGER = System.getLogger(DirtyMarkTransfer.class.getName());

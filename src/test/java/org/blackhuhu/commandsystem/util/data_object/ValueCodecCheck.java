@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.util.data_object;
 
+import net.minecraft.core.BlockPos;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
@@ -72,7 +73,9 @@ public final class ValueCodecCheck {
         input[0] = 5;
         check(of(bytes).readJava(a, Position.class).x == 4 && first.writes.get() == 1, "输入隔离或重复编码");
         var builtins = DataObjectTypeRegister.shared();
-        reject(() -> of(restored.get("p").orElseThrow().current()).readJava(builtins, Position.class));
+        var current = cached.current();
+        check(of(current).readJava(builtins, Position.class) == null && cached.current() == current,
+                "缺少转换器时不能借用另一注册表的 Java 节点或重置入口");
         check(of(cached.current()).encode(builtins)[0] == 99, "未知类型应保留原始二进制");
         var ref = data.withLocal("p", pos);
         check(ref.get("p").orElseThrow().toJava(Position.class) == pos && second.reads.get() == 2, "本地字段调用了转换器");
@@ -86,11 +89,27 @@ public final class ValueCodecCheck {
 
     private static void lua(DataCodecRegistry codec) {
         var local = new Object();
-        var child = fromMap(codec, Map.of("number", 7)).withLocal("hidden", local);
-        var root = fromMap(codec, Map.of("child", child, "items", List.of(child))).withLocal("runtime", local);
+        var child = fromMap(codec, Map.of("number", 7, "pos", BlockPos.ZERO)).withLocal("hidden", local);
+        var pos = child.get("pos").orElseThrow();
+        check(pos.toBytes() != null, "方块坐标应支持二进制转换");
+        var bytes = pos.current();
+        check(pos.toLua() == null && pos.current() == bytes, "缺少 Lua 转换器时应保留字节入口");
+        var root = fromMap(codec, Map.of("child", child, "items", List.of(BlockPos.ZERO, child))).withLocal("runtime", local);
         var table = (LuaTable) of(fromJava(codec, root)).toLua();
-        check(table.rawget("runtime").isNil() && ((LuaTable) table.rawget("child")).rawget("hidden").isNil(),
-                "Lua 表泄漏本地字段");
+        var nested = (LuaTable) table.rawget("child");
+        var items = (LuaTable) table.rawget("items");
+        check(table.rawget("runtime").isNil() && nested.rawget("hidden").isNil() && nested.rawget("pos").isNil()
+                && nested.rawget("number").toInteger() == 7 && pos.toJava(BlockPos.class).equals(BlockPos.ZERO),
+                "Lua 表应仅省略不支持的字段，保留 Java 原值");
+        check(items.rawget(1).isNil() && ((LuaTable) items.rawget(2)).rawget("number").toInteger() == 7,
+                "跳过不支持的列表元素后不能移动下标");
+        var luaOnly = of(fromLua(codec, bytes.type(), ValueFactory.valueOf(1)));
+        check(luaOnly.toBytes() == null && luaOnly.toJava(BlockPos.class) == null && luaOnly.toLua().toInteger() == 1,
+                "缺少源编码器时只能读取原始 Lua 数据");
+        check(of(fromJava(codec, null)).toLua().isNil(), "显式空值应保留 Lua nil");
+        var invalid = of(fromBytes(codec, DataTypes.LONG, new byte[1]));
+        reject(() -> invalid.toJava(Long.class));
+        reject(invalid::toLua);
         var source = new LuaTable();
         source.rawset("n", ValueFactory.valueOf(12));
         var field = fromLua(codec, DataTypes.OBJECT, source);

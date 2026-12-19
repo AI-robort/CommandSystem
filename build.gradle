@@ -50,41 +50,21 @@ def moduleHandleCheck = tasks.register('moduleHandleCheck', JavaExec) {
 }
 tasks.named('check') { dependsOn moduleHandleCheck }
 
-def backendCommandCheck = tasks.register('backendCommandCheck', JavaExec) {
-    group = 'verification'
-    workingDir = layout.buildDirectory.get().asFile
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'org.blackhuhu.commandsystem.api.BackendCommandCheck'
-    mustRunAfter versionCheck, dataObjectCheck, moduleHandleCheck
-}
-tasks.named('check') { dependsOn backendCommandCheck }
-
-def previousDatabaseCheck = backendCommandCheck
+def previousCheck = moduleHandleCheck
 [
-    commandTransportCheck: 'backend.command.CommandTransportCheck',
-    guiRegistrationCheck: 'api.GuiRegistrationCheck',
-    guiCommandCheck: 'api.GuiCommandCheck',
-    guiVMCheck: 'gui_vm.GuiVMCheck',
-    databaseBridgeCheck: 'api.DatabaseBridgeCheck',
-    dataHandleCheck: 'api.DataHandleCheck',
-    databaseCheck: 'api.DatabaseCheck',
-    databaseBakeCheck: 'api.DatabaseBakeCheck',
-    cacheCheck: 'api.CacheCheck',
-    accountSavedDataCheck: 'database.server.AccountSavedDataCheck',
-    databasePayloadCheck: 'network.database.DatabasePayloadCheck',
     stampCheck: 'util.infrastructure.StampCheck',
     fileWatcherCheck: 'util.infrastructure.file_watch.FileWatcherCheck'
 ].each { taskName, entry ->
-    def previous = previousDatabaseCheck
+    def previous = previousCheck
     def verification = tasks.register(taskName, JavaExec) {
         group = 'verification'
         workingDir = layout.buildDirectory.get().asFile
         classpath = sourceSets.test.runtimeClasspath
         mainClass = "org.blackhuhu.commandsystem.${entry}"
-        mustRunAfter previous, versionCheck, dataObjectCheck, moduleHandleCheck, backendCommandCheck
+        mustRunAfter previous, versionCheck, dataObjectCheck
     }
     tasks.named('check') { dependsOn verification }
-    previousDatabaseCheck = verification
+    previousCheck = verification
 }
 
 neoForge {

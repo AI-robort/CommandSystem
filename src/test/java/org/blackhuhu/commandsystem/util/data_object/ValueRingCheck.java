@@ -153,9 +153,9 @@ public final class ValueRingCheck {
     private static void errors(DataCodecRegistry codec) {
         var unregistered = new JavaValue<>(new Object());
         var data = new DataObject(Map.of("k", unregistered));
-        reject(() -> of(unregistered).toBytes());
-        reject(() -> of(unregistered).toLua());
-        check(unregistered.forward() == unregistered && unregistered.backward() == unregistered
+        var field = data.get("k").orElseThrow();
+        check(field.toBytes() == null && field.toLua() == null, "未登记的原始引用应返回 null");
+        check(field.current() == unregistered && unregistered.forward() == unregistered && unregistered.backward() == unregistered
                 && codec.objectCodec().decode(codec.objectCodec().encode(data, codec), codec).values().isEmpty(), "未登记的引用被发布");
         var number = new JavaValue<>(Long.MAX_VALUE);
         data.put("k", number);

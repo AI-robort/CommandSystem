@@ -51,7 +51,9 @@ public final class BinaryCheck {
         var retained = copy.get("nested").orElseThrow().toJava(DataObject.class).get("mesh").orElseThrow();
         check(retained.current() instanceof ByteValue data && data.type().equals(unknown)
                 && Arrays.equals(retained.toBytes(), of(mesh).toBytes()), "未知类型原样保留");
-        reject(() -> retained.toJava(Object.class));
+        var original = retained.current();
+        check(retained.toJava(Object.class) == null && retained.toLua() == null
+                && retained.current() == original && original.forward() == original, "未知类型不应生成 Java 或 Lua 节点");
         check(((ValueContainer) copy.get("list").orElseThrow().toJava(List.class).getLast()).current().isNull()
                 && copy.get("empty").orElseThrow().current().isNull(), "显式空值");
         structured(codec, test, JsonOps.INSTANCE);

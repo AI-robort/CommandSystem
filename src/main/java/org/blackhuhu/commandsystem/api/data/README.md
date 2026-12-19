@@ -67,7 +67,11 @@ assert fresh != field && fresh.current().forward() == fresh.current();
 assert field.toJava(String.class).equals("drone");
 ```
 
-转换失败不会把失败的目标挂入环。另一份独立编解码器不能借用先前注册表的解码结果。可安全复制的解码结果可以缓存。不提供复制能力的 Java 转换器仍需从字节独立解码，以免调用方改动后续读取的结果。
+需要转换时，`toJava(...)`、`toLua()` 和 `toBytes()` 在缺少所需转换器时返回 Java `null`，不改变当前节点或表示环。Java 目标类型不符、显式空值转 Java、已注册的转换器执行失败时仍抛出 `IllegalArgumentException`。协议空值转 Lua 得到 `nil`。
+
+组装 Lua 表时，无法转换的字段会被省略，列表中的后续元素保留原下标。例如内置的 `BlockPos` 可以转成字节，单独调用 `toLua()` 返回 `null`，放在对象中也不影响其他字段转成 Lua。原字段仍可在 Java 中读取。
+
+另一份独立编解码器不能借用先前注册表的解码结果。可安全复制的解码结果可以缓存。不提供复制能力的 Java 转换器仍需从字节独立解码，以免调用方改动后续读取的结果。
 
 ## 写入和断链
 
@@ -99,11 +103,11 @@ assert field.toJava(String.class).equals("drone");
 `@RegisterDataCodec(id = "commandsystem:string", javaType = String.class)` 显式允许把原始字符串写入二进制。按原始对象的实际类精确匹配。省略 `javaType` 时不参与这项自动转换。按协议键和格式版本完成选版后，同一个 Java 类只能有一个自动写出格式。
 
 - `put(Map.of("child", child))` 中的项目 DataObject 现在也会自动写出，子对象内部继续按字段过滤。直接放入普通 Java Map 或 List 仍按原始引用处理。要发送协议列表，显式使用 `BuiltinCodecs.fromJava(registry, list)`。
-- 网络、JSON 和 NBT 使用相同的字段规则。未登记的原始 Java 引用整项跳过，列表内的子对象保持下标。已登记的转换失败会报错。直接请求未登记引用的字节或 Lua 数据也会报错。
+- 网络、JSON 和 NBT 使用相同的字段规则。未登记的原始 Java 引用整项跳过，列表内的子对象保持下标。已登记的转换失败会报错。直接请求未登记引用的字节或 Lua 数据返回 `null`。
 - `put(Map.of("n", 8))` 存入原始 Integer，内置 Long 注册不会匹配它。需要按长整数传输时可传 `8L`，或显式写入 `BuiltinCodecs.fromJava(registry, 8)`。显式批量导入使用 `BuiltinCodecs.fromMap(registry, map)`。Java null 的协议空值用 `BuiltinCodecs.fromJava(registry, null)` 表示。
 - **JavaValue 和 withLocal 不保证数据只留在本地**。组包前必须排除不允许交付的字段。原始引用不能作为授权依据，转换也不增加权限。
 - 保留格式 1 的协议布局。只写字段键、协议类型、格式版本和内容，不写节点链接。未知类型可以保留原始字节并转发。
 
 ## 数据有效期
 
-读取结果不保证一直有效。需要持续更新时，由[读取桥](../database/bridge/README.md#监听与关闭)登记 `DirtyMarkTransfer`。收到通知后重新调用桥，重新按键读取所需字段。修改已交付的 DataObject 不会自动提交数据库事务或发出通知。数据库缓存与指令帧的戳独立管理。
+替换字段后，先前取得的容器仍指向旧值。需要最新数据时，请重新按键读取字段。
