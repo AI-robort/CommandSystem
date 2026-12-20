@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.api.database.player_use_interface;
+package org.blackhuhu.commandsystem.api.read_only_interface.database;
 
 import org.blackhuhu.commandsystem.api.database.bridge.DataBridge;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;

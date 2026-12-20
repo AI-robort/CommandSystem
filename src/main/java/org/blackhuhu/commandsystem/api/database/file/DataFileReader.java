@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.api.database.file;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.database.player_use_interface.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.util.file_watch.FileWatchService;
 
 import java.io.IOException;

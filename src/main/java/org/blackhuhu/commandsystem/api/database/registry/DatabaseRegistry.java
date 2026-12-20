@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.api.database.registry;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.database.player_use_interface.DataHandle;
+import org.blackhuhu.commandsystem.api.read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.database.handle.DataHandleProvider;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 

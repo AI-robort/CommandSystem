@@ -4,7 +4,7 @@ import com.google.common.hash.HashCode;
 import com.google.common.hash.Hashing;
 import com.google.common.io.MoreFiles;
 import net.neoforged.fml.util.thread.SidedThreadGroup;
-import org.blackhuhu.commandsystem.api.database.player_use_interface.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.api.util.file_watch.FileWatcher;
 
