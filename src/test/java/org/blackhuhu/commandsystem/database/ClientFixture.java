@@ -1,8 +1,8 @@
-package org.blackhuhu.commandsystem.database.client;
+package org.blackhuhu.commandsystem.database;
 
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
-import org.blackhuhu.commandsystem.database.network.ClientSession;
+import org.blackhuhu.commandsystem.network.database.ClientSession;
 
 import java.nio.file.Path;
 import java.util.function.Consumer;

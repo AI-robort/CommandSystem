@@ -3,7 +3,7 @@ package org.blackhuhu.commandsystem.database.cache;
 import org.blackhuhu.commandsystem.api.database.cache.BakeService;
 import org.blackhuhu.commandsystem.database.account.Binding;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
-import org.blackhuhu.commandsystem.database.registry.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.register_list.DatabaseRegistryImpl;
 
 import java.util.ArrayList;
 import java.util.concurrent.CompletableFuture;

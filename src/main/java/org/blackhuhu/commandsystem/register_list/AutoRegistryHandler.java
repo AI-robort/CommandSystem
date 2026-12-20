@@ -5,9 +5,6 @@ import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.database.file.RegisterFileCodec;
 import org.blackhuhu.commandsystem.api.database.handle.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.registry.RegisterDatabase;
-import org.blackhuhu.commandsystem.database.registry.DatabaseRegister;
-
-import java.util.Map;
 
 /** 集中登记注解与处理器的对应关系，扫描由构造事件统一触发。 */
 public final class AutoRegistryHandler {
@@ -17,7 +14,7 @@ public final class AutoRegistryHandler {
     public static void registerAll() {
         AutoRegistry.registerVersionedHandler(RegisterDataCodec.class, DataObjectTypeRegister::onScan, null);
         AutoRegistry.registerVersionedHandler(RegisterFileCodec.class, FileCodecRegister::onScan);
-        AutoRegistry.registerVersionedHandler(RegisterDatabase.class, DatabaseRegister::onScan,
-                Map.of(RegisterDataHandle.class, DatabaseRegister::onMembers));
+        AutoRegistry.registerVersionedHandler(RegisterDatabase.class, DatabaseRegister.FACTORIES);
+        AutoRegistry.registerVersionedHandler(RegisterDataHandle.class, DatabaseRegister.HANDLES);
     }
 }

@@ -1,17 +1,17 @@
-package org.blackhuhu.commandsystem.database.client;
+package org.blackhuhu.commandsystem.database;
 
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.handle.CrossSideHandle;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.database.account.Binding;
 import org.blackhuhu.commandsystem.database.account.DatabaseSide;
-import org.blackhuhu.commandsystem.database.cache.SystemBaker;
-import org.blackhuhu.commandsystem.database.network.ClientSession;
+import org.blackhuhu.commandsystem.network.database.ClientSession;
 import org.blackhuhu.commandsystem.util.Side;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.nio.file.Path;
 import java.util.Optional;
@@ -28,6 +28,19 @@ public final class ClientManager extends DatabaseSide
     private ClientManager(Path cache, DataFileReader files, FileWatchService watcher) {
         super(Side.CLIENT, "system", cache, files, watcher);
         player = new Binding(newTable("player"), this);
+    }
+
+    /** 仅供客户端事件订阅类接线，不向业务调用方返回内部实例。 */
+    @ApiStatus.Internal
+    public abstract static class Lifecycle {
+        protected static void startClient(Path cache, DataFileReader files, FileWatchService watcher) {
+            start(cache, files, watcher);
+            current().baking.warmUp();
+        }
+
+        protected static Optional<String> currentTask() { return current().worker.current(); }
+        protected static ClientSession connectClient(Consumer<Part> output) { return current().connect(output); }
+        protected static void stopClient() { stop(); }
     }
 
     /** 对外只返回用户定义的客户端接口。 */
@@ -59,9 +72,6 @@ public final class ClientManager extends DatabaseSide
     ClientSession connect(Consumer<Part> output) {
         return new ClientSession(this, this::bind, output);
     }
-
-    SystemBaker baking() { return baking; }
-    Optional<String> currentTask() { return worker.current(); }
 
     /** 返回客户端当前玩家正在使用的账号数据表。 */
     @Override public DataTable getPlayerAccount() { return player.table(); }

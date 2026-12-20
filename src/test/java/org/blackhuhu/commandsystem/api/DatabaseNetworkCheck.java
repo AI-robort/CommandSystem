@@ -11,14 +11,14 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
-import org.blackhuhu.commandsystem.database.client.ClientFixture;
-import org.blackhuhu.commandsystem.database.client.ClientManager;
-import org.blackhuhu.commandsystem.database.network.ClientSession;
-import org.blackhuhu.commandsystem.database.network.ServerSession;
+import org.blackhuhu.commandsystem.database.ClientFixture;
+import org.blackhuhu.commandsystem.database.ClientManager;
+import org.blackhuhu.commandsystem.database.ServerAccountManager;
+import org.blackhuhu.commandsystem.database.ServerFixture;
 import org.blackhuhu.commandsystem.database.server.AccountSavedData;
-import org.blackhuhu.commandsystem.database.server.ServerAccountManager;
-import org.blackhuhu.commandsystem.database.server.ServerFixture;
 import org.blackhuhu.commandsystem.network.ObjectParts;
+import org.blackhuhu.commandsystem.network.database.ClientSession;
+import org.blackhuhu.commandsystem.network.database.ServerSession;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.util.data_object.transport.DataObjectTransfer;
 
@@ -44,9 +44,11 @@ final class DatabaseNetworkCheck {
     private final ArrayDeque<Part> replies = new ArrayDeque<>();
 
     @Version("1") @RegisterDatabase("echo")
-    static class Echo extends DatabaseCheck.Profile {
-        @RegisterDataHandle("echo")
-        static DataHandle issue(DataTable table, String key, DataObject request) {
+    static class Echo extends DatabaseCheck.Profile {}
+
+    @Version("2") @RegisterDataHandle("echo")
+    static class EchoHandle {
+        static DataHandle getHandle(DataTable table, String key, DataObject request) {
             var target = table.bridges("echo", Echo.class);
             return table.handle(Map.of(
                     "read", target.wrap((instance, value) -> CompletableFuture.completedFuture(value), () -> allowed),

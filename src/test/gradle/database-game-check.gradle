@@ -10,6 +10,13 @@ allprojects {
             runtimeClasspath += sourceSets.main.runtimeClasspath
         }
         neoForge.mods.named(project.mod_id) { sourceSet(probe) }
+        def checkBakeFiles = { File directory, String side ->
+            project.javaexec {
+                classpath = probe.runtimeClasspath
+                mainClass = 'org.blackhuhu.commandsystem.database.cache.BakeFileCheck'
+                args directory.absolutePath, side
+            }
+        }
         def server = new File(output, 'server')
         def serverReport = new File(output, 'server-result.txt')
         neoForge.runs.register('databaseServerCheck') {
@@ -28,6 +35,7 @@ allprojects {
             doLast {
                 if (!serverReport.isFile() || serverReport.readLines('UTF-8').last() != 'PASS')
                     throw new GradleException("Database server check failed ${serverReport}")
+                checkBakeFiles(server, 'server')
                 logger.lifecycle('Database server check passed {}', serverReport)
             }
         }
@@ -48,6 +56,7 @@ allprojects {
             doLast {
                 if (!report.isFile() || report.readLines('UTF-8').last() != 'PASS')
                     throw new GradleException("Database game check failed ${report}")
+                checkBakeFiles(game, 'client')
                 logger.lifecycle('Database game check passed {}', report)
             }
         }

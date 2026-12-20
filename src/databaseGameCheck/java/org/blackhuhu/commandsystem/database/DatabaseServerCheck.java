@@ -5,8 +5,7 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
-import org.blackhuhu.commandsystem.database.client.ClientManager;
-import org.blackhuhu.commandsystem.database.server.ServerAccountManager;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.SystemIdentity;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -34,12 +33,16 @@ public final class DatabaseServerCheck {
         test.assertTrue(!server.getSystemAccount().has("commandsystem:gestures",
                 org.blackhuhu.commandsystem.api.database.storage.DataStorage.class), "注册了客户端存储");
         var handle = ServerAccountManager.getInstance().call(player, "test:counter", null);
+        var baked = server.call(new SystemIdentity() {}, "test:server_bake", null)
+                .get("result", null).toCompletableFuture();
         test.assertTrue(handle.getBridges().size() == 2, "缺少公共句柄");
         var result = handle.getBridges().get("read").prepare()
                 .thenCompose(ignored -> handle.get("add", null))
                 .thenCompose(ignored -> handle.get("read", null)).toCompletableFuture();
         test.succeedWhen(() -> {
-            test.assertTrue(result.isDone(), "等待异步桥");
+            test.assertTrue(result.isDone() && baked.isDone(), "等待异步桥和服务端烘焙");
+            test.assertTrue(baked.join().get("number").orElseThrow().toJava(Long.class) == 7L
+                    && TestCounter.serverWarmups.get() == 1, "服务端烘焙结果或执行次数不符");
             test.assertTrue(result.join().get("number").orElseThrow().toJava(Long.class) == 1L, "写入后读取结果不符");
             try {
                 Files.writeString(Path.of(System.getProperty("commandsystem.databaseServerCheck")),

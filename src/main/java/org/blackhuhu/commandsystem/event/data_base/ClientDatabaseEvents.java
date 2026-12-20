@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.database.client;
+package org.blackhuhu.commandsystem.event.data_base;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.Connection;
@@ -15,14 +15,13 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
 import org.blackhuhu.commandsystem.api.database.data_base_client.BakeHud;
-import org.blackhuhu.commandsystem.database.DatabaseEvents;
-import org.blackhuhu.commandsystem.database.network.ClientSession;
+import org.blackhuhu.commandsystem.database.ClientManager;
+import org.blackhuhu.commandsystem.network.database.ClientSession;
 import org.blackhuhu.commandsystem.event.FileWatchEvents;
-import org.jetbrains.annotations.ApiStatus;
 
 /** 所有涉及客户端类的事件只在物理客户端加载。 */
 @EventBusSubscriber(modid = Commandsystem.MODID, value = Dist.CLIENT)
-public final class ClientDatabaseEvents {
+final class ClientDatabaseEvents extends ClientManager.Lifecycle {
     private ClientDatabaseEvents() {}
 
     private static ClientSession session;
@@ -32,10 +31,9 @@ public final class ClientDatabaseEvents {
     @SubscribeEvent(priority = EventPriority.LOW)
     private static void setup(FMLClientSetupEvent event) {
         event.enqueueWork(() -> {
-            ClientManager.start(DatabaseEvents.cacheDirectory(), FileWatchEvents.files(), FileWatchEvents.watcher());
-            hud = graphics -> ClientManager.current().currentTask().ifPresent(task ->
+            startClient(DatabaseEvents.cacheDirectory(), FileWatchEvents.files(), FileWatchEvents.watcher());
+            hud = graphics -> currentTask().ifPresent(task ->
                     graphics.drawString(Minecraft.getInstance().font, "烘焙 " + task, 6, 6, 0xFFFFFF));
-            ClientManager.current().baking().warmUp();
         });
     }
 
@@ -43,12 +41,11 @@ public final class ClientDatabaseEvents {
     private static void login(ClientPlayerNetworkEvent.LoggingIn event) {
         if (session != null) session.close();
         connection = event.getConnection();
-        session = ClientManager.current().connect(
+        session = connectClient(
                 part -> PacketDistributor.sendToServer(new DatabaseEvents.Payload(part)));
     }
 
-    @ApiStatus.Internal
-    public static void receive(Connection source, Part part) {
+    static void receive(Connection source, Part part) {
         if (source == connection && session != null) session.receive(part);
     }
 
@@ -76,6 +73,6 @@ public final class ClientDatabaseEvents {
         session = null;
         connection = null;
         hud = null;
-        ClientManager.stop();
+        stopClient();
     }
 }

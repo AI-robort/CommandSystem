@@ -11,9 +11,9 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
+import org.blackhuhu.commandsystem.database.ServerAccountManager;
+import org.blackhuhu.commandsystem.database.ServerFixture;
 import org.blackhuhu.commandsystem.database.server.AccountSavedData;
-import org.blackhuhu.commandsystem.database.server.ServerAccountManager;
-import org.blackhuhu.commandsystem.database.server.ServerFixture;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
 import org.blackhuhu.commandsystem.util.infrastructure.file_watch.FileWatchServiceImpl;
@@ -41,21 +41,38 @@ final class DatabaseBakeCheck {
 
     @Version("1") @RegisterDatabase("baking")
     static class Baking extends DatabaseCheck.Profile {
-        @Bake(shared = true) @RegisterDataHandle("catalog")
-        static DataHandle catalog(DataTable table, String key, DataObject request) {
+        CompletionStage<DataObject> catalog(DataObject args) {
+            if (args != null) return CompletableFuture.completedFuture(args);
+            int number = shared.incrementAndGet();
+            var wait = paused;
+            if (wait != null) return wait;
+            return CompletableFuture.completedFuture(object("name", "v" + number));
+        }
+    }
+
+    @Version("1") @RegisterDataHandle("catalog")
+    static class Catalog {
+        @Bake(shared = true)
+        static DataHandle getHandle(DataTable table, String key, DataObject request) {
             var factory = table.bridges("baking", Baking.class);
             return table.handle(Map.of("items", factory.wrap(Baking::catalog, () -> access)));
         }
+    }
 
-        @Bake @RegisterDataHandle("private")
-        static DataHandle personal(DataTable table, String key, DataObject request) {
+    @Version("1") @RegisterDataHandle("private")
+    static class Personal {
+        @Bake
+        static DataHandle getHandle(DataTable table, String key, DataObject request) {
             return table.handle(Map.of("items", table.bridges("baking", Baking.class)
                     .wrap((s, args) -> CompletableFuture.completedFuture(object("number",
                             (long) personal.incrementAndGet())), () -> true)));
         }
+    }
 
-        @Bake @RegisterDataHandle("runtime")
-        static DataHandle runtime(DataTable table, String key, DataObject request) {
+    @Version("1") @RegisterDataHandle("runtime")
+    static class RuntimeData {
+        @Bake
+        static DataHandle getHandle(DataTable table, String key, DataObject request) {
             return table.handle(Map.of("items", table.bridges("baking", Baking.class)
                     .wrap((s, args) -> {
                         local.incrementAndGet();
@@ -66,9 +83,12 @@ final class DatabaseBakeCheck {
                         return CompletableFuture.completedFuture(value);
                     }, () -> true)));
         }
+    }
 
-        @Bake @RegisterDataHandle("file")
-        static DataHandle file(DataTable table, String key, DataObject request) {
+    @Version("1") @RegisterDataHandle("file")
+    static class FileData {
+        @Bake
+        static DataHandle getHandle(DataTable table, String key, DataObject request) {
             return table.handle(Map.of("items", table.bridges("baking", Baking.class).source(source)
                     .wrap((s, args) -> CompletableFuture.supplyAsync(() -> {
                         try {
@@ -77,14 +97,6 @@ final class DatabaseBakeCheck {
                             return object("errorCode", "READ_FAILED");
                         }
                     }), () -> true)));
-        }
-
-        CompletionStage<DataObject> catalog(DataObject args) {
-            if (args != null) return CompletableFuture.completedFuture(args);
-            int number = shared.incrementAndGet();
-            var wait = paused;
-            if (wait != null) return wait;
-            return CompletableFuture.completedFuture(object("name", "v" + number));
         }
     }
 

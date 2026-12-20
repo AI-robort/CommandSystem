@@ -1,11 +1,11 @@
-package org.blackhuhu.commandsystem.database.server;
+package org.blackhuhu.commandsystem.database;
 
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
 import org.blackhuhu.commandsystem.api.database.cache.BakeWorker;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.handle.CrossSideHandle;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
@@ -14,9 +14,11 @@ import org.blackhuhu.commandsystem.database.account.Binding;
 import org.blackhuhu.commandsystem.database.account.DatabaseSide;
 import org.blackhuhu.commandsystem.database.cache.SystemBaker;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
-import org.blackhuhu.commandsystem.database.network.ServerSession;
+import org.blackhuhu.commandsystem.database.server.AccountSavedData;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
+import org.blackhuhu.commandsystem.network.database.ServerSession;
 import org.blackhuhu.commandsystem.util.Side;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -42,6 +44,25 @@ public final class ServerAccountManager extends DatabaseSide
         super(Side.SERVER, saved.snapshot().system().toString(), cache, files, watcher);
         this.saved = saved;
         Load();
+    }
+
+    /** 仅供服务端事件订阅类接线，账号表和绑定始终由管理器持有。 */
+    @ApiStatus.Internal
+    public abstract static class Lifecycle {
+        protected static void startServer(AccountSavedData saved, Path cache, DataFileReader files,
+                                          FileWatchService watcher, Consumer<UUID> changed) {
+            start(saved, cache, files, watcher);
+            current().onBindingChanged(changed);
+            current().baking.warmUp();
+        }
+
+        protected static ServerSession connectPlayer(UUID player, Consumer<Part> output, Executor main) {
+            return current().connect(player, output, main);
+        }
+
+        protected static void loginPlayer(UUID player) { current().login(player); }
+        protected static void disconnectPlayer(UUID player) { current().disconnect(player); }
+        protected static void stopServer() { stop(); }
     }
 
     /** 对外只返回用户定义的服务端账号接口。 */

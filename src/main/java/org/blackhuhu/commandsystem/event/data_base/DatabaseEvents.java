@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.database;
+package org.blackhuhu.commandsystem.event.data_base;
 
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -10,8 +10,6 @@ import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
-import org.blackhuhu.commandsystem.database.client.ClientDatabaseEvents;
-import org.blackhuhu.commandsystem.database.server.ServerDatabaseEvents;
 import org.blackhuhu.commandsystem.network.ObjectParts;
 
 import java.nio.file.Path;
@@ -22,7 +20,7 @@ public final class DatabaseEvents {
     private DatabaseEvents() {}
 
     public static Path cacheDirectory() {
-        return FMLPaths.GAMEDIR.get().resolve("Command_system/cache");
+        return FMLPaths.CONFIGDIR.get().resolve("command_system").resolve("cache");
     }
 
     public record Payload(Part part) implements CustomPacketPayload {

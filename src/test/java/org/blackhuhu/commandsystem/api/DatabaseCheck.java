@@ -11,15 +11,16 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIden
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
+import org.blackhuhu.commandsystem.database.ClientFixture;
+import org.blackhuhu.commandsystem.database.ClientManager;
+import org.blackhuhu.commandsystem.database.ServerAccountManager;
+import org.blackhuhu.commandsystem.database.ServerFixture;
 import org.blackhuhu.commandsystem.database.cache.BakeFileReader;
 import org.blackhuhu.commandsystem.database.cache.BakeFileWriter;
-import org.blackhuhu.commandsystem.database.client.ClientFixture;
-import org.blackhuhu.commandsystem.database.client.ClientManager;
-import org.blackhuhu.commandsystem.database.client.GestureStorage;
 import org.blackhuhu.commandsystem.database.server.AccountSavedData;
-import org.blackhuhu.commandsystem.database.server.ServerAccountManager;
-import org.blackhuhu.commandsystem.database.server.ServerFixture;
 import org.blackhuhu.commandsystem.register_list.FileCodecRegister;
+import org.blackhuhu.commandsystem.subsystem.DataBase.GestureHandle;
+import org.blackhuhu.commandsystem.subsystem.DataBase.GestureStorage;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.file_reader_write.DataFileReaderImpl;
 
@@ -33,7 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
-/** 与正式环境共用 FML 扫描、选版和成员登记。业务调用均从人工确定的接口进入。 */
+/** 与正式环境共用 FML 扫描和选版。业务调用均从人工确定的接口进入。 */
 public final class DatabaseCheck {
     private static final AtomicInteger created = new AtomicInteger();
     private static final AtomicInteger initialized = new AtomicInteger();
@@ -44,19 +45,18 @@ public final class DatabaseCheck {
     private static volatile CompletableFuture<Supplier<DataObject>> pendingWrite;
 
     @Version("1.9") @RegisterDatabase("profiles")
-    static class Old {
-        @RegisterDataHandle("obsolete") static void invalid() {
-            throw new AssertionError("不应装配落选类");
+    static class Old {} // 落选工厂不应被解析
+
+    @RegisterDataHandle("obsolete")
+    static class UnversionedHandle {
+        static DataHandle getHandle(DataTable table, DataObject request) {
+            return ProfileHandle.getHandle(table, "profile", request);
         }
     }
 
-    @Version("1.10") @RegisterDatabase("profiles")
-    static class Profile implements DataStorage {
-        private String name;
-        Profile() { created.incrementAndGet(); }
-
-        @RegisterDataHandle("profile")
-        static DataHandle issue(DataTable table, String key, DataObject request) {
+    @Version("2") @RegisterDataHandle("profile")
+    static class ProfileHandle {
+        static DataHandle getHandle(DataTable table, String key, DataObject request) {
             var profile = table.bridges("profiles", Profile.class);
             return table.handle(Map.of(
                     "read", profile.wrap(Profile::read, () -> allowed),
@@ -64,11 +64,19 @@ public final class DatabaseCheck {
                     "forbidden", profile.wrap(Profile::read, () -> false),
                     "child", profile.child("more", Profile.class).wrap(Profile::read, () -> allowed)));
         }
+    }
 
-        @RegisterDataHandle(value = "only_server", side = Side.SERVER)
-        static DataHandle server(DataTable table, DataObject data) {
-            return issue(table, "profile", data);
+    @Version("1") @RegisterDataHandle(value = "only_server", side = Side.SERVER)
+    static class ServerHandle {
+        static DataHandle getHandle(DataTable table, DataObject data) {
+            return ProfileHandle.getHandle(table, "profile", data);
         }
+    }
+
+    @Version("1.10") @RegisterDatabase("profiles")
+    static class Profile implements DataStorage {
+        private String name;
+        Profile() { created.incrementAndGet(); }
 
         @Override public void init(DataObject data) {
             name = data.get("name").map(field -> field.toJava(String.class)).orElse("new");
@@ -103,9 +111,15 @@ public final class DatabaseCheck {
         checkManagerApi(ServerAccountManager.class,
                 org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.ServerAccountManager.class);
         var rules = RegistryScan.rules();
-        RegistryScan.scan(VersionRegistrationCheck.read(Old.class, Profile.class, GestureStorage.class,
+        check(rules.containsKey(RegisterDatabase.class.getName()) && rules.containsKey(RegisterDataHandle.class.getName()),
+                "工厂和句柄必须各自登记顶层选版规则");
+        RegistryScan.scan(VersionRegistrationCheck.read(Old.class, ProfileHandle.class, Profile.class,
+                UnversionedHandle.class, ServerHandle.class, GestureStorage.class, GestureHandle.class,
                 BakeFileReader.class, BakeFileWriter.class, DatabaseBakeCheck.Baking.class,
-                DatabaseNetworkCheck.Echo.class), Dist.CLIENT, "test", rules);
+                DatabaseBakeCheck.Catalog.class, DatabaseBakeCheck.Personal.class, DatabaseBakeCheck.RuntimeData.class,
+                DatabaseBakeCheck.FileData.class, DatabaseNetworkCheck.Echo.class, DatabaseNetworkCheck.EchoHandle.class),
+                Dist.CLIENT, "test", rules);
+        DatabaseRegistrationCheck.scan(rules);
         RegistryScan.registerMembers(rules, Dist.CLIENT);
         var files = new DataFileReaderImpl();
         FileCodecRegister.install(files);
@@ -129,6 +143,7 @@ public final class DatabaseCheck {
                     })).toArray(CompletableFuture[]::new);
             await(CompletableFuture.allOf(readers));
             local(client);
+            DatabaseRegistrationCheck.run();
             accounts(server, saved);
             check(ClientManager.getInstance() == client, "服务端重启不能更换客户端管理器");
         } finally {

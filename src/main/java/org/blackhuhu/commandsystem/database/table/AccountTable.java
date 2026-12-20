@@ -9,7 +9,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.Permissi
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.database.bridge.StorageBridges;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
-import org.blackhuhu.commandsystem.database.registry.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.register_list.DatabaseRegistryImpl;
 
 import java.util.List;
 import java.util.Map;

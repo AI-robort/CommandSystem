@@ -20,9 +20,8 @@ import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.SystemIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
-import org.blackhuhu.commandsystem.database.client.ClientManager;
-import org.blackhuhu.commandsystem.database.server.ServerAccountManager;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -44,6 +43,7 @@ public final class DatabaseClientCheck {
     private static org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.ClientManager firstClient;
     private static volatile int logins;
     private static volatile Throwable failure;
+    private static volatile CompletableFuture<DataObject> serverBake;
     private static int frames;
     private static int step;
     private static DataHandle handle;
@@ -60,6 +60,8 @@ public final class DatabaseClientCheck {
             var current = server.getAccountUuid(player::getUUID);
             if (account != null && !account.equals(current)) throw new AssertionError("世界重载后玩家账号变化");
             account = current;
+            serverBake = server.call(new SystemIdentity() {}, "test:server_bake", null)
+                    .get("result", null).toCompletableFuture();
             log("SERVER login " + ++logins + " account restored=" + (logins == 2));
         } catch (Throwable error) {
             failure = error;
@@ -112,6 +114,11 @@ public final class DatabaseClientCheck {
             var client = ClientManager.getInstance();
             if (client != firstClient) throw new AssertionError("切换世界时客户端管理器被替换");
             if (step == 1 || step == 7) {
+                if (serverBake == null || !serverBake.isDone()) return;
+                if (serverBake.join().get("number").orElseThrow().toJava(Long.class) != 7L
+                        || TestCounter.serverWarmups.get() != 1)
+                    throw new AssertionError("内置服务端烘焙结果错误或重进世界后重复计算");
+                if (step == 7) log("BAKE server result 7 restored after world reload without recomputing");
                 handle = client.remote().getHandle("test:counter", null);
                 if (handle.getBridges().isEmpty()) return;
                 result = handle.get("read", null).toCompletableFuture();
@@ -143,6 +150,7 @@ public final class DatabaseClientCheck {
                 case 5 -> {
                     if (number != 0) throw new AssertionError("客户端与服务端使用了相同实例");
                     log("LOCAL independent table, remote refresh clean");
+                    serverBake = null;
                     step = 6;
                     game.level.disconnect();
                     game.disconnect(new TitleScreen());

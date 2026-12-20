@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.database.registry;
+package org.blackhuhu.commandsystem.register_list;
 
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.handle.CrossSideHandle;
@@ -33,7 +33,8 @@ public final class DatabaseRegistryImpl implements DatabaseRegistry {
         this.localPlayer = localPlayer;
         this.remote = remote;
         this.issuer = new HandleIssuer(queue);
-        DatabaseRegister.install(side, factories, handles);
+        DatabaseRegister.FACTORIES.install(side, factories);
+        DatabaseRegister.HANDLES.install(side, handles);
     }
 
     @Override public void registerFactory(String key, Supplier<? extends DataStorage> factory) {

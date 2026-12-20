@@ -8,11 +8,12 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 胜出注册类上的静态签发方法，签名与 {@link DataHandleProvider} 一致。
- * 不使用注册键时也可声明为 DataHandle (DataTable, DataObject)。
- * 仅在所属类和方法共同覆盖的逻辑端生效，同键采用最后登记的方法。
+ * 与类上的 {@code @Version} 一起声明一个句柄，按逻辑端和句柄键独立选版。
+ * 类中直接声明一个静态 getHandle 方法，签名与 {@link DataHandleProvider} 一致，
+ * 或省略中间的 String 参数。可在该方法上标记 {@code @Bake}。
+ * 签发时通过传入的数据表选择一个或多个存储，每个权限桥只绑定其中一个操作。
  */
-@Target(ElementType.METHOD)
+@Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
 public @interface RegisterDataHandle {
     String value();

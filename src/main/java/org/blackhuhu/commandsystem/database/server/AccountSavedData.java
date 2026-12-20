@@ -5,6 +5,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.level.saveddata.SavedData;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -13,13 +14,14 @@ import java.util.Set;
 import java.util.UUID;
 
 /** 主世界数据只持有不可变快照，不序列化运行期的表、桥或连接。 */
+@ApiStatus.Internal
 public final class AccountSavedData extends SavedData {
     public static final String NAME = "commandsystem_accounts";
     public static final Factory<AccountSavedData> FACTORY =
             new Factory<>(AccountSavedData::new, (tag, lookup) -> load(tag));
 
-    record Snapshot(UUID system, Set<UUID> accounts, Map<UUID, UUID> players) {
-        Snapshot {
+    public record Snapshot(UUID system, Set<UUID> accounts, Map<UUID, UUID> players) {
+        public Snapshot {
             accounts = Set.copyOf(accounts);
             players = Map.copyOf(players);
             if (accounts.contains(system) || !accounts.containsAll(players.values()))
@@ -34,9 +36,9 @@ public final class AccountSavedData extends SavedData {
         setDirty();
     }
 
-    Snapshot snapshot() { return snapshot; }
+    public Snapshot snapshot() { return snapshot; }
 
-    void store(Set<UUID> accounts, Map<UUID, UUID> players) {
+    public void store(Set<UUID> accounts, Map<UUID, UUID> players) {
         var next = new Snapshot(snapshot.system(), accounts, players);
         if (!next.equals(snapshot)) {
             snapshot = next;

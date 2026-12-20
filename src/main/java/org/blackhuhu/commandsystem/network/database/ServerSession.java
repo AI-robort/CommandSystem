@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.database.network;
+package org.blackhuhu.commandsystem.network.database;
 
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;

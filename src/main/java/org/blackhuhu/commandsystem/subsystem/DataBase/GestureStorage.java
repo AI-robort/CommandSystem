@@ -1,11 +1,8 @@
-package org.blackhuhu.commandsystem.database.client;
+package org.blackhuhu.commandsystem.subsystem.DataBase;
 
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
-import org.blackhuhu.commandsystem.api.database.handle.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.registry.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
-import org.blackhuhu.commandsystem.api.database.table.DataTable;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.util.Side;
@@ -24,12 +21,6 @@ import java.util.stream.Collectors;
 public final class GestureStorage implements DataStorage {
     public static final String KEY = "commandsystem:gestures";
     private volatile Map<String, String> gestures = Map.of();
-
-    @RegisterDataHandle(KEY)
-    public static DataHandle issue(DataTable table, String key, DataObject request) {
-        var target = table.bridges(KEY, GestureStorage.class);
-        return table.handle(Map.of("resolve", target.wrap(GestureStorage::resolve, () -> true)));
-    }
 
     @Override public void init(DataObject data) {
         var next = new HashMap<String, String>();
