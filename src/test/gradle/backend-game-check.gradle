@@ -1,0 +1,55 @@
+// gradle --offline --no-configuration-cache -I src/test/gradle/backend-game-check.gradle runBackendClientCheck runBackendServerCheck
+// 专属源集只参与这次游戏运行，普通启动、测试和发布包都不装载探针。
+allprojects {
+    afterEvaluate {
+        def output = layout.buildDirectory.dir("backend-game-check/${System.currentTimeMillis()}").get().asFile
+        def game = new File(output, 'game')
+        def report = new File(output, 'result.txt')
+        def probe = sourceSets.create('backendGameCheck') {
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.runtimeClasspath
+        }
+        neoForge.mods.named(project.mod_id) { sourceSet(probe) }
+        def server = new File(output, 'server')
+        def serverReport = new File(output, 'server-result.txt')
+        neoForge.runs.register('backendServerCheck') {
+            type = 'gameTestServer'
+            sourceSet = probe
+            gameDirectory = server
+            systemProperty 'commandsystem.backendServerCheck', serverReport.absolutePath
+            logLevel = org.slf4j.event.Level.INFO
+        }
+        tasks.named('runBackendServerCheck') {
+            timeout = java.time.Duration.ofMinutes(4)
+            doFirst {
+                server.mkdirs()
+                new File(server, 'server.properties').createNewFile()
+            }
+            doLast {
+                if (!serverReport.isFile() || serverReport.readLines('UTF-8').last() != 'PASS')
+                    throw new GradleException("Backend server check failed ${serverReport}")
+                logger.lifecycle('Backend server check passed {}', serverReport)
+            }
+        }
+        neoForge.runs.register('backendClientCheck') {
+            client()
+            sourceSet = probe
+            gameDirectory = game
+            systemProperty 'commandsystem.backendCheck', report.absolutePath
+            logLevel = org.slf4j.event.Level.INFO
+        }
+        tasks.named('runBackendClientCheck') {
+            timeout = java.time.Duration.ofMinutes(6)
+            doFirst {
+                game.mkdirs()
+                new File(game, 'options.txt').setText('onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:4\nsimulationDistance:5\nmaxFps:60\n', 'UTF-8')
+                logger.lifecycle('Backend game check {}', report)
+            }
+            doLast {
+                if (!report.isFile() || report.readLines('UTF-8').last() != 'PASS')
+                    throw new GradleException("Backend game check failed ${report}")
+                logger.lifecycle('Backend game check passed {}', report)
+            }
+        }
+    }
+}
