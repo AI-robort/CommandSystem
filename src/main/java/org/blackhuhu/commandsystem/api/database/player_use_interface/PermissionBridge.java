@@ -1,6 +1,6 @@
-package org.blackhuhu.commandsystem.api.database.bridge;
+package org.blackhuhu.commandsystem.api.database.player_use_interface;
 
-import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.database.bridge.DataBridge;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 
 import java.util.concurrent.CompletionStage;

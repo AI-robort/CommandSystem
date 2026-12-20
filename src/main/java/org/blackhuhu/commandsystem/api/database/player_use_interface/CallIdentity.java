@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.api.database.identity;
+package org.blackhuhu.commandsystem.api.database.player_use_interface;
 
 import java.util.UUID;
 

@@ -2,7 +2,7 @@ package org.blackhuhu.commandsystem.util.file_reader_write;
 
 import net.neoforged.fml.util.thread.SidedThreadGroups;
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.player_use_interface.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.util.infrastructure.file_watch.FileWatchServiceImpl;
 

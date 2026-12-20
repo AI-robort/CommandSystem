@@ -1,7 +1,6 @@
-package org.blackhuhu.commandsystem.api.database.handle;
+package org.blackhuhu.commandsystem.api.database.player_use_interface;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.database.bridge.PermissionBridge;
 
 import java.util.Map;
 import java.util.Optional;

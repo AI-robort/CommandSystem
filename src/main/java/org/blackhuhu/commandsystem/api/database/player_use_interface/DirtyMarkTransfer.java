@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.api.database;
+package org.blackhuhu.commandsystem.api.database.player_use_interface;
 
 import org.jetbrains.annotations.ApiStatus;
 

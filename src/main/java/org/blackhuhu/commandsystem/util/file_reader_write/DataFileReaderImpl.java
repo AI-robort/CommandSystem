@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.util.file_reader_write;
 
 import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.database.player_use_interface.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.event.FileWatchEvents;

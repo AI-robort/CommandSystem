@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.api.database.data_base_client;
+package org.blackhuhu.commandsystem.api.database.player_use_interface;
 
 import org.blackhuhu.commandsystem.api.database.SystemAccount;
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
