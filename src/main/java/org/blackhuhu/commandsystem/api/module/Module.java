@@ -2,10 +2,8 @@ package org.blackhuhu.commandsystem.api.module;
 
 import org.blackhuhu.commandsystem.api.DataObject;
 
-import java.util.Optional;
-
 /**
- * 顶层模块与子模块共用的生命周期和直属子模块查询接口。
+ * 顶层模块与子模块共用的生命周期接口。对子模块只提供接口匹配检查，不返回子模块实例。
  * 各模块定义下属注册表和业务入口。自动注册处理器按声明将注册项分配到对应逻辑端的表，
  * 模块从本端已装配的注册表中选择需要初始化的子项。
  *
@@ -21,7 +19,7 @@ public interface Module {
     /**
      * 由 {@link ModuleHandle} 在无参构造完成后、缓存实例前同步调用一次。
      * 上级通过 {@link ModuleHandle#init(DataObject)} 更新数据时，已加载的实例会再次收到调用。
-     * 预热、直接查询与桥接调用命中缓存时不会重复初始化。
+     * 预热与桥接调用命中缓存时不会重复初始化。
      * 初始化期间不得直接或间接请求尚在初始化的自身实例。
      * 数据字段由当前模块与上级约定，无需传入逻辑端、注册键、来源或路径。
      * 当前模块根据自己的注册表决定初始化哪些子项，可为各子项分别准备数据。
@@ -43,21 +41,6 @@ public interface Module {
      * @return 键存在且全部接口匹配时为 true
      */
     boolean has(String key, Class<?> type, Class<?>... required);
-
-    /**
-     * 按与 {@link #has} 相同的条件查找子模块，匹配后才通过 {@link ModuleHandle#get()} 取得实例。
-     * 两次释放之间，同一条目的预热、并发首次访问和桥接调用共享同一个成功初始化的实例。
-     * 实例释放后应重新查询，调用方不得继续使用旧实例。
-     * 附加接口只用于筛选，返回类型由主接口决定。
-     *
-     * @param key 直属子模块的注册键
-     * @param type 返回实例的主接口
-     * @param required 还须同时实现的其他接口，可省略
-     * @param <T> 主接口类型
-     * @return 已初始化的实例。键不存在或任一接口不匹配时返回 {@link Optional#empty()}
-     * @throws IllegalStateException 子模块构造或初始化失败，异常应保留模块键和原始原因
-     */
-    <T> Optional<T> get(String key, Class<T> type, Class<?>... required);
 
     /**
      * 当前模块在释放前自行保存数据，保存内容、位置和格式由本模块决定。

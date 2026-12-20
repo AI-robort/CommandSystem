@@ -8,7 +8,6 @@ import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -46,7 +45,6 @@ public final class ModuleHandleCheck {
         }
 
         @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
-        @Override public <T> Optional<T> get(String key, Class<T> type, Class<?>... required) { return Optional.empty(); }
         @Override public boolean release(String key) { return false; }
     }
 

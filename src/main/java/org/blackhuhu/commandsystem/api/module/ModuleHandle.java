@@ -44,7 +44,7 @@ public final class ModuleHandle<T extends Module> {
         });
     }
 
-    /** 返回注册类，供 {@link Module#has} 和 {@link Module#get} 在实例化前筛选接口。 */
+    /** 返回注册类，供 {@link Module#has} 在实例化前检查接口匹配情况。 */
     public Class<T> type() {
         return type;
     }
