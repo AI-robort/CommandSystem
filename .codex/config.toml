@@ -1,0 +1,15 @@
+# Codex 项目权限。改完请重开项目会话，使沙箱重新加载路径。
+default_permissions = "commandsystem"
+
+[permissions.commandsystem]
+extends = ":workspace"
+description = "项目可写，人工指定的接口目录只读"
+
+[permissions.commandsystem.filesystem.":workspace_roots"]
+# 在这里每行添加一个目录或文件，路径从项目根目录算起。目录包含所有子目录和以后新增的文件。
+# "src/main/java/org/blackhuhu/commandsystem/api/database/handle/read_only_interface" = "read"
+# "src/main/java/org/blackhuhu/commandsystem/api/database/table/read_only_interface" = "read"
+"src/main/java/org/blackhuhu/commandsystem/api/zzz_read_only_interface" = "read"
+
+[plugins."readonly-guard@commandsystem-local"]
+enabled = true

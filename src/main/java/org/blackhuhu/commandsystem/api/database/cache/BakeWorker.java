@@ -1,8 +1,15 @@
 package org.blackhuhu.commandsystem.api.database.cache;
 
-/**
- * 《数据库.md》构建依赖图 · 第三批 · 单线程后台烘焙（{@code worker}）。
- * 依赖数据桥方法和文件操作接口，供权限包装使用，并向客户端烘焙 HUD 提供工作状态。
- */
-public interface BakeWorker {
+import java.util.Optional;
+import java.util.concurrent.CompletionStage;
+
+/** 每端独立的后台烘焙队列。 */
+public interface BakeWorker extends AutoCloseable {
+    /** 返回一个尚未完成的任务名，空闲时为空。 */
+    Optional<String> current();
+
+    /** 写出当前仍然有效的待写快照。 */
+    CompletionStage<Void> flush();
+
+    @Override void close();
 }

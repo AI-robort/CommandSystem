@@ -41,7 +41,7 @@ public final class SnapshotCheck {
         check(List.copyOf(data.values().keySet()).equals(List.of("a.b", "a\\b", "a", "nil")), "字段顺序或输入隔离");
         check(data.get("a.b").orElseThrow().current() == x && data.get("a.b").orElseThrow().toJava(Long.class) == 12L, "点号是键的一部分");
         check(data.get("a\\b").orElseThrow().toJava(String.class).equals("text"), "反斜杠是键的一部分");
-        var child = data.get("a").orElseThrow().toJava(org.blackhuhu.commandsystem.api.DataObject.class);
+        var child = data.get("a").orElseThrow().toJava(org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject.class);
         check(child.get("b").orElseThrow().toJava(Long.class) == 7L, "嵌套字段应分两步读取");
         check(data.get("nil").orElseThrow().current().isNull() && data.get("missing").isEmpty(), "显式空值和字段缺失");
         expect(NoSuchElementException.class, () -> data.get("missing").orElseThrow().toJava(Long.class));

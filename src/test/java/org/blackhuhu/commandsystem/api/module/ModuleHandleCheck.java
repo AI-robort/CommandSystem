@@ -1,7 +1,9 @@
 package org.blackhuhu.commandsystem.api.module;
 
-import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.Module;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.ModuleHandle;
 import org.blackhuhu.commandsystem.module.ModuleChain;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 

@@ -2,7 +2,7 @@ package org.blackhuhu.commandsystem.util.data_object.codec;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
-import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 
 import java.io.ByteArrayOutputStream;

@@ -1,8 +1,9 @@
 package org.blackhuhu.commandsystem.api.database.data_base_client;
 
-/**
- * 《数据库.md》构建依赖图 · 第五批 · 客户端烘焙 HUD（{@code hud}）。
- * 读取第三批单线程后台烘焙提供的工作状态。
- */
+import net.minecraft.client.gui.GuiGraphics;
+
+/** 在客户端渲染线程绘制本端未完成的烘焙任务。 */
+@FunctionalInterface
 public interface BakeHud {
+    void render(GuiGraphics graphics);
 }

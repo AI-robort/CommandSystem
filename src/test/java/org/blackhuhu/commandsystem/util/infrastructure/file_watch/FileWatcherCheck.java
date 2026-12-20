@@ -1,8 +1,8 @@
 package org.blackhuhu.commandsystem.util.infrastructure.file_watch;
 
 import net.neoforged.fml.util.thread.SidedThreadGroups;
-import org.blackhuhu.commandsystem.api.read_only_interface.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.util.file_watch.FileWatcher;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatcher;
 
 import java.io.IOException;
 import java.lang.ref.Reference;

@@ -1,5 +1,7 @@
 package org.blackhuhu.commandsystem.api.data;
 
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
+
 /**
  * Java 表示。直接写入 Java 对象时保留非空原始引用，包括没有注册转换器的对象。
  * 实现类 {@code util.data_object.value.JavaValue<T>} 提供 {@code JavaValue(T value)} 构造器。

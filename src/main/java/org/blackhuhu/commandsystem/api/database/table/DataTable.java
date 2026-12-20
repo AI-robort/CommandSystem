@@ -1,15 +1,17 @@
 package org.blackhuhu.commandsystem.api.database.table;
 
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.database.bridge.BridgeFactory;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
-import org.blackhuhu.commandsystem.api.module.Module;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.Module;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletionStage;
 
-/**
- * 《数据库.md》构建依赖图 · 第三批 · 数据表方法（{@code dataTable}）。
- * 第二批先声明句柄所需的数据表类型。第三批依赖数据库注册表和数据保存方法，供句柄实现和服务端账号管理使用。
- */
+/** 一张表只管理一个账号的存储树。授权和调用者归本次签发所有。 */
 public interface DataTable extends Module {
     /**
      * 本表按键持有加载任务和初始化成功的存储实例。首次访问时通过注册表创建并初始化，
@@ -20,4 +22,16 @@ public interface DataTable extends Module {
 
     /** 返回本表中当前已实例化的数据存储对象。 */
     List<DataStorage> getInstance();
+
+    /** 沿用本表的存储实例，同一次签发可以从多个工厂选择操作。 */
+    <T extends DataStorage> BridgeFactory<T> bridges(String storageKey, Class<T> type);
+
+    /** 按业务返回键组合本次句柄。空映射表示拒绝。 */
+    DataHandle handle(Map<String, ? extends PermissionBridge> bridges);
+
+    /** 等待本项在途调用结束后再次初始化。未加载时只记录最新初值。 */
+    CompletionStage<Void> update(String storageKey, DataObject data);
+
+    /** 外部业务提交变更后通知本项及下属项的读取桥。 */
+    void markDirty(String storageKey);
 }

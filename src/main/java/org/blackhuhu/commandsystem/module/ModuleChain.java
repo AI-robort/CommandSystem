@@ -1,8 +1,8 @@
 package org.blackhuhu.commandsystem.module;
 
-import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.module.Module;
-import org.blackhuhu.commandsystem.api.module.ModuleHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.Module;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.ModuleHandle;
 
 import java.util.Collection;
 import java.util.List;

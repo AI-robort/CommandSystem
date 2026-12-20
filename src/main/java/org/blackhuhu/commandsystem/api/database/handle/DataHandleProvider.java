@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.api.database.handle;
 
-import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 
 /** 注册到数据库注册表的句柄签发方法，可直接使用静态方法引用。 */

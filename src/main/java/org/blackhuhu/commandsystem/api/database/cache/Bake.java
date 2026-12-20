@@ -5,11 +5,16 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
-/**
- * 《数据库.md》构建依赖图 · 第二批 · Bake 注解（{@code annotation}）。
- * 用于标识参与集中烘焙的句柄方法，数据库注册表据此收集声明。
- */
+/** 标记可通过系统账号无参预热的签发方法。玩家按需读取时使用自己的表和授权。 */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)
 public @interface Bake {
+    /** 参加烘焙的返回键，留空表示所有读取桥。 */
+    String[] value() default {};
+
+    /** 仅业务明确保证所有获准账号结果相同时启用。 */
+    boolean shared() default false;
+
+    /** 带参读取是否也能使用无参成品。 */
+    boolean reuseForArguments() default false;
 }

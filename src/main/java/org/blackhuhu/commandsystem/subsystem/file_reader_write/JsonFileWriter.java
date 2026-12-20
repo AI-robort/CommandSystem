@@ -2,11 +2,11 @@ package org.blackhuhu.commandsystem.subsystem.file_reader_write;
 
 import com.google.common.base.Utf8;
 import com.google.gson.stream.JsonWriter;
-import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.data.ValueContainer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.file.RegisterFileCodec;
-import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;

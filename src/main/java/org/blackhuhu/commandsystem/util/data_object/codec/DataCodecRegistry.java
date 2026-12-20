@@ -2,10 +2,10 @@ package org.blackhuhu.commandsystem.util.data_object.codec;
 
 import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.common.util.Lazy;
-import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.Value;
-import org.blackhuhu.commandsystem.api.data.ValueContainer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;

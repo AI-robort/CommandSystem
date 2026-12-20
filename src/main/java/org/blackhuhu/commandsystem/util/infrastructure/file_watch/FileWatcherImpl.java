@@ -1,6 +1,6 @@
 package org.blackhuhu.commandsystem.util.infrastructure.file_watch;
 
-import org.blackhuhu.commandsystem.api.util.file_watch.FileWatcher;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatcher;
 
 import java.io.IOException;
 import java.nio.file.Files;

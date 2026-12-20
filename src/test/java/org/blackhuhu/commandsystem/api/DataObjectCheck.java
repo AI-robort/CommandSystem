@@ -8,7 +8,7 @@ import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.LuaDataCodec;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
-import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
 import org.blackhuhu.commandsystem.util.data_object.BinaryCheck;
@@ -79,9 +79,9 @@ public final class DataObjectCheck {
     public static void main(String[] args) throws Exception {
         var types = new DataObjectTypeRegister();
         var handlers = Map.of(RegisterDataCodec.class.getName(), types);
-        AutoRegistry.scan(VersionRegistrationCheck.read(BuiltinCodecs.class.getDeclaredClasses()),
+        RegistryScan.scan(VersionRegistrationCheck.read(BuiltinCodecs.class.getDeclaredClasses()),
                 Dist.DEDICATED_SERVER, "commandsystem", handlers);
-        AutoRegistry.scan(VersionRegistrationCheck.read(Old.class, TokenCodec.class, LuaToken.class, OldLua.class),
+        RegistryScan.scan(VersionRegistrationCheck.read(Old.class, TokenCodec.class, LuaToken.class, OldLua.class),
                 Dist.DEDICATED_SERVER, "extension", handlers);
         var codec = types.create();
         var type = new DataType("test:token", 1);
@@ -122,7 +122,7 @@ public final class DataObjectCheck {
         StructureCodecCheck.run();
         independentBindings(type);
         automaticBindings(codec);
-        AutoRegistry.scan(VersionRegistrationCheck.read(SecondFormat.class), Dist.CLIENT, "extension", handlers);
+        RegistryScan.scan(VersionRegistrationCheck.read(SecondFormat.class), Dist.CLIENT, "extension", handlers);
         var versions = types.create();
         var second = new DataType(type.id(), 2);
         check(fromJava(versions, type, new Token(1)).type().equals(type)
@@ -140,7 +140,7 @@ public final class DataObjectCheck {
         var types = new DataObjectTypeRegister();
         var rules = Map.of(RegisterDataCodec.class.getName(), types);
         int before = constructs.get();
-        AutoRegistry.scan(VersionRegistrationCheck.read(Automatic.class), Dist.CLIENT, "auto", rules);
+        RegistryScan.scan(VersionRegistrationCheck.read(Automatic.class), Dist.CLIENT, "auto", rules);
         var codec = types.create();
         var ref = new Token(7);
         var data = new org.blackhuhu.commandsystem.util.data_object.DataObject();
@@ -155,13 +155,13 @@ public final class DataObjectCheck {
         check(encodes.get() == writes + 1 && data.get("key").orElseThrow().toJava(Token.class) == ref, "重复编码或丢失原始引用");
         check(of(codec.objectCodec().decode(packet, codec).get("key").orElseThrow().current()).readJava(codec, Token.class).equals(ref), "显式声明的 Java 原始值未正确还原");
         check(ordinary.objectCodec().decode(ordinary.objectCodec().encode(data, ordinary), ordinary).get("key").isEmpty(), "另一注册表借用了先前的自动写出权限");
-        AutoRegistry.scan(VersionRegistrationCheck.read(Conflict.class), Dist.CLIENT, "auto", rules);
+        RegistryScan.scan(VersionRegistrationCheck.read(Conflict.class), Dist.CLIENT, "auto", rules);
         try {
             types.create();
             throw new AssertionError("同一 Java 类不能有两个自动写出格式");
         } catch (IllegalArgumentException expected) {}
         try {
-            AutoRegistry.scan(VersionRegistrationCheck.read(Mismatch.class), Dist.CLIENT, "auto", rules);
+            RegistryScan.scan(VersionRegistrationCheck.read(Mismatch.class), Dist.CLIENT, "auto", rules);
             throw new AssertionError("声明和实际泛型不一致");
         } catch (RuntimeException expected) {
             check(expected.getCause() instanceof IllegalArgumentException, "未报告类型不符");

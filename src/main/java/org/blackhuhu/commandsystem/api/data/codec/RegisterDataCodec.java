@@ -1,16 +1,19 @@
 package org.blackhuhu.commandsystem.api.data.codec;
 
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
+
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 自动注册编解码器类，使用独立的类级 {@link org.blackhuhu.commandsystem.api.util.version.Version} 选择实现。
+ * 自动注册编解码器类，使用独立的类级 {@link Version} 选择实现。
  * 普通字段实现 {@link JavaDataCodec} 或 {@link LuaDataCodec}，两组按类型与格式版本各自选版。
  * 整对象格式实现 {@link DataCodecRegistry.Binary}，使用
  * {@code @RegisterDataCodec(id = "commandsystem:object", javaType = DataObject.class)}，
- * 其中 DataObject 为 {@link org.blackhuhu.commandsystem.api.DataObject}。仅此契约能登记该结构键。
+ * 其中 DataObject 为 {@link DataObject}。仅此契约能登记该结构键。
  * 协议列表使用 commandsystem:list 和 List.class，实现同一 Binary 接口，按位置读写 ValueContainer。
  * 两种结构分别按版本选取。显式空值仍由结构协议处理。
  * 类型声明不按逻辑端分组。相同 id 和格式版本在两端必须使用兼容的字节布局。

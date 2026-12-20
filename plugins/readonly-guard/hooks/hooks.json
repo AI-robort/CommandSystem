@@ -1,0 +1,32 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|apply_patch|Edit|Write|exec_command|shell_command|mcp__.*(write|edit|patch|replace|create|update|rename|move|copy|delete|remove|save|exec|shell|terminal|command).*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B -c \"import os,runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'hooks','guard.py'),run_name='__main__')\"",
+            "commandWindows": "python -I -B -c \"import os,runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'hooks','guard.py'),run_name='__main__')\"",
+            "timeout": 10,
+            "statusMessage": "核对只读目录"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "^(Bash|apply_patch|Edit|Write|exec_command|shell_command|mcp__.*(write|edit|patch|replace|create|update|rename|move|copy|delete|remove|save|exec|shell|terminal|command).*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B -c \"import os,runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'hooks','guard.py'),run_name='__main__')\"",
+            "commandWindows": "python -I -B -c \"import os,runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'],'hooks','guard.py'),run_name='__main__')\"",
+            "timeout": 10,
+            "statusMessage": "核对只读目录"
+          }
+        ]
+      }
+    ]
+  }
+}

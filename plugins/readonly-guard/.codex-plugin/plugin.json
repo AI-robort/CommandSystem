@@ -1,0 +1,11 @@
+{
+  "name": "readonly-guard",
+  "version": "1.0.1",
+  "description": "在 Codex 写入前检查项目只读路径，保护人工维护的接口。",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "只读接口保护",
+    "shortDescription": "拦截对受保护目录的补丁、覆盖、删除和移动操作。",
+    "category": "Productivity"
+  }
+}

@@ -1,9 +1,9 @@
 package org.blackhuhu.commandsystem.api.data.codec;
 
-import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.Value;
-import org.blackhuhu.commandsystem.api.data.ValueContainer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 
 import java.util.List;
 import java.util.Optional;
@@ -11,7 +11,7 @@ import java.util.Optional;
 /**
  * 编解码器的注册表。按完整 {@link DataType} 分别登记 Java、Lua 对应的转换器及默认类型。
  * 同组重复登记、类型冲突、格式版本非法或尝试为 {@link Value} 包装类登记转换器时抛出
- * IllegalArgumentException。冻结后仅供查询，字段转换由 {@link org.blackhuhu.commandsystem.api.data.ValueContainer} 按需发起。
+ * IllegalArgumentException。冻结后仅供查询，字段转换由 {@link ValueContainer} 按需发起。
  * 同一进程共享登记结果。转换器在首次实际使用时创建。
  */
 public interface DataCodecRegistry {

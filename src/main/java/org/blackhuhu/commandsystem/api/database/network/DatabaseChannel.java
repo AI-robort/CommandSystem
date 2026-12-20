@@ -1,8 +1,10 @@
 package org.blackhuhu.commandsystem.api.database.network;
 
-/**
- * 《数据库.md》构建依赖图 · 第四批 · 网络包（{@code packet}）。
- * 依赖身份证方法和服务端账号管理，供跨端句柄使用。
- */
-public interface DatabaseChannel {
+import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
+
+/** 一个实际连接的数据库通道，两个方向分别重组。 */
+public interface DatabaseChannel extends AutoCloseable {
+    void receive(Part part);
+    void tick();
+    @Override void close();
 }

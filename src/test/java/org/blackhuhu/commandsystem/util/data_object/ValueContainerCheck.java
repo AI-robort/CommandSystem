@@ -3,7 +3,7 @@ package org.blackhuhu.commandsystem.util.data_object;
 import org.blackhuhu.commandsystem.api.data.ByteValue;
 import org.blackhuhu.commandsystem.api.data.JavaValue;
 import org.blackhuhu.commandsystem.api.data.LuaValue;
-import org.blackhuhu.commandsystem.api.data.ValueContainer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.squiddev.cobalt.LuaTable;
 import org.squiddev.cobalt.ValueFactory;

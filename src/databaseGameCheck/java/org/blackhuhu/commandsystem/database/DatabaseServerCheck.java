@@ -1,0 +1,52 @@
+package org.blackhuhu.commandsystem.database;
+
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
+import org.blackhuhu.commandsystem.database.client.ClientManager;
+import org.blackhuhu.commandsystem.database.server.ServerAccountManager;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.UUID;
+
+/** 物理服务端没有客户端类。使用游戏自带的测试场地，在实际服务端 tick 中验证注册和桥调用。 */
+@GameTestHolder
+@PrefixGameTestTemplate(false)
+public final class DatabaseServerCheck {
+    @GameTest(template = "village/plains/houses/plains_small_house_1")
+    public static void databaseServer(GameTestHelper test) {
+        org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.ServerAccountManager server =
+                ServerAccountManager.getInstance();
+        test.assertTrue(server == ServerAccountManager.getInstance(), "当前服务端应只有一个管理器");
+        try {
+            ClientManager.getInstance();
+            test.fail("独立服务端不能启动客户端管理器");
+        } catch (IllegalStateException expected) {}
+        UUID id = UUID.randomUUID();
+        PlayerIdentity player = () -> id;
+        test.assertTrue(server.createAccount(player), "创建账号失败");
+        test.assertTrue(server.call(player, "test:warmup", null).getBridges().isEmpty(), "注册了客户端句柄");
+        test.assertTrue(!server.getSystemAccount().has("commandsystem:gestures",
+                org.blackhuhu.commandsystem.api.database.storage.DataStorage.class), "注册了客户端存储");
+        var handle = ServerAccountManager.getInstance().call(player, "test:counter", null);
+        test.assertTrue(handle.getBridges().size() == 2, "缺少公共句柄");
+        var result = handle.getBridges().get("read").prepare()
+                .thenCompose(ignored -> handle.get("add", null))
+                .thenCompose(ignored -> handle.get("read", null)).toCompletableFuture();
+        test.succeedWhen(() -> {
+            test.assertTrue(result.isDone(), "等待异步桥");
+            test.assertTrue(result.join().get("number").orElseThrow().toJava(Long.class) == 1L, "写入后读取结果不符");
+            try {
+                Files.writeString(Path.of(System.getProperty("commandsystem.databaseServerCheck")),
+                        "Unique server manager, client absent, COMMON prepare/write/read completed\nPASS\n");
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
+        });
+    }
+}

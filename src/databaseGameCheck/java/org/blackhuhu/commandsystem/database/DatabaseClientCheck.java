@@ -1,0 +1,177 @@
+package org.blackhuhu.commandsystem.database;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.LevelSettings;
+import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RenderGuiEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import org.blackhuhu.commandsystem.Commandsystem;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.database.client.ClientManager;
+import org.blackhuhu.commandsystem.database.server.ServerAccountManager;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+/** 仅在专用开发客户端加载。两次进入同一个新世界，按帧推进，不阻塞游戏线程。 */
+@EventBusSubscriber(modid = Commandsystem.MODID, value = Dist.CLIENT)
+public final class DatabaseClientCheck {
+    private static final String REPORT = System.getProperty("commandsystem.databaseCheck");
+    private static final String WORLD = "DatabaseCheck";
+    private static final long START = System.nanoTime();
+    private static volatile UUID account;
+    private static volatile org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.ServerAccountManager previousServer;
+    private static org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.ClientManager firstClient;
+    private static volatile int logins;
+    private static volatile Throwable failure;
+    private static int frames;
+    private static int step;
+    private static DataHandle handle;
+    private static CompletableFuture<DataObject> result;
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void login(PlayerEvent.PlayerLoggedInEvent event) {
+        if (REPORT == null || !(event.getEntity() instanceof ServerPlayer player)) return;
+        try {
+            var server = ServerAccountManager.getInstance();
+            if (server == previousServer || server != ServerAccountManager.getInstance())
+                throw new AssertionError("服务端管理器没有按本次存档生命周期唯一创建");
+            previousServer = server;
+            var current = server.getAccountUuid(player::getUUID);
+            if (account != null && !account.equals(current)) throw new AssertionError("世界重载后玩家账号变化");
+            account = current;
+            log("SERVER login " + ++logins + " account restored=" + (logins == 2));
+        } catch (Throwable error) {
+            failure = error;
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void render(RenderGuiEvent.Post event) {
+        if (REPORT != null && TestCounter.warmups.get() == 1 && !TestCounter.slow.isDone() && ++frames == 5) {
+            TestCounter.slow.complete(TestCounter.value(5));
+            log("HUD rendered 5 frames with a pending system bake");
+        }
+    }
+
+    @SubscribeEvent
+    public static void tick(ClientTickEvent.Post event) {
+        if (REPORT == null || step < 0) return;
+        var game = Minecraft.getInstance();
+        try {
+            if (failure != null) throw failure;
+            if (System.nanoTime() - START > TimeUnit.MINUTES.toNanos(3))
+                throw new AssertionError("timeout at step " + step + " screen " + game.screen);
+            if (step == 0) {
+                if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
+                step = 1;
+                firstClient = ClientManager.getInstance();
+                log("START");
+                var rules = new GameRules();
+                rules.getRule(GameRules.RULE_SPAWN_CHUNK_RADIUS).set(0, null);
+                var settings = new LevelSettings(WORLD, GameType.CREATIVE, false, Difficulty.PEACEFUL,
+                        true, rules, WorldDataConfiguration.DEFAULT);
+                game.createWorldOpenFlows().createFreshLevel(WORLD, settings, new WorldOptions(100, false, false),
+                        registries -> registries.registryOrThrow(Registries.WORLD_PRESET).getHolderOrThrow(WorldPresets.FLAT)
+                                .value().createWorldDimensions(), game.screen);
+                return;
+            }
+            if (step == 6) {
+                if (game.getSingleplayerServer() != null || game.level != null) return;
+                try {
+                    ServerAccountManager.getInstance();
+                    throw new AssertionError("退出世界后仍能取得旧服务端管理器");
+                } catch (IllegalStateException expected) {
+                    log("SERVER manager unavailable between worlds");
+                }
+                step = 7;
+                game.createWorldOpenFlows().openWorld(WORLD, () -> failure = new AssertionError("未能打开测试世界"));
+                return;
+            }
+            if (game.level == null || game.player == null || game.screen != null || frames < 5) return;
+            var client = ClientManager.getInstance();
+            if (client != firstClient) throw new AssertionError("切换世界时客户端管理器被替换");
+            if (step == 1 || step == 7) {
+                handle = client.remote().getHandle("test:counter", null);
+                if (handle.getBridges().isEmpty()) return;
+                result = handle.get("read", null).toCompletableFuture();
+                step++;
+                return;
+            }
+            if (!result.isDone()) return;
+            long number = result.join().get("number").orElseThrow(() ->
+                    new AssertionError("remote result " + result.join().values().keySet())).toJava(Long.class);
+            switch (step) {
+                case 2 -> {
+                    if (number != 0 || logins != 1) throw new AssertionError("初始值或登录次数错误");
+                    result = handle.get("add", null).toCompletableFuture();
+                    step = 3;
+                }
+                case 3 -> {
+                    if (number != 1) throw new AssertionError("写入失败");
+                    if (!handle.getBridges().get("read").getDirtyMark().getAsBoolean()) return;
+                    log("REMOTE write committed and dirty notification received");
+                    result = handle.get("read", null).toCompletableFuture();
+                    step = 4;
+                }
+                case 4 -> {
+                    if (number != 1 || handle.getBridges().get("read").getDirtyMark().getAsBoolean())
+                        throw new AssertionError("跨端重新读取失败");
+                    result = ClientManager.getInstance().call("test:counter", null).get("read", null).toCompletableFuture();
+                    step = 5;
+                }
+                case 5 -> {
+                    if (number != 0) throw new AssertionError("客户端与服务端使用了相同实例");
+                    log("LOCAL independent table, remote refresh clean");
+                    step = 6;
+                    game.level.disconnect();
+                    game.disconnect(new TitleScreen());
+                    game.setScreen(new TitleScreen());
+                }
+                case 8 -> {
+                    if (number != 0 || logins != 2 || TestCounter.warmups.get() != 1)
+                        throw new AssertionError("重进世界后会话或系统账号不符合预期");
+                    log("MANAGERS same client, new server and fresh remote session after world reload");
+                    finish(game, "PASS");
+                }
+            }
+        } catch (Throwable error) {
+            error.printStackTrace();
+            finish(game, "FAIL step " + step + " " + error);
+        }
+    }
+
+    private static void finish(Minecraft game, String message) {
+        step = -1;
+        log(message);
+        game.stop();
+    }
+
+    private static synchronized void log(String line) {
+        try {
+            Files.writeString(Path.of(REPORT), line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
+    }
+}

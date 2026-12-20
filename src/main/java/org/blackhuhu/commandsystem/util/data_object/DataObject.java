@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /** 有序键值表。读写只处理键与容器。 */
-public final class DataObject implements org.blackhuhu.commandsystem.api.DataObject {
+public final class DataObject implements org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject {
     private final Map<String, ValueContainer> values = new LinkedHashMap<>();
 
     public DataObject() {}
@@ -34,11 +34,11 @@ public final class DataObject implements org.blackhuhu.commandsystem.api.DataObj
         if (value == null) throw new IllegalArgumentException("字段不能为空 " + key);
     }
 
-    @Override public synchronized Map<String, org.blackhuhu.commandsystem.api.data.ValueContainer> values() {
+    @Override public synchronized Map<String, org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer> values() {
         return Collections.unmodifiableMap(new LinkedHashMap<>(values));
     }
 
-    @Override public synchronized Optional<org.blackhuhu.commandsystem.api.data.ValueContainer> get(String key) {
+    @Override public synchronized Optional<org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer> get(String key) {
         checkKey(key);
         return Optional.ofNullable(values.get(key));
     }
@@ -120,11 +120,11 @@ public final class DataObject implements org.blackhuhu.commandsystem.api.DataObj
     }
 
     /** 宿主保存事务数据、授权依据或订阅键时隔离可写字段。本地 Java 引用保持原身份。 */
-    public static DataObject copyOf(org.blackhuhu.commandsystem.api.DataObject source) {
+    public static DataObject copyOf(org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject source) {
         return copy(source, new IdentityHashMap<>());
     }
 
-    private static DataObject copy(org.blackhuhu.commandsystem.api.DataObject source, IdentityHashMap<Object, Object> copies) {
+    private static DataObject copy(org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject source, IdentityHashMap<Object, Object> copies) {
         if (copies.get(source) instanceof DataObject existing) return existing;
         if (copies.containsKey(source)) throw new IllegalArgumentException("数据对象存在循环引用");
         copies.put(source, null);
@@ -134,7 +134,7 @@ public final class DataObject implements org.blackhuhu.commandsystem.api.DataObj
         return copy;
     }
 
-    private static ValueContainer copyField(org.blackhuhu.commandsystem.api.data.ValueContainer field, IdentityHashMap<Object, Object> copies) {
+    private static ValueContainer copyField(org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer field, IdentityHashMap<Object, Object> copies) {
         ValueNode source = ValueNode.source(field.current());
         if (copies.get(source) instanceof ValueContainer existing) return existing;
         if (copies.containsKey(source)) throw new IllegalArgumentException("字段存在循环引用");

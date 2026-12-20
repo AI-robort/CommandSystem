@@ -2,10 +2,11 @@ package org.blackhuhu.commandsystem.api;
 
 import com.google.gson.JsonParser;
 import net.neoforged.api.distmarker.Dist;
-import org.blackhuhu.commandsystem.api.data.ValueContainer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.file.RegisterFileCodec;
-import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.FileCodecRegister;
 import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileReader;
 import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileWriter;
@@ -56,15 +57,15 @@ public final class JsonFileCodecCheck {
     }
 
     public static void main(String[] args) throws Exception {
-        var rules = AutoRegistry.rules();
+        var rules = RegistryScan.rules();
         check(rules.containsKey(RegisterFileCodec.class.getName()), "缺少文件注册规则");
-        AutoRegistry.scan(VersionRegistrationCheck.read(JsonFileReader.class, JsonFileWriter.class,
+        RegistryScan.scan(VersionRegistrationCheck.read(JsonFileReader.class, JsonFileWriter.class,
                         OldReader.class, BaseWriter.class, MissingVersion.class),
                 Dist.DEDICATED_SERVER, "base", rules);
-        AutoRegistry.scan(VersionRegistrationCheck.read(NewReader.class), Dist.DEDICATED_SERVER, "addon", rules);
-        AutoRegistry.registerMembers(rules, Dist.DEDICATED_SERVER);
+        RegistryScan.scan(VersionRegistrationCheck.read(NewReader.class), Dist.DEDICATED_SERVER, "addon", rules);
+        RegistryScan.registerMembers(rules, Dist.DEDICATED_SERVER);
         try {
-            AutoRegistry.scan(VersionRegistrationCheck.read(Both.class), Dist.CLIENT, "bad", rules);
+            RegistryScan.scan(VersionRegistrationCheck.read(Both.class), Dist.CLIENT, "bad", rules);
             throw new AssertionError("同一注册类不能同时承担读取和写入");
         } catch (RuntimeException expected) {
             if (!(expected.getCause() instanceof IllegalArgumentException)) throw expected;

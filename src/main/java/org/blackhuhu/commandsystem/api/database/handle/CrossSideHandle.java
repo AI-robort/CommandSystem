@@ -1,8 +1,10 @@
 package org.blackhuhu.commandsystem.api.database.handle;
 
-/**
- * 《数据库.md》构建依赖图 · 第五批 · 跨端句柄（{@code remote}）。
- * 依赖第四批的句柄实现和网络包。
- */
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+
+/** 仅使用当前玩家连接。按本地协议同步生成镜像桥，服务端逐次核验。 */
+@FunctionalInterface
 public interface CrossSideHandle {
+    DataHandle getHandle(String handleKey, DataObject request);
 }

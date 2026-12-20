@@ -1,7 +1,8 @@
 package org.blackhuhu.commandsystem.api.database.registry;
 
-import org.blackhuhu.commandsystem.api.DataObject;
-import org.blackhuhu.commandsystem.api.read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.database.handle.CrossSideHandle;
 import org.blackhuhu.commandsystem.api.database.handle.DataHandleProvider;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 
@@ -32,4 +33,7 @@ public interface DatabaseRegistry {
      * @return 新实例的异步结果，工厂未注册或创建失败时异常完成
      */
     CompletionStage<DataStorage> get(String key);
+
+    /** 客户端取得玩家跨端入口。服务端无此入口。 */
+    CrossSideHandle remote();
 }

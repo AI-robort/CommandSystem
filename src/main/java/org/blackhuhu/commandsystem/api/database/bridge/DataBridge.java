@@ -1,6 +1,6 @@
 package org.blackhuhu.commandsystem.api.database.bridge;
 
-import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 
 import java.util.concurrent.CompletionStage;
 

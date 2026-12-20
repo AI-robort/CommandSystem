@@ -1,6 +1,6 @@
 package org.blackhuhu.commandsystem.util.infrastructure;
 
-import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.stamp.Stamp;
 
 import java.util.concurrent.atomic.AtomicLong;
 

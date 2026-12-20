@@ -4,7 +4,7 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.event.lifecycle.FMLConstructModEvent;
 import org.blackhuhu.commandsystem.Commandsystem;
-import org.blackhuhu.commandsystem.api.AutoRegistry;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.AutoRegistry;
 
 @EventBusSubscriber(modid = Commandsystem.MODID)
 public final class AutoRegistryEvents {

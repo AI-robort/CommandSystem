@@ -1,6 +1,6 @@
 package org.blackhuhu.commandsystem.util.data_object.transport;
 
-import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Limits;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;

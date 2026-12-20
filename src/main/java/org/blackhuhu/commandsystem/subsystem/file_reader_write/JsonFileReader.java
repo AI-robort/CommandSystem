@@ -2,10 +2,10 @@ package org.blackhuhu.commandsystem.subsystem.file_reader_write;
 
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
-import org.blackhuhu.commandsystem.api.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.file.RegisterFileCodec;
-import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 
 import java.io.IOException;

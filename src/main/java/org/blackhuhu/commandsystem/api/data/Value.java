@@ -1,5 +1,7 @@
 package org.blackhuhu.commandsystem.api.data;
 
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
+
 /**
  * 同一字段已生成的表示由 {@link ValueContainer} 管理，组成双向环。单节点双向指向自身，两节点双向指向对方。
  * 节点类型不决定前后顺序。新表示转换成功后插入当前入口与其后继之间，并成为入口。

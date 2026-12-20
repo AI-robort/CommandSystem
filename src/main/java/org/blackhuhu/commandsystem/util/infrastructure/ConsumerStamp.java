@@ -1,6 +1,6 @@
 package org.blackhuhu.commandsystem.util.infrastructure;
 
-import org.blackhuhu.commandsystem.api.util.stamp.Stamp;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.stamp.Stamp;
 
 /**
  * ConsumerStamp —— 消费戳：采纳方的时间（"别人变了"）。

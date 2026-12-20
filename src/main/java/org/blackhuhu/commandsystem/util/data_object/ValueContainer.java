@@ -4,6 +4,7 @@ import org.blackhuhu.commandsystem.api.data.DataType;
 import org.blackhuhu.commandsystem.api.data.Value;
 import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
 import org.blackhuhu.commandsystem.util.data_object.snapshot.BinarySnapshot;
@@ -16,7 +17,7 @@ import org.squiddev.cobalt.Constants;
 import java.util.Objects;
 
 /** 同一个字段始终使用同一个环。节点、容器都不保存编解码器或捕获编解码器的回调。 */
-public final class ValueContainer implements org.blackhuhu.commandsystem.api.data.ValueContainer {
+public final class ValueContainer implements org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer {
     private static final class Ring {
         final ValueNode source;
         volatile ValueNode entry;
@@ -48,14 +49,14 @@ public final class ValueContainer implements org.blackhuhu.commandsystem.api.dat
     }
 
     static ValueContainer input(Object value) {
-        if (value instanceof Value || value instanceof org.blackhuhu.commandsystem.api.data.ValueContainer)
+        if (value instanceof Value || value instanceof org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer)
             return field(value);
         return of(new JavaValue<>(value));
     }
 
     static ValueContainer field(Object field) {
         if (field instanceof ValueContainer container) return container;
-        if (field instanceof org.blackhuhu.commandsystem.api.data.ValueContainer container)
+        if (field instanceof org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer container)
             return of(container.current());
         if (field instanceof Value value) return of(value);
         throw new IllegalArgumentException("字段表只接受 Value 或 ValueContainer");
@@ -213,10 +214,10 @@ public final class ValueContainer implements org.blackhuhu.commandsystem.api.dat
         int limit = fields.limits().valueBytes();
         if (structured()) {
             Object content = ring.source.structure();
-            if (content instanceof org.blackhuhu.commandsystem.api.DataObject object)
+            if (content instanceof DataObject object)
                 return new BinarySnapshot(fields.objectCodec().encode(object, fields), limit);
             @SuppressWarnings("unchecked")
-            var list = (java.util.List<org.blackhuhu.commandsystem.api.data.ValueContainer>) content;
+            var list = (java.util.List<org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer>) content;
             return new BinarySnapshot(fields.listCodec().encode(list, fields), limit);
         }
         if (cached != null) {

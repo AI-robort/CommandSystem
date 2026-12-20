@@ -6,7 +6,8 @@ import net.neoforged.fml.util.thread.SidedThreadGroups;
 import net.neoforged.neoforge.common.util.Lazy;
 import net.neoforged.neoforgespi.language.ModFileScanData;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
-import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.AutoRegistry;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.version.VersionManager;
 import org.blackhuhu.commandsystem.version.VersionManager.Entry;
@@ -101,16 +102,16 @@ public final class VersionRegistrationCheck {
             });
             results.add(versions.register("entity", new Entry<>(version, modId, name, factory)));
         };
-        var handlers = AutoRegistry.rules(() -> {
+        var handlers = RegistryScan.rules(() -> {
             AutoRegistry.registerVersionedHandler(Module.class, versioned);
             AutoRegistry.registerVersionedHandler(Secondary.class,
                     (data, dist, modId, version) -> secondary.add(data.clazz().getClassName()));
         });
 
-        AutoRegistry.scan(read(Old.class, Missing.class), Dist.DEDICATED_SERVER, "base", handlers);
+        RegistryScan.scan(read(Old.class, Missing.class), Dist.DEDICATED_SERVER, "base", handlers);
         check(secondary.equals(List.of(Old.class.getName())), "子类不能继承上级注册版本");
-        AutoRegistry.scan(read(Empty.class, New.class, Blank.class, Equal.class), Dist.DEDICATED_SERVER, "addon", handlers);
-        AutoRegistry.scan(read(Old.class), Dist.DEDICATED_SERVER, "base", handlers);
+        RegistryScan.scan(read(Empty.class, New.class, Blank.class, Equal.class), Dist.DEDICATED_SERVER, "addon", handlers);
+        RegistryScan.scan(read(Old.class), Dist.DEDICATED_SERVER, "base", handlers);
         check(received.equals(List.of("1.9", "1.10", "1.10.0", "1.9")),
                 "上级处理器只能收到有效且已去除首尾空白的版本 " + received);
         check(secondary.equals(List.of(Old.class.getName(), New.class.getName(), Old.class.getName())),
@@ -131,10 +132,10 @@ public final class VersionRegistrationCheck {
     }
 
     private static void registrationRules() throws Exception {
-        var rules = AutoRegistry.rules();
+        var rules = RegistryScan.rules();
         check(rules.containsKey(RegisterDataCodec.class.getName()), "缺少数据编解码器注册规则");
-        AutoRegistry.scan(read(Unversioned.class), Dist.CLIENT, "client", rules);
-        AutoRegistry.registerMembers(rules, Dist.CLIENT);
+        RegistryScan.scan(read(Unversioned.class), Dist.CLIENT, "client", rules);
+        RegistryScan.registerMembers(rules, Dist.CLIENT);
         check(!AutoRegistry.isReady(), "登记规则不能提前发布扫描结果");
         try {
             AutoRegistry.registerVersionedHandler(Module.class, (data, dist, modId, version) -> {});
@@ -153,7 +154,7 @@ public final class VersionRegistrationCheck {
             check(!AutoRegistry.isReady() && type == FirstMember.class && dist == Dist.CLIENT, "二段回调的上下文错误");
             seen.add(entries.get("work").member());
         });
-        var rules = AutoRegistry.rules(() -> {
+        var rules = RegistryScan.rules(() -> {
             AutoRegistry.registerVersionedHandler(Module.class, (data, dist, mod, version) -> {
                 var name = data.clazz().getClassName();
                 versions.register("work", new Entry<>(version, mod, name, name));
@@ -164,21 +165,21 @@ public final class VersionRegistrationCheck {
             AutoRegistry.registerVersionedHandler(Version.class, (data, dist, mod, version) -> {}, Map.of());
         });
         members.clear();
-        AutoRegistry.scan(read(Old.class), Dist.CLIENT, "first", rules);
-        AutoRegistry.scan(read(New.class, Missing.class, Blank.class), Dist.CLIENT, "last", rules);
+        RegistryScan.scan(read(Old.class), Dist.CLIENT, "first", rules);
+        RegistryScan.scan(read(New.class, Missing.class, Blank.class), Dist.CLIENT, "last", rules);
         check(seen.isEmpty(), "扫描单个模组时抢先注册了下属方法");
-        AutoRegistry.registerMembers(rules, Dist.CLIENT);
+        RegistryScan.registerMembers(rules, Dist.CLIENT);
         check(seen.equals(List.of(New.class.getName(), SecondMember.class.getName())), "二段顺序、次数或映射快照错误");
 
         var failure = new IllegalArgumentException("失败原因");
-        var failing = AutoRegistry.rules(() -> {
+        var failing = RegistryScan.rules(() -> {
             AutoRegistry.registerVersionedHandler(Module.class, (data, dist, mod, version) -> {},
                     Map.of(FirstMember.class, (type, dist) -> { throw failure; }));
             AutoRegistry.registerVersionedHandler(Secondary.class, (data, dist, mod, version) -> {},
                     Map.of(SecondMember.class, (type, dist) -> seen.add("unexpected")));
         });
         try {
-            AutoRegistry.registerMembers(failing, Dist.DEDICATED_SERVER);
+            RegistryScan.registerMembers(failing, Dist.DEDICATED_SERVER);
             throw new AssertionError("忽略了下属注册失败");
         } catch (RuntimeException stopped) {
             check(stopped.getCause() == failure && seen.size() == 2 && !AutoRegistry.isReady(),

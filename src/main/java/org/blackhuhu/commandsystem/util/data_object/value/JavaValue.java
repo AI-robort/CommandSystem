@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.util.data_object.value;
 
 import org.blackhuhu.commandsystem.api.data.DataType;
-import org.blackhuhu.commandsystem.api.data.ValueContainer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.data.codec.JavaDataCodec;
 import org.blackhuhu.commandsystem.util.data_object.DataObject;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;

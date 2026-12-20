@@ -3,11 +3,12 @@ package org.blackhuhu.commandsystem.api;
 import com.mojang.serialization.JsonOps;
 import net.neoforged.api.distmarker.Dist;
 import org.blackhuhu.commandsystem.api.data.ByteValue;
-import org.blackhuhu.commandsystem.api.data.ValueContainer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Limits;
-import org.blackhuhu.commandsystem.api.util.version.Version;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
 import org.blackhuhu.commandsystem.util.data_object.DataTypes;
@@ -80,9 +81,9 @@ final class StructureCodecCheck {
     static void run() throws Exception {
         var register = new DataObjectTypeRegister();
         var rules = Map.of(RegisterDataCodec.class.getName(), register);
-        AutoRegistry.scan(VersionRegistrationCheck.read(ObjectFormat.class, ListFormat.class),
+        RegistryScan.scan(VersionRegistrationCheck.read(ObjectFormat.class, ListFormat.class),
                 Dist.DEDICATED_SERVER, "extension", rules);
-        AutoRegistry.scan(VersionRegistrationCheck.read(BuiltinCodecs.class.getDeclaredClasses()),
+        RegistryScan.scan(VersionRegistrationCheck.read(BuiltinCodecs.class.getDeclaredClasses()),
                 Dist.DEDICATED_SERVER, "commandsystem", rules);
         var codec = register.create();
         var input = fromMap(codec, Map.of("items", List.of(true, Map.of("v", "ok"))));
@@ -125,7 +126,7 @@ final class StructureCodecCheck {
         child.put(Map.of("loop", raw));
         reject(() -> codec.objectCodec().encode(raw, codec));
         reject(() -> field.toLua());
-        AutoRegistry.scan(VersionRegistrationCheck.read(WholeOnly.class), Dist.CLIENT, "custom", rules);
+        RegistryScan.scan(VersionRegistrationCheck.read(WholeOnly.class), Dist.CLIENT, "custom", rules);
         var whole = register.create();
         check(Arrays.equals(whole.objectCodec().encode(input, whole), V1) && whole.objectCodec().decode(V1, whole).equals(input), "整包扩展未能读写嵌套结构");
         var shallow = register.create(new DataCodecRegistry.Limits(1024, 8, 40, 512, 2, 8));
@@ -135,7 +136,7 @@ final class StructureCodecCheck {
         reject(() -> few.objectCodec().decode(V1, few));
         reject(() -> few.objectCodec().encode(input, few));
         try {
-            AutoRegistry.scan(VersionRegistrationCheck.read(InvalidList.class), Dist.CLIENT, "bad", rules);
+            RegistryScan.scan(VersionRegistrationCheck.read(InvalidList.class), Dist.CLIENT, "bad", rules);
             throw new AssertionError("非字段容器列表通过了扫描");
         } catch (RuntimeException failure) {
             check(failure.getCause() instanceof IllegalArgumentException, "未报告列表元素类型错误");
