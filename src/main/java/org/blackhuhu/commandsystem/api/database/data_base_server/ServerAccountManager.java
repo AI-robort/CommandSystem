@@ -24,19 +24,18 @@ public interface ServerAccountManager extends SystemAccount, DatabaseRegistry {
      * 本端系统调用使用 {@link #getSystemAccount()}。签发时不等待数据加载。
      *
      * @param identity 已核验的调用身份证，网络请求只接受由实际连接确定的玩家身份
-     * @param key 句柄注册键
+     * @param HandleKey 句柄注册键
      * @param data 申请参数，无参时传 {@code null}
      * @return 本次签发的句柄。身份或绑定无效、键未注册或申请被拒绝时，返回带错误码且不含桥的句柄
      */
-    @Override
-    DataHandle call(CallIdentity identity, String key, DataObject data);
+    DataHandle call(CallIdentity identity, String HandleKey, DataObject data);
 
     /**
      * 根据已核验的玩家 UUID 查询当前绑定的账号 UUID。
      *
      * @throws NoSuchElementException 玩家没有有效的账号绑定
      */
-    UUID getAccountUuid(UUID playerUuid);
+    UUID getAccountUuid(CallIdentity.PlayerIdentity playerUuid);
 
     /**
      * 根据账号 UUID 取得该账号的数据表。
@@ -44,4 +43,27 @@ public interface ServerAccountManager extends SystemAccount, DatabaseRegistry {
      * @throws NoSuchElementException 账号不存在或已销毁
      */
     DataTable getDataTable(UUID accountUuid);
+
+    /**
+     * 创建对应的账号
+     * @param playerIdentity
+     * @return
+     */
+    boolean createAccount(CallIdentity.PlayerIdentity playerIdentity);
+
+    /**更改账号所属
+     *
+     * @param playerIdentity
+     * @param accountUuid
+     * @return
+     */
+    boolean setAccount(CallIdentity.PlayerIdentity playerIdentity,UUID accountUuid);
+
+    /**保存,加载数据
+     *
+     */
+    void Load();
+
+    void save();
+
 }

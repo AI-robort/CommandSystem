@@ -24,7 +24,7 @@ public interface DatabaseRegistry {
      * @param data 申请参数，无参时传 {@code null}
      * @return 本次签发的句柄。键未注册或申请被拒绝时，返回带错误码且不含桥的句柄
      */
-    DataHandle call(CallIdentity identity,String key, DataObject data);
+    DataHandle call(String key, DataObject data);
 
     /**
      * 按工厂键异步创建数据存储实例，立即返回。每次调用由对应工厂创建新实例，交由数据表初始化和复用。

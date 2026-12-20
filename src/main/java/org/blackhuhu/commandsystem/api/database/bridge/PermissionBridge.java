@@ -19,18 +19,7 @@ public interface PermissionBridge extends DataBridge {
      */
     CompletionStage<Void> prepare();
 
-    /**
-     * 立即返回涵盖准备和业务执行的异步结果，调用方无需先调用 {@link #prepare()}。
-     * 先检查本次请求的权限，再按需查询缓存。命中有效缓存时跳过准备。
-     * 需要执行原始桥时，通过 {@link DataTable#getDataStorage(String)} 异步取得存储实例。
-     * 实例和目标桥就绪后复核授权，再用该实例和本次参数执行目标方法。
-     * 加载失败时不执行原始桥，本次调用异常完成。
-     *
-     * <p>写入提交前和结果交付前都要复核授权。任何阶段授权失效（包括准备期间），
-     * 均以带有重新申请句柄错误码的 {@link DataObject} 完成本次调用。
-     */
-    @Override
-    CompletionStage<DataObject> call(DataObject data);
+
 
     /** 返回本桥脏标记的只读视图。每次调用 {@link BooleanSupplier#getAsBoolean()} 只查询当前状态，不置净。 */
     BooleanSupplier getDirtyMark();
