@@ -14,11 +14,15 @@ import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.register_list.DatabaseRegistryImpl;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -26,7 +30,7 @@ import java.util.stream.Stream;
 public final class AccountTable implements DataTable {
     /** 本端各表共享声明和文件服务，账号实例、存档及授权不进入这里。 */
     public record Resources(DatabaseRegistryImpl registry, FileRegistry modules, DataFileReader files,
-                            FileWatchService watcher, Path storageDirectory) {}
+                            FileWatchService watcher, Path storageDirectory, Consumer<BooleanSupplier> pump) {}
 
     private final Resources resources;
     private final String scope;
@@ -47,6 +51,11 @@ public final class AccountTable implements DataTable {
 
     public String scope() {
         return scope;
+    }
+
+    /** 服务端表的存储范围即账号 UUID。客户端只有本地作用域，不接收服务端账号。 */
+    @Override public UUID getAccount() {
+        return snapshots == null ? null : UUID.fromString(scope);
     }
 
     public boolean active() {
@@ -92,6 +101,13 @@ public final class AccountTable implements DataTable {
         if (key.isBlank()) throw new IllegalArgumentException("存储键为空");
         return roots.computeIfAbsent(key, name -> new StorageSlot(this, name, new StorageIO(snapshots, config),
                 () -> previousClose.thenCompose(ignored -> resources.registry().get(name))));
+    }
+
+    /** 用与句柄相同的存储树定位恢复目标，保留各级注册键的原始边界。 */
+    StorageSlot slot(List<String> path) {
+        var slot = root(path.getFirst());
+        for (int i = 1; i < path.size(); i++) slot = slot.child(path.get(i));
+        return slot;
     }
 
     @Override public CompletionStage<DataStorage> getDataStorage(String key) {
@@ -148,23 +164,44 @@ public final class AccountTable implements DataTable {
         forEachRoot(StorageSlot::save);
     }
 
-    /** 停止接受新调用，已受理的写入仍须在原授权有效时完成提交。 */
-    public synchronized CompletionStage<Void> drain() {
-        if (drained == null) {
-            var pending = CompletableFuture.allOf(roots.values().stream().map(StorageSlot::drain)
-                    .toArray(CompletableFuture[]::new));
-            drained = CompletableFuture.allOf(previousClose, pending);
+    /** 只读 Module.release 是同步契约。等待异步停止期间不能占用树锁或阻塞游戏线程的任务队列。 */
+    void awaitRelease(CompletableFuture<Void> stopped) {
+        if (!stopped.isDone()) resources.pump().accept(stopped::isDone);
+        try {
+            stopped.join();
+        } catch (CompletionException failure) {
+            throw new IllegalStateException("释放前停止失败 " + scope, failure.getCause());
         }
-        return drained.minimalCompletionStage();
     }
 
-    public synchronized CompletionStage<Void> close() {
-        if (closing == null) {
-            closing = drain().thenRun(() -> {
-                active = false;
-                forEachRoot(StorageSlot::finishClose);
-            });
+    /** 所有表先封闭再统一通知各实例 stop。通知之间不互相等待，也不持有表锁。 */
+    public static CompletableFuture<Void> drainAll(Iterable<AccountTable> tables) {
+        var shutdown = new StorageShutdown();
+        var pending = new ArrayList<CompletableFuture<Void>>();
+        for (var table : tables) pending.add(table.drain(shutdown));
+        return shutdown.begin(pending);
+    }
+
+    private synchronized CompletableFuture<Void> drain(StorageShutdown shutdown) {
+        if (drained == null) {
+            var pending = CompletableFuture.allOf(roots.values().stream().map(slot -> slot.drain(shutdown))
+                    .toArray(CompletableFuture[]::new));
+            // 超时由各节点单独回退。其他停止异常仍由 finishClose 按树上报。
+            drained = CompletableFuture.allOf(previousClose, pending.handle((unused, failure) -> null));
         }
-        return closing;
+        return drained;
+    }
+
+    public CompletionStage<Void> close() {
+        var done = drainAll(List.of(this));
+        synchronized (this) {
+            if (closing == null) {
+                closing = done.thenRun(() -> {
+                    active = false;
+                    forEachRoot(StorageSlot::finishClose);
+                });
+            }
+            return closing;
+        }
     }
 }

@@ -69,7 +69,7 @@ final class OverviewHandle {
 
 ## 模块选择存储位置
 
-每个 [DataStorage](../api/database/storage/DataStorage.java) 在 `init` 里决定是否读档，在 `load` 和 `save` 里决定读写位置和字段。下属存储也能单独选择。注册工厂和签发句柄的方式保持不变。
+每个 [DataStorage](../api/database/storage/DataStorage.java) 在 `init` 里决定是否读档，继承 [StoragePersistence](../api/database/storage/StoragePersistence.java) 的 `load` 和 `save` 决定读写位置和字段。下属存储也能单独选择。注册工厂和签发句柄的方式保持不变。
 
 下面的模块在服务端使用世界存档，在客户端使用本地 JSON。初值里的 `restore` 是示例自行约定的开关。`count` 是模块自己的 `long` 字段。
 
@@ -80,12 +80,12 @@ final class OverviewHandle {
     }
 }
 
-@Override public void load(DataStorage.Reader input) {
+@Override public void load(StoragePersistence.Reader input) {
     var saved = input.hasWorld() ? input.world() : input.config("ui/counter.json");
     saved.ifPresent(data -> count = data.get("count").orElseThrow().toJava(Long.class));
 }
 
-@Override public void save(DataStorage.Writer output) {
+@Override public void save(StoragePersistence.Writer output) {
     DataObject data = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("count", count));
     if (output.hasWorld()) output.world(data);
     else output.config("ui/counter.json", data);
@@ -103,10 +103,55 @@ final class OverviewHandle {
 客户端玩家表只存本机设置，同一客户端换号后共用这些设置。依赖服务端账号的数据应由服务端保存。配置文件名由模块指定，同一张表内应分配不同的相对路径。路径以 `/` 分隔，不能使用绝对路径、上级目录或符号链接。文件格式由本端[文件读写器](../api/database/file/DataFileReader.java)按后缀选择，内置 JSON 是 UTF-8 对象。
 
 - 首次创建和释放后重建时，`load.run()` 只在本次同步 `init` 中有效，最多进入一次 `load(Reader)`。手动更新已加载的实例不重新读档。文件或快照缺失时返回 `Optional.empty()`，损坏时报告读取失败。只接收初值的模块仍可用单参数 `init`。
-- 读写入口只在对应回调内有效。服务端普通保存只采集空闲树。释放和正常退出时，按子到父依次调用 `save(Writer)` 和 `saveOnRelease()`。两端都会等待已受理的操作完成。切换客户端连接时，旧授权立即失效，新表首次读取等待旧表写完。
+- 读写入口只在对应回调内有效。服务端普通保存只采集空闲树。释放和正常退出时，已停稳的节点按子到父依次调用 `save(Writer)` 和 `saveOnRelease()`。切换客户端连接时，旧授权立即失效，新表首次读取等待旧表完成保存或超时回退。
 - [StorageSlot](table/StorageSlot.java) 管理生命周期。[StorageIO](table/StorageIO.java) 收集一棵树的写入，[ConfigFiles](table/ConfigFiles.java) 负责配置目录和文件操作。模块回调失败时不发布本轮收集的数据。内置 JSON 逐文件替换，多个文件和世界存档之间没有跨文件事务。
 
 参见[注册存储和配置测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseConfigCheck.java)及[世界存档与关闭测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseStorageCheck.java)。
+
+## 恢复需要继续运行的存储
+
+服务端启动时只从系统表取得一个 [StartupPlan](../api/database/storage/StartupPlan.java)。默认实现 [StartupPlanStorage](server/StartupPlanStorage.java) 通过现有的工厂注册线登记，清单随系统账号写入世界存档。各模块继续在自己的 `save` 中保存可重建的数据。
+
+运行帧管理方可以按下例登记一个账号下的任务。示例中的 `"lua"` 代表将来注册的脚本存储键，`accountUuid` 为服务端的账号 UUID。
+
+```java
+var system = ServerAccountManager.getInstance().getSystemAccount();
+var scheduled = system.getDataStorage(StartupPlan.KEY)
+        .thenApply(StartupPlan.class::cast)
+        .thenAccept(plan -> {
+            plan.require(accountUuid, "root_file", "control_pack");
+            plan.require(accountUuid, "lua");
+        });
+```
+
+等待 `scheduled` 完成后，本次登记已进入系统表。一个路径可以被多个运行帧共用，登记会去重。最后一个依赖它的任务结束时，用同样的参数调用 `plan.remove(...)`。每层存储键单独传入，`"tree", "leaf"` 与单个键 `"tree/leaf"` 对应不同目标。
+
+重开世界时，[StorageStartup](table/StorageStartup.java) 先准备全部目标，再在服务端主线程各调用一次 `DataStorage.start()`。此时可以安全地取得已初始化的依赖。长任务由业务模块调度，`start()` 应及时返回。没有登记的存储保留原有懒加载行为。参见[离线恢复测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseStartupCheck.java)。
+
+## 停止运行任务
+
+[StorageLifecycle](../api/database/storage/StorageLifecycle.java) 定义 `void start()` 和 `CompletionStage<Void> stop()`。没有运行任务的存储沿用默认实现。下面以业务模块已有的调度器 `runner` 为例，`pauseAndSnapshot()` 在任务暂停后交付可重建的数据。
+
+```java
+private volatile DataObject snapshot;
+
+@Override public void start() {
+    runner.submit(snapshot, frame -> snapshot = frame);
+}
+
+@Override public CompletionStage<Void> stop() {
+    return runner.pauseAndSnapshot().thenAccept(frame -> snapshot = frame);
+}
+
+@Override public void save(StoragePersistence.Writer output) {
+    var frame = snapshot;
+    if (frame != null && output.hasWorld()) output.world(frame);
+}
+```
+
+运行任务应发布独立的稳定快照。普通保存读取当前快照，不暂停调度器。退出时数据库在独立的虚拟线程调用各模块的 `stop()`。需要访问游戏世界的收尾操作应投递到对应主线程，执行完成后再交付结果。模块应支持没有启动任务时直接完成，以及手动释放失败后的重试。停止回调内不要等待数据库关闭或提交新桥。
+
+[停止等待](table/StorageShutdown.java) 的期限是同批共用的 **5 秒**，包括停止通知、返回的异步结果和已受理的操作。超时节点保留上次成功的世界快照或配置文件，未保存过则保持缺失。同一棵树中的其他节点仍可保存。超时只结束数据库的等待，模块仍应自行退出。手动释放超时时保留实例并返回 `false`，允许重试。普通停止异常仍按树处理。参见[停止测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseStopCheck.java)和[超时测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseStopTimeoutCheck.java)。
 
 ## 烘焙成品目录
 

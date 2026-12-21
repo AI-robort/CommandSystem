@@ -48,6 +48,23 @@ public final class DatabaseClientCheck {
     private static volatile CompletableFuture<DataObject> serverBake;
     private static volatile CompletableFuture<Void> serverFile;
     private static CompletableFuture<Void> clientFile;
+    private static final String STOP_CHECK = "test:async_stop";
+    private static int stopped;
+
+    private static final class ClientStop extends TestCounter {
+        @Override public CompletableFuture<Void> stop() {
+            var done = new CompletableFuture<Void>();
+            Minecraft.getInstance().tell(() -> {
+                stopped++;
+                done.complete(null);
+            });
+            return done.orTimeout(5, TimeUnit.SECONDS);
+        }
+
+        @Override public void save(Writer output) {
+            output.config("stop.json", value(stopped));
+        }
+    }
     private static int frames;
     private static int step;
     private static DataHandle handle;
@@ -64,6 +81,8 @@ public final class DatabaseClientCheck {
             var current = server.getAccountUuid(player::getUUID);
             if (account != null && !account.equals(current)) throw new AssertionError("世界重载后玩家账号变化");
             account = current;
+            StorageStartupGameCheck.login(current, logins);
+            if (logins == 1) log("STARTUP restored original account before login, online=0, peer initialized");
             serverFile = FileModuleGameCheck.server(player::getUUID);
             serverBake = server.call(new SystemIdentity() {}, "test:server_bake", null)
                     .get("result", null).toCompletableFuture();
@@ -93,6 +112,7 @@ public final class DatabaseClientCheck {
                 if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
                 step = 1;
                 firstClient = ClientManager.getInstance();
+                firstClient.registerFactory(STOP_CHECK, ClientStop::new);
                 log("START");
                 var rules = new GameRules();
                 rules.getRule(GameRules.RULE_SPAWN_CHUNK_RADIUS).set(0, null);
@@ -126,7 +146,9 @@ public final class DatabaseClientCheck {
                 if (step == 8) log("BAKE server result 7 restored after world reload without recomputing");
                 handle = client.remote().getHandle("test:counter", null);
                 if (handle.getBridges().isEmpty()) return;
-                clientFile = FileModuleGameCheck.client();
+                clientFile = FileModuleGameCheck.client().thenCompose(done -> ControlPackGameCheck.client(logins))
+                        .thenCompose(done -> client.getSystemAccount().getDataStorage(STOP_CHECK))
+                        .thenAccept(storage -> {}).toCompletableFuture();
                 result = handle.get("read", null).toCompletableFuture();
                 step++;
                 return;
@@ -137,6 +159,7 @@ public final class DatabaseClientCheck {
                 clientFile.join();
                 serverFile.join();
                 log("FILES root_file loaded client and server modules for login " + logins);
+                log("PACK local GUI, client fallback, remote server key and client .csb readback for login " + logins);
             }
             long number = result.join().get("number").orElseThrow(() ->
                     new AssertionError("remote result " + result.join().values().keySet())).toJava(Long.class);
@@ -167,6 +190,9 @@ public final class DatabaseClientCheck {
                 }
                 case 6 -> {
                     if (number != 1) throw new AssertionError("客户端配置初次写入失败");
+                    if (!client.getSystemAccount().release(STOP_CHECK) || stopped != 1)
+                        throw new AssertionError("客户端释放没有等待异步停止");
+                    log("STOP client main-thread callback before manual release");
                     serverBake = null;
                     step = 7;
                     game.level.disconnect();
@@ -207,6 +233,8 @@ public final class DatabaseClientCheck {
         if (pending.isDone()) throw new AssertionError("退出前任务不应已经完成");
         step = -1;
         game.stop();
+        if (stopped != 2) throw new AssertionError("客户端退出没有等待重建实例停止");
+        log("STOP client main-thread callback before shutdown save");
         if (!pending.isDone() || pending.join().get("number").orElseThrow().toJava(Long.class) != 2L)
             throw new AssertionError("客户端退出未执行最后一个主线程提交");
         log("CONFIG client shutdown completed a queued main-thread write = 2");

@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.database;
 
+import net.minecraft.util.thread.BlockableEventLoop;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.handle.CrossSideHandle;
@@ -9,11 +10,13 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHand
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.database.account.Binding;
 import org.blackhuhu.commandsystem.database.account.DatabaseSide;
+import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.network.database.ClientSession;
 import org.blackhuhu.commandsystem.util.Side;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
@@ -35,8 +38,10 @@ public final class ClientManager extends DatabaseSide
     /** 仅供客户端事件订阅类接线，不向业务调用方返回内部实例。 */
     @ApiStatus.Internal
     public abstract static class Lifecycle {
-        protected static void startClient(Path config, DataFileReader files, FileWatchService watcher) {
+        protected static void startClient(Path config, DataFileReader files, FileWatchService watcher,
+                                          BlockableEventLoop<?> loop) {
             start(config, files, watcher);
+            current().gameThread(loop);
             current().baking.warmUp();
         }
 
@@ -79,8 +84,10 @@ public final class ClientManager extends DatabaseSide
 
     @Override protected Binding localPlayer() { return player; }
 
+    org.blackhuhu.commandsystem.api.database.cache.BakeWorker worker() { return worker; }
+
     ClientSession connect(Consumer<Part> output) {
-        return new ClientSession(this, this::bind, output);
+        return new ClientSession(this, this::bind, output, worker);
     }
 
     /** 返回客户端当前玩家正在使用的账号数据表。 */
@@ -114,7 +121,7 @@ public final class ClientManager extends DatabaseSide
         }
         var local = player.table();
         var shared = system.table();
-        var drained = CompletableFuture.allOf(local.drain().toCompletableFuture(), shared.drain().toCompletableFuture());
+        var drained = AccountTable.drainAll(List.of(local, shared));
         try {
             if (pump != null) pump.accept(drained::isDone);
             drained.join();

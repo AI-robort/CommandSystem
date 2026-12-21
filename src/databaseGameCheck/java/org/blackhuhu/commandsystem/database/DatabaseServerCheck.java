@@ -18,11 +18,13 @@ import java.util.UUID;
 @GameTestHolder
 @PrefixGameTestTemplate(false)
 public final class DatabaseServerCheck {
-    @GameTest(template = "village/plains/houses/plains_small_house_1")
+    // GameTestServer 连续推进 tick，默认 100 tick 有时仅几十毫秒，需等后台文件读取和烘焙完成。
+    @GameTest(template = "village/plains/houses/plains_small_house_1", timeoutTicks = 5000)
     public static void databaseServer(GameTestHelper test) {
         org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.ServerAccountManager server =
                 ServerAccountManager.getInstance();
         test.assertTrue(server == ServerAccountManager.getInstance(), "当前服务端应只有一个管理器");
+        StorageStartupGameCheck.verifyDedicated();
         try {
             ClientManager.getInstance();
             test.fail("独立服务端不能启动客户端管理器");
@@ -38,7 +40,7 @@ public final class DatabaseServerCheck {
         test.assertTrue(!server.getSystemAccount().has("commandsystem:gestures",
                 org.blackhuhu.commandsystem.api.database.storage.DataStorage.class), "注册了客户端存储");
         var handle = ServerAccountManager.getInstance().call(player, "test:counter", null);
-        var file = FileModuleGameCheck.server(player);
+        var file = FileModuleGameCheck.server(player).thenCompose(done -> ControlPackGameCheck.server(player));
         var baked = server.call(new SystemIdentity() {}, "test:server_bake", null)
                 .get("result", null).toCompletableFuture();
         test.assertTrue(handle.getBridges().size() == 2, "缺少公共句柄");
@@ -46,7 +48,9 @@ public final class DatabaseServerCheck {
                 .thenCompose(ignored -> handle.get("add", null))
                 .thenCompose(ignored -> handle.get("read", null)).toCompletableFuture();
         test.succeedWhen(() -> {
-            test.assertTrue(result.isDone() && baked.isDone() && file.isDone(), "等待异步桥、根目录文件和服务端烘焙");
+            test.assertTrue(result.isDone(), "等待计数器桥");
+            test.assertTrue(baked.isDone(), "等待系统烘焙");
+            test.assertTrue(file.isDone(), "等待根目录和控制包资源");
             file.join();
             test.assertTrue(baked.join().get("number").orElseThrow().toJava(Long.class) == 7L
                     && TestCounter.serverWarmups.get() == 1, "服务端烘焙结果或执行次数不符");
@@ -58,7 +62,9 @@ public final class DatabaseServerCheck {
             try {
                 Files.writeString(Path.of(System.getProperty("commandsystem.databaseServerCheck")),
                         "Unique server manager, client absent, COMMON prepare/write/read completed\n"
+                                + "STARTUP unbound account ran once, online=0, peer initialized\n"
                                 + "FILES root_file loaded the dedicated server module\n"
+                                + "PACK server resource lookup and selection passed\n"
                                 + "World save captured storage-only change with clean account index\nPASS\n");
             } catch (IOException failure) {
                 throw new UncheckedIOException(failure);

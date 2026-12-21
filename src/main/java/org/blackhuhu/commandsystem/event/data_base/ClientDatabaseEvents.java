@@ -1,7 +1,6 @@
 package org.blackhuhu.commandsystem.event.data_base;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.Minecraft;
 import net.minecraft.network.Connection;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.EventPriority;
@@ -34,7 +33,8 @@ final class ClientDatabaseEvents extends ClientManager.Lifecycle {
     @SubscribeEvent(priority = EventPriority.LOW)
     private static void setup(FMLClientSetupEvent event) {
         event.enqueueWork(() -> {
-            startClient(DatabaseEvents.configDirectory(), FileWatchEvents.files(), FileWatchEvents.watcher());
+            startClient(DatabaseEvents.configDirectory(), FileWatchEvents.files(), FileWatchEvents.watcher(),
+                    Minecraft.getInstance());
             hud = graphics -> currentTask().ifPresent(task ->
                     graphics.drawString(Minecraft.getInstance().font, "烘焙 " + task, 6, 6, 0xFFFFFF));
         });

@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.database.account;
 
+import net.minecraft.util.thread.BlockableEventLoop;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.SystemAccount;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
@@ -33,19 +34,29 @@ public abstract class DatabaseSide implements DatabaseRegistry, SystemAccount {
     protected final BakeQueue worker;
     protected final SystemBaker baking;
     private final AccountTable.Resources resources;
+    private volatile BlockableEventLoop<?> gameThread;
 
     protected DatabaseSide(Side side, String systemScope, Path config, DataFileReader files, FileWatchService watcher) {
-        var modules = new FileRegistryImpl(config, files, watcher);
+        var modules = new FileRegistryImpl(side, config, files, watcher);
         FileModuleRegister.install(side, modules);
         worker = new BakeQueue(side.directory(), config.resolve("cache").resolve(side.directory()), files);
         registry = new DatabaseRegistryImpl(side, this::localPlayer, side == Side.CLIENT ? this::requestRemote : null, worker);
         resources = new AccountTable.Resources(registry, modules, files, watcher,
-                config.resolve("storage").resolve(side.directory()));
+                config.resolve("storage").resolve(side.directory()), this::pumpMainThread);
         system = new Binding(newTable(systemScope), this);
         baking = new SystemBaker(registry, system);
     }
 
     protected Binding localPlayer() { return null; }
+
+    protected final void gameThread(BlockableEventLoop<?> gameThread) {
+        this.gameThread = gameThread;
+    }
+
+    private void pumpMainThread(BooleanSupplier done) {
+        var loop = gameThread;
+        if (loop != null && loop.isSameThread()) loop.managedBlock(done);
+    }
     protected DataHandle requestRemote(String key, DataObject data) { return IssuedHandle.rejected("DISCONNECTED"); }
 
     public final DatabaseRegistry getRegistry() { return registry; }

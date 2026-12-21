@@ -23,28 +23,36 @@ public final class GuardedBridge implements PermissionBridge {
     private final Predicate<DataObject> accepts;
     private final Kind kind;
     private final StorageBridges.Operation operation;
+    private final String variant;
     private final Binding binding;
     private final BakeQueue.Entry cache;
     private final boolean reuseArguments;
     private final ChangeSignal changes;
     private final DirtyMarkTransfer fileMark;
     private volatile ResolvedFile resolved;
-    private final DirtyMarkTransfer mark = new DirtyMarkTransfer(this::notifyDirty);
+    private final DirtyMarkTransfer mark = new DirtyMarkTransfer();
+    private final DirtyMarkTransfer sourceNotice = new DirtyMarkTransfer(this::notifyDirty);
     private volatile Runnable onDirty;
 
     GuardedBridge(StorageBridges<?> target, BooleanSupplier allowed, Predicate<DataObject> accepts,
                   Kind kind, StorageBridges.Operation operation) {
-        this(target, allowed, accepts, kind, operation, new Binding(target.table(), target.table()), null, false);
+        this(target, allowed, accepts, kind, operation, null);
+    }
+
+    GuardedBridge(StorageBridges<?> target, BooleanSupplier allowed, Predicate<DataObject> accepts,
+                  Kind kind, StorageBridges.Operation operation, String variant) {
+        this(target, allowed, accepts, kind, operation, variant, new Binding(target.table(), target.table()), null, false);
     }
 
     private GuardedBridge(StorageBridges<?> target, BooleanSupplier allowed, Predicate<DataObject> accepts,
-                          Kind kind, StorageBridges.Operation operation, Binding binding,
+                          Kind kind, StorageBridges.Operation operation, String variant, Binding binding,
                           BakeQueue.Entry cache, boolean reuseArguments) {
         this.target = target;
         this.allowed = allowed;
         this.accepts = accepts;
         this.kind = kind;
         this.operation = operation;
+        this.variant = variant;
         this.binding = binding;
         this.cache = cache;
         this.reuseArguments = reuseArguments;
@@ -62,8 +70,17 @@ public final class GuardedBridge implements PermissionBridge {
 
     public GuardedBridge issue(Binding grant, BakeQueue queue, BakeQueue.Key key, boolean reuse) {
         if (target.table() != grant.table() || !grant.valid() || !allowed.getAsBoolean()) return null;
-        var entry = kind != Kind.READ || key == null ? null : queue.entry(key, target.slot().changes(), target.file());
-        return new GuardedBridge(target, allowed, accepts, kind, operation, grant, entry, reuse);
+        BakeQueue.Entry entry = null;
+        if (key != null && variant != null) {
+            entry = queue.dynamic(key, variant, target.slot().changes());
+        } else if (key != null && kind == Kind.READ) {
+            entry = queue.entry(key, target.slot().changes(), target.file());
+        }
+        return new GuardedBridge(target, allowed, accepts, kind, operation, variant, grant, entry, reuse);
+    }
+
+    public String variant() {
+        return variant;
     }
 
     public boolean authorized() {
@@ -103,9 +120,10 @@ public final class GuardedBridge implements PermissionBridge {
         return cache.existing(() -> accepts(null));
     }
 
-    /** 网络层只转发净转脏的通知，失效绑定不再发送。 */
+    /** 只转发实际来源的变化。读取失败已通过回包告知，不能让依赖该桥的烘焙反复重试。 */
     public void onDirty(Runnable callback) {
         onDirty = callback;
+        changes.watch(sourceNotice);
         if (mark.isDirty()) notifyDirty();
     }
 
@@ -156,10 +174,11 @@ public final class GuardedBridge implements PermissionBridge {
 
     @Override public CompletionStage<DataObject> call(DataObject data) {
         try {
-            if (!accepts(data)) return denied();
+            if (target.slot().closed() || !accepts(data)) return denied();
             if (kind == Kind.WRITE) return execute(data, data).thenCompose(value ->
                     accepts(data) ? CompletableFuture.completedFuture(value) : denied());
             mark.markClean();
+            sourceNotice.markClean();
             var version = changes.snapshot();
             if (target.file() != null) {
                 watchFile();
@@ -170,7 +189,10 @@ public final class GuardedBridge implements PermissionBridge {
                 }
             }
             CompletionStage<DataObject> work;
-            if (usesCache(data)) {
+            if (cache != null && variant != null) {
+                work = cache.readWatched(() -> accepts(data), dirty ->
+                        operation.run(binding, data, () -> accepts(data), dirty));
+            } else if (usesCache(data)) {
                 work = cache.read(() -> accepts(data), () -> execute(null, data));
             } else {
                 work = execute(data, data);

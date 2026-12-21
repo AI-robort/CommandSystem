@@ -1,6 +1,6 @@
 package org.blackhuhu.commandsystem.database.table;
 
-import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.database.storage.StoragePersistence;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 
 import java.nio.file.Path;
@@ -36,13 +36,13 @@ record StorageIO(Map<List<String>, StorageSnapshot> world, ConfigFiles files) {
         }
     }
 
-    void load(List<String> path, DataStorage storage) {
+    void load(List<String> path, StoragePersistence storage) {
         try (var reader = new Input(this, path)) {
             storage.load(reader);
         }
     }
 
-    private static final class Input extends Access implements DataStorage.Reader {
+    private static final class Input extends Access implements StoragePersistence.Reader {
         Input(StorageIO io, List<String> path) { super(io, path); }
 
         @Override public Optional<DataObject> world() {
@@ -62,7 +62,7 @@ record StorageIO(Map<List<String>, StorageSnapshot> world, ConfigFiles files) {
         private final Map<List<String>, StorageSnapshot> snapshots = new HashMap<>();
         private final Map<Path, DataObject> configs = new LinkedHashMap<>();
 
-        void save(List<String> path, DataStorage storage) {
+        void save(List<String> path, StoragePersistence storage) {
             try (var writer = new Output(StorageIO.this, path, this)) {
                 storage.save(writer);
             }
@@ -76,7 +76,7 @@ record StorageIO(Map<List<String>, StorageSnapshot> world, ConfigFiles files) {
         }
     }
 
-    private static final class Output extends Access implements DataStorage.Writer {
+    private static final class Output extends Access implements StoragePersistence.Writer {
         private Batch batch;
 
         Output(StorageIO io, List<String> path, Batch batch) {

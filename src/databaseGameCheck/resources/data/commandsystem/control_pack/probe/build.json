@@ -1,0 +1,5 @@
+{
+  "packinfo": {"id":"test:probe", "uuid":"b386a17e-08a6-4586-b9f4-fb1b04bdf52e", "version":"1.10"},
+  "client": {"gui":"fallback.json", "help":"fallback.json"},
+  "server": {"tech_pack":"tech.json", "help":"tech.json"}
+}

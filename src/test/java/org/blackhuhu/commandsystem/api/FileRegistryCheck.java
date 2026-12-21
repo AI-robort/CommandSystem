@@ -39,7 +39,7 @@ import static org.blackhuhu.commandsystem.api.DatabaseCheck.*;
 /** 走真实扫描规则，通过只读接口验证声明归属、按账号加载和路径解析。 */
 final class FileRegistryCheck {
     private static final String ROOT = "root_file";
-    private static final String PACK = "control_pack";
+    private static final String PACK = "fixture_pack";
     private static final AtomicInteger constructed = new AtomicInteger();
     private static final AtomicInteger initialized = new AtomicInteger();
     private static final AtomicInteger resolutions = new AtomicInteger();
@@ -126,7 +126,7 @@ final class FileRegistryCheck {
         put(base.resolve("config"), "outside.json", "outside");
         put(root, "ui/theme.json", "raw");
         put(root, "local/ui/theme.json", "client");
-        put(root, "control_pack/ui/theme.json", "must-not-fall-back");
+        put(root, PACK + "/ui/theme.json", "must-not-fall-back");
         put(root, "packs/A/ui/theme.json", "A");
         put(root, "packs/B/ui/theme.json", "B");
         var saved = new AccountSavedData();
@@ -143,7 +143,7 @@ final class FileRegistryCheck {
                 FileRegistry remote = server.getSystemAccount().fileRegistry();
                 check(local != remote && local.has("local_only") && !remote.has("local_only"), "分端登记");
                 check(!local.has("no_version") && local.has(PACK) && remote.has(PACK), "自动登记与版本过滤");
-                check(!remote.has("CONTROL_PACK") && !remote.has("control_pack/ui"), "只查区分大小写的直属键");
+                check(!remote.has("FIXTURE_PACK") && !remote.has(PACK + "/ui"), "只查区分大小写的直属键");
                 invalid(() -> remote.register(" ", Local.class));
                 invalid(() -> remote.register("a/b", Local.class));
                 invalid(() -> remote.register(PACK, Local.class));
@@ -155,7 +155,7 @@ final class FileRegistryCheck {
                 check(table.fileRegistry() == remote && table.has(ROOT, DataStorage.class, FileRegistry.class), "根目录声明");
                 check(!table.has(PACK, FileModule.class), "文件模块错误登记到数据库顶层");
                 expectFailure(server.get(PACK));
-                var input = request("control_pack/ui/theme.json");
+                var input = request(PACK + "/ui/theme.json");
                 var first = server.call(one, ROOT, input);
                 var second = server.call(two, ROOT, input);
                 var clientHandle = client.call(ROOT, input);
@@ -195,7 +195,7 @@ final class FileRegistryCheck {
                 check(!mark.getAsBoolean(), "上一个控制包的文件变化不应使当前读取桥变脏");
                 check(server.setAccount(one, server.getAccountUuid(two)), "切换账号");
                 check(code(await(first.get("read", null))).equals("REAPPLY"), "旧授权未撤销");
-                check(read(server.call(one, ROOT, request("control_pack/ui/theme.json"))).equals("B"), "新账号路径");
+                check(read(server.call(one, ROOT, request(PACK + "/ui/theme.json"))).equals("B"), "新账号路径");
             } finally {
                 ServerFixture.stop();
             }
@@ -204,7 +204,7 @@ final class FileRegistryCheck {
                 var server = ServerAccountManager.getInstance();
                 FileRegistry modules = server.getSystemAccount().fileRegistry();
                 check(modules.has(PACK) && !modules.has("outside"), "重启应重新装配自动声明，清除手动登记");
-                check(read(server.call(two, ROOT, request("control_pack/ui/theme.json"))).equals("B"), "重启后丢失账号存档");
+                check(read(server.call(two, ROOT, request(PACK + "/ui/theme.json"))).equals("B"), "重启后丢失账号存档");
             } finally {
                 ServerFixture.stop();
             }

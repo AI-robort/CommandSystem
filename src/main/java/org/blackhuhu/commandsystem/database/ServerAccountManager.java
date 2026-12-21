@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.database;
 
+import net.minecraft.util.thread.BlockableEventLoop;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
 import org.blackhuhu.commandsystem.api.database.cache.BakeWorker;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
@@ -16,6 +17,7 @@ import org.blackhuhu.commandsystem.database.cache.SystemBaker;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.database.server.AccountSavedData;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
+import org.blackhuhu.commandsystem.database.table.StorageStartup;
 import org.blackhuhu.commandsystem.network.database.ServerSession;
 import org.blackhuhu.commandsystem.util.Side;
 import org.jetbrains.annotations.ApiStatus;
@@ -45,6 +47,7 @@ public final class ServerAccountManager extends DatabaseSide
     private final Map<UUID, Binding> active = new HashMap<>();
     private final Set<CompletableFuture<Void>> retiring = ConcurrentHashMap.newKeySet();
     private volatile boolean closing;
+    private boolean startupRequested;
     private Consumer<UUID> changed = id -> {};
 
     private ServerAccountManager(AccountSavedData saved, Path config, DataFileReader files, FileWatchService watcher) {
@@ -59,10 +62,16 @@ public final class ServerAccountManager extends DatabaseSide
     @ApiStatus.Internal
     public abstract static class Lifecycle {
         protected static void startServer(AccountSavedData saved, Path config, DataFileReader files,
-                                          FileWatchService watcher, Consumer<UUID> changed) {
+                                          FileWatchService watcher, BlockableEventLoop<?> loop, Consumer<UUID> changed) {
             start(saved, config, files, watcher);
+            current().gameThread(loop);
             current().onBindingChanged(changed);
-            current().baking.warmUp();
+        }
+
+        protected static void worldReady(Consumer<BooleanSupplier> pump) {
+            var server = current();
+            server.restoreRunning(pump);
+            server.baking.warmUp();
         }
 
         protected static ServerSession connectPlayer(UUID player, Consumer<Part> output, Executor main) {
@@ -102,6 +111,16 @@ public final class ServerAccountManager extends DatabaseSide
 
     SystemBaker baking() { return baking; }
     BakeWorker worker() { return worker; }
+
+    /** 仅世界就绪事件调用。正常 Load、换号和登录都不重新启动长期任务。 */
+    void restoreRunning(Consumer<BooleanSupplier> pump) {
+        synchronized (this) {
+            if (closing || startupRequested) return;
+            startupRequested = true;
+        }
+        // init 和 start 可能再次访问管理器，等待期间不得持有账号锁。
+        StorageStartup.run(system.table(), id -> closing ? null : findTable(id), pump);
+    }
 
     ServerSession connect(UUID player, Consumer<Part> output, Executor main) {
         return new ServerSession(() -> playerEntry(() -> player, true), registry::bakeKeys, output, main);
@@ -175,11 +194,15 @@ public final class ServerAccountManager extends DatabaseSide
     }
 
     /** @throws NoSuchElementException 账号不存在或已销毁 */
-    @Override public synchronized DataTable getDataTable(UUID id) {
-        if (saved.snapshot().system().equals(id)) return system.table();
-        var table = tables.get(id);
+    @Override public DataTable getDataTable(UUID id) {
+        var table = findTable(id);
         if (table == null) throw new NoSuchElementException("账号不存在");
         return table;
+    }
+
+    private synchronized AccountTable findTable(UUID id) {
+        if (saved.snapshot().system().equals(id)) return system.table();
+        return tables.get(id);
     }
 
     /** 为尚未绑定账号的玩家创建账号。 */
@@ -284,7 +307,7 @@ public final class ServerAccountManager extends DatabaseSide
         }
         // 不能持有账号锁等待。已经完成异步准备的写入还要在 Binding.commit 中复核并提交。
         var pending = new ArrayList<>(retiring);
-        all.values().forEach(table -> pending.add(table.drain().toCompletableFuture()));
+        pending.add(AccountTable.drainAll(all.values()));
         var drained = CompletableFuture.allOf(pending.toArray(CompletableFuture[]::new));
         try {
             if (pump != null) pump.accept(drained::isDone);

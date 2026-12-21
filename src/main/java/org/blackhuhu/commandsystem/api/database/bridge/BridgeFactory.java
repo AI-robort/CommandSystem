@@ -23,6 +23,10 @@ public interface BridgeFactory<T extends DataStorage> {
     /** 在目标实例就绪后才能确定文件路径时，借用本次签发的脏标记登记本端文件监听。 */
     PermissionBridge watch(BiFunction<T, DirtyMarkTransfer, CompletionStage<DataObject>> read, BooleanSupplier allowed);
 
+    /** 由签发时确定的业务键区分动态文件快照。与 @Bake 配合，依赖变化后重新定位。 */
+    PermissionBridge snapshot(String variant, BiFunction<T, DirtyMarkTransfer, CompletionStage<DataObject>> read,
+                              BooleanSupplier allowed);
+
     /**
      * 写入可异步准备。返回的 Supplier 是实际提交动作，仅在再次检查本次授权和参数后执行。
      * 成功提交后通知同源的所有读取桥。写入不参与烘焙。

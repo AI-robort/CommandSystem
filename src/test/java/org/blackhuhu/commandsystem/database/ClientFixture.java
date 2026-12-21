@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.database;
 
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.network.database.ClientSession;
 
 import java.nio.file.Path;
@@ -13,6 +14,14 @@ public final class ClientFixture {
 
     public static void start(Path cache, DataFileReader files) {
         ClientManager.start(cache, files, null);
+    }
+
+    public static void start(Path cache, DataFileReader files, FileWatchService watcher) {
+        ClientManager.start(cache, files, watcher);
+    }
+
+    public static java.util.concurrent.CompletionStage<Void> flush() {
+        return ClientManager.current().worker().flush();
     }
 
     public static ClientSession connect(Consumer<Part> output) {

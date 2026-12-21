@@ -18,9 +18,12 @@ import org.blackhuhu.commandsystem.database.ServerFixture;
 import org.blackhuhu.commandsystem.database.cache.BakeFileReader;
 import org.blackhuhu.commandsystem.database.cache.BakeFileWriter;
 import org.blackhuhu.commandsystem.database.server.AccountSavedData;
+import org.blackhuhu.commandsystem.database.server.StartupPlanStorage;
 import org.blackhuhu.commandsystem.register_list.FileCodecRegister;
 import org.blackhuhu.commandsystem.subsystem.DataBase.GestureHandle;
 import org.blackhuhu.commandsystem.subsystem.DataBase.GestureStorage;
+import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPackHandle;
 import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileReader;
 import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileWriter;
 import org.blackhuhu.commandsystem.util.Side;
@@ -117,6 +120,7 @@ public final class DatabaseCheck {
                 "工厂和句柄必须各自登记顶层选版规则");
         RegistryScan.scan(VersionRegistrationCheck.read(Old.class, ProfileHandle.class, Profile.class,
                 UnversionedHandle.class, ServerHandle.class, GestureStorage.class, GestureHandle.class,
+                ControlPack.class, ControlPackHandle.class, StartupPlanStorage.class,
                 DatabaseConfigCheck.Options.class, DatabaseConfigCheck.Handle.class, JsonFileReader.class, JsonFileWriter.class,
                 BakeFileReader.class, BakeFileWriter.class, DatabaseBakeCheck.Baking.class,
                 DatabaseBakeCheck.Catalog.class, DatabaseBakeCheck.Personal.class, DatabaseBakeCheck.RuntimeData.class,
@@ -159,10 +163,14 @@ public final class DatabaseCheck {
         System.out.println("Database manager singleton lifecycle passed");
         check(saves.get() >= 3, "关闭保存所有已创建的实例");
         DatabaseStorageCheck.run(files);
+        DatabaseStartupCheck.run(files);
+        DatabaseStopCheck.run(files);
+        DatabaseStopTimeoutCheck.run(files);
         DatabaseConfigCheck.run(files);
         FileRegistryCheck.run(files);
         DatabaseBakeCheck.run(files);
         new DatabaseNetworkCheck().run(files, java.util.Arrays.asList(args).contains("timeout"));
+        ControlPackCheck.run();
         System.out.println("DatabaseCheck passed");
     }
 

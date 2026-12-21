@@ -10,6 +10,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.Permissi
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 
 /** 一张表只管理一个账号的存储树。授权和调用者归本次签发所有。 */
@@ -38,4 +39,6 @@ public interface DataTable extends Module {
 
     /** 外部业务提交变更后通知本项及下属项的读取桥。 */
     void markDirty(String storageKey);
+
+    UUID getAccount ();
 }

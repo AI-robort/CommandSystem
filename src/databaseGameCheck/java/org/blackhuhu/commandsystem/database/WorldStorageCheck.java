@@ -28,6 +28,8 @@ import java.util.function.Supplier;
 @EventBusSubscriber(modid = Commandsystem.MODID)
 public final class WorldStorageCheck {
     private static final String KEY = "test:closing";
+    private static final String STUCK = "test:stuck_stop";
+    private static volatile long stopAt;
     private static CompletableFuture<DataObject> pending;
     private static CompletableFuture<DataObject> pendingConfig;
 
@@ -43,12 +45,32 @@ public final class WorldStorageCheck {
         long player = value(saved, state.players().values().iterator().next(), "test:counter");
         long system = value(saved, state.system(), KEY);
         if (player != 1 || system != (integrated ? 2 : 1)) throw new AssertionError("账号存档内容不符");
+        if (!integrated) {
+            if (value(saved, state.system(), STUCK) != 37L) throw new AssertionError("停止超时覆盖了旧快照");
+            System.out.println("WorldStorageCheck verified timed-out value 37, healthy commit " + system);
+        }
+        var pack = saved.modules(state.players().values().iterator().next()).get(List.of("root_file", "control_pack"));
+        if (pack == null || !ControlPackGameCheck.PACK.equals(SnapshotCodec.decode(pack.bytes())
+                .get("controlPackKey").orElseThrow().toJava(String.class)))
+            throw new AssertionError("控制包选择未随玩家账号保存");
+        System.out.println("WorldStorageCheck verified root_file/control_pack selection");
+        var offline = state.accounts().stream().filter(id ->
+                saved.modules(id).containsKey(List.of(StorageStartupGameCheck.KEY))).toList();
+        if (offline.size() != 1 || value(saved, offline.getFirst(), StorageStartupGameCheck.KEY) != 73L)
+            throw new AssertionError("服务端在异步停止完成前保存了存档");
+        System.out.println("WorldStorageCheck verified final server frame 73 after async stop");
         System.out.println("WorldStorageCheck passed " + file + " player=" + player + " system=" + system);
         if (saved.modules(state.system()).containsKey(List.of("test:config")))
             throw new AssertionError("配置专用模块也出现在世界存档中");
         Path config = Path.of(args[0], "config/command_system/storage");
         checkConfig(config.resolve("server").resolve(state.system().toString()), system);
-        if (integrated) checkConfig(config.resolve("client/player"), 2);
+        if (integrated) {
+            checkConfig(config.resolve("client/player"), 2);
+            var stopFile = config.resolve("client/system/stop.json");
+            if (JsonParser.parseString(Files.readString(stopFile)).getAsJsonObject().get("number").getAsLong() != 2L)
+                throw new AssertionError("客户端异步停止后的状态未写入配置");
+            System.out.println("WorldStorageCheck verified client release and shutdown stop in " + stopFile);
+        }
     }
 
     private static void checkConfig(Path directory, long expected) throws IOException {
@@ -62,6 +84,20 @@ public final class WorldStorageCheck {
     private static void write(ServerStoppingEvent event) {
         var server = event.getServer();
         var db = ServerAccountManager.getInstance();
+        if (System.getProperty("commandsystem.databaseServerCheck") != null) {
+            db.registerFactory(STUCK, () -> new TestCounter() {
+                @Override public CompletableFuture<Void> stop() {
+                    stopAt = System.nanoTime();
+                    return new CompletableFuture<>();
+                }
+            });
+            var load = db.getSystemAccount().getDataStorage(STUCK).toCompletableFuture();
+            server.managedBlock(load::isDone);
+            var stuck = (TestCounter) load.join();
+            stuck.restore(TestCounter.value(37));
+            db.save();
+            stuck.restore(TestCounter.value(99));
+        }
         db.registerFactory(KEY, TestCounter::new);
         db.registerHandle(KEY, (table, key, request) -> {
             var target = table.bridges(KEY, TestCounter.class);
@@ -81,6 +117,13 @@ public final class WorldStorageCheck {
         if (!pending.isDone()) throw new AssertionError("关服没有等待写入完成");
         var storage = event.getServer().overworld().getDataStorage();
         var saved = storage.computeIfAbsent(AccountSavedData.FACTORY, AccountSavedData.NAME);
+        if (System.getProperty("commandsystem.databaseServerCheck") != null) {
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stopAt);
+            if (stopAt == 0 || elapsed < 4500 || elapsed > 9000 || value(saved, saved.snapshot().system(), STUCK) != 37)
+                throw new AssertionError("停止超时或快照回退异常 " + elapsed);
+            Files.writeString(Path.of("stop-timeout.txt"), "stop wait " + elapsed + " ms, retained 37 instead of 99\n");
+            System.out.println("WorldStorageCheck dedicated stop timeout " + elapsed + " ms");
+        }
         long count = value(saved, saved.snapshot().system(), KEY);
         if (pending.join().get("number").orElseThrow().toJava(Long.class) != count)
             throw new AssertionError("关服回执与存档内容不一致");

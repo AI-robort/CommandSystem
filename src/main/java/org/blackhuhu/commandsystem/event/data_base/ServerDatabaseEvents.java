@@ -6,6 +6,7 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -39,11 +40,17 @@ final class ServerDatabaseEvents extends ServerAccountManager.Lifecycle {
     private static void start(ServerStartingEvent event) {
         var server = event.getServer();
         var saved = server.overworld().getDataStorage().computeIfAbsent(AccountSavedData.FACTORY, AccountSavedData.NAME);
-        startServer(saved, DatabaseEvents.configDirectory(), FileWatchEvents.files(), FileWatchEvents.watcher(),
+        startServer(saved, DatabaseEvents.configDirectory(), FileWatchEvents.files(), FileWatchEvents.watcher(), server,
                 id -> server.execute(() -> {
                     var player = ONLINE.get(id);
                     if (player != null) player.session.bind();
                 }));
+    }
+
+    /** 此时所有 ServerStartingEvent 订阅者已完成注册和资源装配，尚无需玩家连接。 */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    private static void ready(ServerStartedEvent event) {
+        worldReady(event.getServer()::managedBlock);
     }
 
     @SubscribeEvent

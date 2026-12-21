@@ -192,7 +192,10 @@ final class DatabaseStorageCheck {
             check(number(await(handle(first).get("flat", null))) == 23L, "同名扁平键不能与子路径混淆");
             check(number(await(handle(second).get("leaf", null))) == 33L, "账号 B 的子模块数据");
             check(number(await(handle(SYSTEM).get("leaf", null))) == 44L, "系统账号数据");
+            var retiring = ServerAccountManager.getInstance().getDataTable(b);
             check(ServerFixture.destroy(b), "删除账号");
+            // 销毁和关闭使用异步 stop，先确认旧表已释放，避免其事件混入下一轮关服断言。
+            DatabaseBakeCheck.until(() -> retiring.getInstance().isEmpty());
             shutdown(first);
         } finally {
             ServerFixture.stop();

@@ -22,6 +22,7 @@ public final class ServerFixture {
     }
 
     public static void stop() { ServerAccountManager.stop(); }
+    public static void ready() { ServerAccountManager.current().restoreRunning(ignored -> {}); }
     public static void login(UUID id) { ServerAccountManager.current().login(id); }
     public static void disconnect(UUID id) { ServerAccountManager.current().disconnect(id); }
     public static boolean destroy(UUID id) { return ServerAccountManager.current().destroy(id); }

@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.database.cache;
 
+import com.google.common.hash.Hashing;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.cache.BakeWorker;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
@@ -24,6 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** 本端唯一的烘焙队列。磁盘、快照和待写批次只由队列线程操作，异步桥完成前不占用线程。 */
@@ -62,7 +64,39 @@ public final class BakeQueue implements BakeWorker {
     }
 
     public Entry entry(Key key, ChangeSignal changes, Path file) {
-        var entry = entries.computeIfAbsent(key, k -> new Entry(k, file));
+        return entry(key, changes, file, false);
+    }
+
+    /** 仅在本轮定位过实际依赖后才可复用。重连时即使存在同名磁盘文件也先核验新来源。 */
+    public Entry dynamic(Key key, String variant, ChangeSignal changes) {
+        String operation = key.operation.length() + ":" + key.operation + variant;
+        return entry(new Key(key.scope, key.handle, operation), changes, null, true);
+    }
+
+    /** 服务端已授权的完整快照。客户端队列重新校验、烘焙，标识本身不授予读取权限。 */
+    public CompletionStage<DataObject> receive(String handle, UUID id, DataObject snapshot, BooleanSupplier valid) {
+        var key = new Key("remote", handle, id.toString());
+        var entry = entries.computeIfAbsent(key, ignored -> new Entry(key, null, true));
+        return entry.read(valid, () -> CompletableFuture.completedFuture(snapshot)).thenApply(data -> {
+            if (!valid.getAsBoolean()) return IssuedHandle.error("REAPPLY");
+            if (IssuedHandle.failed(data)) return data;
+            return entry.product() == null ? IssuedHandle.error("NOT_TRANSFERABLE") : data;
+        });
+    }
+
+    /** 来源发生变化时撤销相应的内存和磁盘成品。 */
+    public void forgetReceived(String handle, UUID id) {
+        var old = entries.remove(new Key("remote", handle, id.toString()));
+        if (old != null) old.invalidate();
+    }
+
+    /** 断开时解除授权关联。已通过校验的成品可正常写盘，后续连接仍须先取得服务端快照。 */
+    public void releaseReceived() {
+        entries.keySet().removeIf(key -> key.scope.equals("remote"));
+    }
+
+    private Entry entry(Key key, ChangeSignal changes, Path file, boolean dynamic) {
+        var entry = entries.computeIfAbsent(key, k -> new Entry(k, file, dynamic));
         if (!java.util.Objects.equals(file, entry.source))
             throw new IllegalArgumentException("同一成品必须使用相同的源文件");
         if (changes.watch(entry.dirty)) entry.invalidate();
@@ -78,19 +112,21 @@ public final class BakeQueue implements BakeWorker {
 
     public final class Entry {
         private final Key key;
-        private final Path file;
+        private Path file;
         private final Path source;
         private final ChangeSignal changes = new ChangeSignal();
         private final DirtyMarkTransfer dirty = new DirtyMarkTransfer(this::invalidate);
         private long generation;
         private Job running;
         private Product product;
-        private boolean diskValid = true;
+        private boolean diskValid;
+        private Dependency dependency;
 
-        private Entry(Key key, Path source) {
+        private Entry(Key key, Path source, boolean dynamic) {
             this.key = key;
             this.source = source;
             this.file = key.path(directory);
+            this.diskValid = !dynamic;
         }
 
         public ChangeSignal changes() {
@@ -115,9 +151,15 @@ public final class BakeQueue implements BakeWorker {
         }
 
         public void invalidate() {
-            dirty.markClean();
+            invalidate(null);
+        }
+
+        private void invalidate(Dependency expected) {
             Job obsolete;
             synchronized (this) {
+                if (expected != null && dependency != expected) return;
+                dirty.markClean();
+                dependency = null;
                 generation++;
                 product = null;
                 diskValid = false;
@@ -138,6 +180,11 @@ public final class BakeQueue implements BakeWorker {
         }
 
         public CompletionStage<DataObject> read(BooleanSupplier allowed, Supplier<CompletionStage<DataObject>> load) {
+            return readWatched(allowed, load == null ? null : ignored -> load.get());
+        }
+
+        public CompletionStage<DataObject> readWatched(BooleanSupplier allowed,
+                Function<DirtyMarkTransfer, CompletionStage<DataObject>> load) {
             Job job;
             synchronized (this) {
                 if (closed) return CompletableFuture.completedFuture(IssuedHandle.error("CLOSED"));
@@ -152,11 +199,15 @@ public final class BakeQueue implements BakeWorker {
             }
             // 排队期间原发起者失效，其他仍获准的调用方用自己的授权重新发起。
             return job.result.thenCompose(result -> result == null && load != null && allowed.getAsBoolean()
-                    ? read(allowed, load)
+                    ? readWatched(allowed, load)
                     : CompletableFuture.completedFuture(result == null && load != null ? IssuedHandle.error("REAPPLY") : result));
         }
 
-        private void start(Job job, BooleanSupplier allowed, Supplier<CompletionStage<DataObject>> load) {
+        private final class Dependency {
+            final DirtyMarkTransfer mark = new DirtyMarkTransfer(() -> invalidate(this));
+        }
+
+        private void start(Job job, BooleanSupplier allowed, Function<DirtyMarkTransfer, CompletionStage<DataObject>> load) {
             try {
                 boolean checkDisk;
                 synchronized (this) {
@@ -183,7 +234,12 @@ public final class BakeQueue implements BakeWorker {
                     finish(job, null, null, false);
                     return;
                 }
-                load.get().whenComplete((value, failure) -> {
+                var watched = new Dependency();
+                synchronized (this) {
+                    if (running != job) return;
+                    dependency = watched;
+                }
+                load.apply(watched.mark).whenComplete((value, failure) -> {
                     if (!closed) worker.execute(() -> {
                         try {
                             if (failure == null && value == null)
@@ -201,9 +257,14 @@ public final class BakeQueue implements BakeWorker {
 
         private void finish(Job job, DataObject data, Throwable failure, boolean persist) {
             byte[] snapshot = null;
+            Path receivedFile = null;
             if (failure == null && !IssuedHandle.failed(data)) {
                 try {
                     snapshot = BakeSnapshot.encode(data);
+                    if (snapshot != null && key.scope.equals("remote")) {
+                        // 服务端每次启动生成新的授权标识。只按已验证的快照内容去重磁盘文件。
+                        receivedFile = directory.resolve("remote").resolve(Hashing.sha256().hashBytes(snapshot) + ".csb");
+                    }
                 } catch (RuntimeException invalid) {
                     LOG.log(System.Logger.Level.WARNING, "不缓存无法完整编码的成品 " + key.handle, invalid);
                 }
@@ -211,6 +272,7 @@ public final class BakeQueue implements BakeWorker {
             synchronized (this) {
                 if (running != job) return;
                 running = null;
+                if (receivedFile != null) file = receivedFile;
                 if (snapshot != null) product = new Product(UUID.randomUUID(), data);
             }
             jobs.remove(job);
@@ -227,6 +289,7 @@ public final class BakeQueue implements BakeWorker {
             synchronized (this) {
                 if (generation != item.generation || product == null) return;
             }
+            if (key.scope.equals("remote") && sameSnapshot(file, item.bytes)) return;
             if (!files.write(file, BakeSnapshot.decode(item.bytes))) {
                 LOG.log(System.Logger.Level.WARNING, "写入烘焙成品失败 " + file);
                 return;
@@ -238,6 +301,15 @@ public final class BakeQueue implements BakeWorker {
                 }
             }
             removeFile(file);
+        }
+    }
+
+    private static boolean sameSnapshot(Path file, byte[] snapshot) {
+        if (!Files.isRegularFile(file)) return false;
+        try (var input = Files.newInputStream(file)) {
+            return java.util.Arrays.equals(snapshot, input.readNBytes(snapshot.length + 1));
+        } catch (IOException error) {
+            return false;
         }
     }
 

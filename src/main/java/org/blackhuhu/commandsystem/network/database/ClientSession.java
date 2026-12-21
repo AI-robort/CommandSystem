@@ -8,6 +8,8 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHand
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
+import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
+import org.blackhuhu.commandsystem.database.cache.BakeQueue;
 import org.blackhuhu.commandsystem.database.cache.BakeQueue.Product;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 
@@ -27,7 +29,7 @@ import java.util.function.Consumer;
 /** 每个客户端连接独立配对请求。换号一次清空等待项、成品标识和镜像，不在包里传递账号。 */
 public final class ClientSession extends DatabaseConnection implements CrossSideHandle {
     private record Request(long stamp, long sequence) {}
-    private record Operation(String handle, String name) {}
+    private record Operation(String handle, String name, String variant) {}
     private record Pending(Mirror bridge, DataObject args, boolean prepare, long revision, Product known, Result result) {}
 
     private static final class Result extends CompletableFuture<DataObject> {
@@ -37,16 +39,18 @@ public final class ClientSession extends DatabaseConnection implements CrossSide
     }
 
     private final ClientManager client;
+    private final BakeQueue worker;
     private final Consumer<CrossSideHandle> bind;
     private final Map<Long, WeakReference<Mirror>> bridges = new HashMap<>();
     private final Map<Operation, Product> products = new HashMap<>();
     private final Map<Request, Pending> pending = new ConcurrentHashMap<>();
     private long stamp;
 
-    public ClientSession(ClientManager client, Consumer<CrossSideHandle> bind, Consumer<Part> output) {
+    public ClientSession(ClientManager client, Consumer<CrossSideHandle> bind, Consumer<Part> output, BakeQueue worker) {
         super(output);
         this.client = client;
         this.bind = bind;
+        this.worker = worker;
     }
 
     @Override public synchronized DataHandle getHandle(String key, DataObject request) {
@@ -56,7 +60,8 @@ public final class ClientSession extends DatabaseConnection implements CrossSide
         var mirrors = new LinkedHashMap<String, PermissionBridge>();
         var ids = new org.blackhuhu.commandsystem.util.data_object.DataObject();
         description.getBridges().forEach((name, local) -> {
-            var mirror = new Mirror(++stamp, new Operation(key, name), local);
+            String variant = local instanceof GuardedBridge signed ? signed.variant() : null;
+            var mirror = new Mirror(++stamp, new Operation(key, name, variant), local);
             bridges.put(stamp, new WeakReference<>(mirror));
             ids.put(name, stamp);
             mirrors.put(name, mirror);
@@ -72,14 +77,20 @@ public final class ClientSession extends DatabaseConnection implements CrossSide
         }
     }
 
+    /** 本端读取依赖某条跨端桥时，将服务端的失效通知传给仍在使用它的本地读取者。 */
+    public static void watch(PermissionBridge bridge, DirtyMarkTransfer dirty) {
+        if (bridge instanceof Mirror mirror) mirror.sources.watch(dirty);
+    }
+
     private final class Mirror implements PermissionBridge {
         final long generation = epoch;
         final long id;
         final Operation operation;
         final PermissionBridge permission;
         final DirtyMarkTransfer dirty = new DirtyMarkTransfer();
+        final ChangeSignal sources = new ChangeSignal();
         long sequence;
-        long revision;
+        volatile long revision;
 
         Mirror(long id, Operation operation, PermissionBridge permission) {
             this.id = id;
@@ -151,13 +162,14 @@ public final class ClientSession extends DatabaseConnection implements CrossSide
                 var weak = bridges.get(number(packet, "stamp"));
                 var mirror = weak == null ? null : weak.get();
                 if (mirror != null) {
-                    products.remove(mirror.operation);
+                    invalidate(mirror.operation);
                     mirror.revision++;
                     mirror.dirty.markDirty();
+                    mirror.sources.changed();
                 }
             }
             case "product" -> products.put(new Operation(field(packet, "key", String.class),
-                    field(packet, "operation", String.class)), new Product(field(packet, "cache", UUID.class),
+                    field(packet, "operation", String.class), null), new Product(field(packet, "cache", UUID.class),
                     field(packet, "value", DataObject.class)));
             case "reply" -> reply(packet);
             default -> { }
@@ -181,12 +193,45 @@ public final class ClientSession extends DatabaseConnection implements CrossSide
             submit(call.bridge, call.args, false, call.result);
             return;
         }
+        if (id != null && result != null && call.bridge.operation.variant != null && !IssuedHandle.failed(result)) {
+            worker.receive(call.bridge.operation.handle, id, result,
+                    () -> !closed && epoch == call.bridge.generation && call.revision == call.bridge.revision
+                            && !call.result.isDone())
+                    .whenComplete((data, failure) -> baked(key, call, id, data, failure));
+            return;
+        }
+        complete(call, id, result);
+    }
+
+    private synchronized void baked(Request key, Pending call, UUID id, DataObject value, Throwable failure) {
+        if (pending.get(key) != call || call.result.isDone()) return;
+        if (!call.bridge.valid(call.args, false)) {
+            call.result.complete(IssuedHandle.error("REAPPLY"));
+        } else if (call.revision != call.bridge.revision) {
+            pending.remove(key, call);
+            submit(call.bridge, call.args, false, call.result);
+        } else if (failure != null || IssuedHandle.failed(value)) {
+            call.result.complete(failure == null && value != null ? value : IssuedHandle.error("BAKE_FAILED"));
+        } else {
+            complete(call, id, value);
+        }
+    }
+
+    private void complete(Pending call, UUID id, DataObject result) {
         if (id != null) {
             if (result == null && call.known != null && call.known.id().equals(id)) result = call.known.data();
-            if (result != null && !call.bridge.dirty.isDirty())
+            if (result != null && !call.bridge.dirty.isDirty()) {
                 products.put(call.bridge.operation, new Product(id, result));
+                if (call.bridge.operation.variant != null)
+                    result = org.blackhuhu.commandsystem.util.data_object.DataObject.copyOf(result);
+            }
         }
         call.result.complete(result == null ? IssuedHandle.error("MISSING_RESULT") : result);
+    }
+
+    private void invalidate(Operation operation) {
+        var old = products.remove(operation);
+        if (old != null && operation.variant != null) worker.forgetReceived(operation.handle, old.id());
     }
 
     @Override public synchronized void tick() {
@@ -204,6 +249,7 @@ public final class ClientSession extends DatabaseConnection implements CrossSide
             if (bridge != null) bridge.dirty.markDirty();
         }
         products.clear();
+        worker.releaseReceived();
         bridges.clear();
         stamp = 0;
         for (var call : List.copyOf(pending.values())) call.result.complete(IssuedHandle.error(reason));

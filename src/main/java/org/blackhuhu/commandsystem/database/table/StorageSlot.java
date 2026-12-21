@@ -5,12 +5,11 @@ import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,25 +20,42 @@ import java.util.stream.Stream;
 
 /** 表中一个存储键的加载、占用和更新。读可并发，更新等已进入的操作完成，并拦住后来的操作。 */
 public final class StorageSlot {
-    private final Object tree;
+    private static final System.Logger LOG = System.getLogger(StorageSlot.class.getName());
+    private static final class Tree {
+        CompletableFuture<Void> releasing;
+    }
+
+    /** 同一轮更新后的调用可并发进入。异步任务交付后即可通知停止，任务结束后才能保存。 */
+    private static final class Call {
+        final CompletableFuture<Void> before;
+        final CompletableFuture<Void> dispatched = new CompletableFuture<>();
+        final CompletableFuture<Void> finished = new CompletableFuture<>();
+
+        Call(CompletableFuture<Void> before) { this.before = before; }
+    }
+
+    private final Tree tree;
     private final AccountTable table;
     private final List<String> path;
     private final StorageIO io;
     private final Supplier<CompletionStage<DataStorage>> factory;
     private final Map<String, StorageSlot> children = new ConcurrentHashMap<>();
-    private final Set<CompletableFuture<Void>> calls = new HashSet<>();
+    private final LinkedHashSet<Call> calls = new LinkedHashSet<>();
     private final ChangeSignal changes = new ChangeSignal();
     private CompletableFuture<Void> updates = CompletableFuture.completedFuture(null);
+    private CompletableFuture<Void> stopping;
+    private CompletableFuture<Void> drained;
     private CompletableFuture<DataStorage> loading;
     private DataObject initial = new org.blackhuhu.commandsystem.util.data_object.DataObject();
     private volatile DataStorage ready;
-    private boolean closed;
+    private volatile boolean closed;
+    private volatile boolean timedOut;
 
     StorageSlot(AccountTable table, String key, StorageIO io, Supplier<CompletionStage<DataStorage>> factory) {
-        this(table, new Object(), List.of(key), io, factory);
+        this(table, new Tree(), List.of(key), io, factory);
     }
 
-    private StorageSlot(AccountTable table, Object tree, List<String> path, StorageIO io,
+    private StorageSlot(AccountTable table, Tree tree, List<String> path, StorageIO io,
                         Supplier<CompletionStage<DataStorage>> factory) {
         this.table = table;
         this.tree = tree;
@@ -51,6 +67,9 @@ public final class StorageSlot {
     public ChangeSignal changes() {
         return changes;
     }
+
+    /** 已受理的操作仍可完成提交，新调用和失效后的重试必须重新申请。 */
+    public boolean closed() { return closed; }
 
     public StorageSlot child(String key) {
         synchronized (tree) {
@@ -124,27 +143,53 @@ public final class StorageSlot {
     }
 
     public <R> CompletionStage<R> invoke(Function<DataStorage, CompletionStage<R>> operation) {
-        var finished = new CompletableFuture<Void>();
-        CompletableFuture<Void> before;
+        Call call;
         synchronized (tree) {
             if (closed) return CompletableFuture.failedFuture(new IllegalStateException("数据表已关闭"));
-            before = updates;
-            calls.add(finished);
+            if (tree.releasing != null)
+                return tree.releasing.thenCompose(unused -> invoke(operation)).minimalCompletionStage();
+            call = new Call(updates);
+            calls.add(call);
         }
-        var result = before.thenCompose(ignored -> load()).thenCompose(operation);
+        var result = call.before.thenCompose(ignored -> load()).thenCompose(storage -> {
+            try {
+                return operation.apply(storage);
+            } finally {
+                call.dispatched.complete(null);
+            }
+        });
         return result.whenComplete((value, failure) -> {
             synchronized (tree) {
-                calls.remove(finished);
+                calls.remove(call);
             }
-            finished.complete(null);
+            if (failure != null) call.dispatched.complete(null);
+            call.finished.complete(null);
         }).minimalCompletionStage();
+    }
+
+    private CompletableFuture<Void> idle() {
+        return CompletableFuture.allOf(calls.stream().map(call -> call.finished).toArray(CompletableFuture[]::new));
+    }
+
+    /** 复用正常加载流程，直到整批 start 结束才解除占用，避免等待同伴时被释放或更新。 */
+    CompletableFuture<DataStorage> prepareStart(CompletableFuture<Void> finished) {
+        var initialized = new CompletableFuture<DataStorage>();
+        invoke(storage -> {
+            initialized.complete(storage);
+            return finished;
+        }).whenComplete((unused, failure) -> {
+            if (failure != null) initialized.completeExceptionally(failure);
+        });
+        return initialized;
     }
 
     CompletionStage<Void> update(DataObject data) {
         var value = org.blackhuhu.commandsystem.util.data_object.DataObject.copyOf(Objects.requireNonNull(data));
         synchronized (tree) {
             if (closed) return CompletableFuture.failedFuture(new IllegalStateException("数据表已关闭"));
-            var previous = CompletableFuture.allOf(calls.toArray(CompletableFuture[]::new));
+            if (tree.releasing != null)
+                return tree.releasing.thenCompose(unused -> update(value)).minimalCompletionStage();
+            var previous = idle();
             var changed = CompletableFuture.allOf(previous, updates).thenRunAsync(() -> {
                 if (ready != null) initialize(ready, value, null);
                 initial = value;
@@ -169,7 +214,8 @@ public final class StorageSlot {
 
     private void collect(StorageIO.Batch next, boolean releasing) {
         for (var child : children.values()) child.collect(next, releasing);
-        if (ready == null) return;
+        // 只跳过未停稳的节点。未写入的路径自然保留上次快照及已有配置文件。
+        if (ready == null || timedOut) return;
         try {
             next.save(path, ready);
             if (releasing) ready.saveOnRelease();
@@ -186,19 +232,21 @@ public final class StorageSlot {
 
     void save() {
         synchronized (tree) {
-            if (busy()) throw new IllegalStateException("存储仍在使用 " + path);
+            if (closed || busy()) throw new IllegalStateException("存储仍在使用或已关闭 " + path);
             saveTree(true);
         }
     }
 
     private boolean busy() {
-        return !calls.isEmpty() || !updates.isDone() || children.values().stream().anyMatch(StorageSlot::busy);
+        return tree.releasing != null || !calls.isEmpty() || !updates.isDone()
+                || children.values().stream().anyMatch(StorageSlot::busy);
     }
 
     private void reset() {
         children.values().forEach(StorageSlot::reset);
         ready = null;
         loading = null;
+        stopping = null;
     }
 
     boolean release() {
@@ -206,28 +254,89 @@ public final class StorageSlot {
     }
 
     private boolean release(BooleanSupplier ownerValid) {
+        var shutdown = new StorageShutdown();
+        var released = new CompletableFuture<Void>();
+        var pending = new ArrayList<CompletableFuture<Void>>();
         synchronized (tree) {
             if (!ownerValid.getAsBoolean() || closed || ready == null || busy()) return false;
-            // 全部保存成功才丢弃实例。保留键、初值和已签发的未绑定方法。
-            saveTree(true);
-            reset();
+            tree.releasing = released;
+            prepareRelease(shutdown, pending);
         }
-        markDirty();
-        return true;
+        try {
+            table.awaitRelease(shutdown.begin(pending));
+            synchronized (tree) {
+                if (hasTimeout()) {
+                    // 同一子树还有任务未停稳，不能丢弃实例。正常节点照常提交快照。
+                    saveTree(false);
+                    return false;
+                }
+                saveTree(true);
+                reset();
+            }
+            markDirty();
+            return true;
+        } finally {
+            synchronized (tree) {
+                tree.releasing = null;
+                if (!closed && ready != null) clearStops();
+            }
+            released.complete(null);
+        }
     }
 
-    CompletableFuture<Void> drain() {
+    private boolean hasTimeout() {
+        return timedOut || children.values().stream().anyMatch(StorageSlot::hasTimeout);
+    }
+
+    private void prepareRelease(StorageShutdown shutdown, List<CompletableFuture<Void>> pending) {
+        for (var child : children.values()) child.prepareRelease(shutdown, pending);
+        if (ready != null) pending.add(stopAfter(shutdown));
+    }
+
+    private void clearStops() {
+        stopping = null;
+        children.values().forEach(StorageSlot::clearStops);
+    }
+
+    /** 封闭本棵树。等同一端各表都封闭后再发送停止通知，在树锁外运行模块代码。 */
+    CompletableFuture<Void> drain(StorageShutdown shutdown) {
         synchronized (tree) {
             closed = true;
-            var pending = new ArrayList<>(calls);
-            pending.add(updates);
-            for (var child : children.values()) pending.add(child.drain());
-            return CompletableFuture.allOf(pending.toArray(CompletableFuture[]::new));
+            var pending = new ArrayList<CompletableFuture<?>>();
+            if (tree.releasing != null) pending.add(tree.releasing);
+            for (var child : children.values()) pending.add(child.drain(shutdown));
+            if (ready != null || !calls.isEmpty() || !updates.isDone()) pending.add(stopAfter(shutdown));
+            drained = CompletableFuture.allOf(pending.toArray(CompletableFuture[]::new));
+            return drained;
         }
+    }
+
+    private CompletableFuture<Void> dispatched() {
+        if (calls.isEmpty()) return updates;
+        // 后一批调用可能被 update 挡住，update 又在等当前任务结束。必须先给当前批发 stop。
+        var first = calls.getFirst().before;
+        return CompletableFuture.allOf(calls.stream().takeWhile(call -> call.before == first)
+                .map(call -> call.dispatched).toArray(CompletableFuture[]::new));
+    }
+
+    private CompletableFuture<Void> stopAfter(StorageShutdown shutdown) {
+        if (stopping == null) {
+            var settled = shutdown.stop(() -> ready, dispatched(), CompletableFuture.allOf(idle(), updates));
+            stopping = settled.handle((result, failure) -> {
+                if (failure != null) throw new IllegalStateException("停止存储失败 " + path, failure);
+                timedOut = result == StorageShutdown.Result.TIMED_OUT;
+                if (timedOut) LOG.log(System.Logger.Level.WARNING, "存储停止超时，本轮上限 "
+                        + StorageShutdown.TIMEOUT_SECONDS + " 秒，跳过本次保存，保留已有快照 " + table.scope() + " / " + path);
+                return null;
+            });
+        }
+        return stopping;
     }
 
     void finishClose() {
         synchronized (tree) {
+            // 数据表已等完所有树。失败树不能用尚不稳定的数据覆盖最后一次成功快照。
+            drained.join();
             saveTree(true);
             reset();
         }

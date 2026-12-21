@@ -42,9 +42,20 @@ public record StorageBridges<T extends DataStorage>(AccountTable table, StorageS
 
     @Override public PermissionBridge watch(BiFunction<T, DirtyMarkTransfer, CompletionStage<DataObject>> read,
                                             BooleanSupplier allowed) {
-        return new GuardedBridge(this, allowed, args -> true, GuardedBridge.Kind.WATCH, (grant, data, valid, dirty) ->
+        return observe(null, read, allowed);
+    }
+
+    @Override public PermissionBridge snapshot(String variant, BiFunction<T, DirtyMarkTransfer, CompletionStage<DataObject>> read,
+                                               BooleanSupplier allowed) {
+        if (variant.isBlank()) throw new IllegalArgumentException("快照键为空");
+        return observe(variant, read, allowed);
+    }
+
+    private PermissionBridge observe(String variant, BiFunction<T, DirtyMarkTransfer, CompletionStage<DataObject>> read,
+                                     BooleanSupplier allowed) {
+        return new GuardedBridge(this, allowed, args -> variant == null || args == null, GuardedBridge.Kind.WATCH, (grant, data, valid, dirty) ->
                 slot.invoke(storage -> valid.getAsBoolean() ? read.apply(type.cast(storage), dirty)
-                        : CompletableFuture.completedFuture(IssuedHandle.error("REAPPLY"))));
+                        : CompletableFuture.completedFuture(IssuedHandle.error("REAPPLY"))), variant);
     }
 
     @Override public PermissionBridge write(BiFunction<T, DataObject, CompletionStage<Supplier<DataObject>>> prepare,

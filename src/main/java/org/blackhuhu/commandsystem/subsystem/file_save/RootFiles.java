@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
+import org.blackhuhu.commandsystem.util.Side;
 
 import java.io.File;
 import java.io.IOException;
@@ -17,15 +18,13 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
 /** 本端根目录。直接请求和模块提供的文件都经过相同的边界检查，再交给后缀读写器。 */
-final class RootFiles {
-    private final Path root;
-    private final DataFileReader files;
-    private final FileWatchService watcher;
+public record RootFiles(Side side, Path root, DataFileReader files, FileWatchService watcher) {
+    public RootFiles {
+        root = root.toAbsolutePath().normalize();
+    }
 
-    RootFiles(Path root, DataFileReader files, FileWatchService watcher) {
-        this.root = root.toAbsolutePath().normalize();
-        this.files = files;
-        this.watcher = watcher;
+    public static boolean relativeFile(String path) {
+        return !path.contains(":") && !path.contains("\\") && relative(path);
     }
 
     static boolean relative(String path) {
@@ -63,9 +62,9 @@ final class RootFiles {
         });
     }
 
-    private Path checkedPath(File file) throws IOException {
+    public Path checkedPath(File file) throws IOException {
         String path = file.getPath().replace('\\', '/');
-        if (file.isAbsolute() || !relative(path) || path.contains(":")) throw new IllegalArgumentException(path);
+        if (file.isAbsolute() || !relativeFile(path)) throw new IllegalArgumentException(path);
         Path target = root.resolve(path).normalize();
         if (!target.startsWith(root)) throw new IllegalArgumentException(path);
 
