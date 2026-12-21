@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -21,6 +22,7 @@ import java.util.stream.Stream;
 /** 表中一个存储键的加载、占用和更新。读可并发，更新等已进入的操作完成，并拦住后来的操作。 */
 public final class StorageSlot {
     private final Object tree;
+    private final AccountTable table;
     private final List<String> path;
     private final StorageIO io;
     private final Supplier<CompletionStage<DataStorage>> factory;
@@ -33,12 +35,13 @@ public final class StorageSlot {
     private volatile DataStorage ready;
     private boolean closed;
 
-    StorageSlot(String key, StorageIO io, Supplier<CompletionStage<DataStorage>> factory) {
-        this(new Object(), List.of(key), io, factory);
+    StorageSlot(AccountTable table, String key, StorageIO io, Supplier<CompletionStage<DataStorage>> factory) {
+        this(table, new Object(), List.of(key), io, factory);
     }
 
-    private StorageSlot(Object tree, List<String> path, StorageIO io,
+    private StorageSlot(AccountTable table, Object tree, List<String> path, StorageIO io,
                         Supplier<CompletionStage<DataStorage>> factory) {
+        this.table = table;
         this.tree = tree;
         this.path = path;
         this.io = io;
@@ -55,7 +58,7 @@ public final class StorageSlot {
             return children.computeIfAbsent(key, name -> {
                 var keys = new ArrayList<>(path);
                 keys.add(name);
-                return new StorageSlot(tree, List.copyOf(keys), io, () -> invoke(parent -> {
+                return new StorageSlot(table, tree, List.copyOf(keys), io, () -> invoke(parent -> {
                     var create = parent.childFactory(name);
                     if (create == null) return CompletableFuture.failedFuture(new NoSuchElementException(name));
                     return CompletableFuture.<DataStorage>supplyAsync(create::get);
@@ -66,6 +69,11 @@ public final class StorageSlot {
 
     DataStorage instance() {
         return ready;
+    }
+
+    private boolean releaseChild(DataStorage parent, String key) {
+        var child = children.get(key);
+        return child != null && child.release(() -> ready == parent);
     }
 
     Stream<DataStorage> instances() {
@@ -104,6 +112,8 @@ public final class StorageSlot {
             if (loading == null || loading.isCompletedExceptionally()) {
                 DataObject data = initial;
                 loading = factory.get().thenApplyAsync(storage -> {
+                    if (storage instanceof DataStorage.Parent parent)
+                        parent.attach(table, key -> releaseChild(parent, key));
                     initialize(storage, data, () -> io.load(path, storage));
                     ready = storage;
                     return storage;
@@ -192,8 +202,12 @@ public final class StorageSlot {
     }
 
     boolean release() {
+        return release(() -> true);
+    }
+
+    private boolean release(BooleanSupplier ownerValid) {
         synchronized (tree) {
-            if (closed || ready == null || busy()) return false;
+            if (!ownerValid.getAsBoolean() || closed || ready == null || busy()) return false;
             // 全部保存成功才丢弃实例。保留键、初值和已签发的未绑定方法。
             saveTree(true);
             reset();

@@ -99,6 +99,10 @@ final class DatabaseNetworkCheck {
             }
             deliver(down);
 
+            var file = client.remote().getHandle("root_file", object("request", "ui/theme.json")).get("read", null);
+            pump(up, down, () -> file.toCompletableFuture().isDone());
+            check(code(await(file)).equals("DENIED"), "不允许通过玩家连接直接读取服务端配置目录");
+
             var catalog = client.remote().getHandle("catalog", null);
             var cached = catalog.get("items", null);
             incoming(up);

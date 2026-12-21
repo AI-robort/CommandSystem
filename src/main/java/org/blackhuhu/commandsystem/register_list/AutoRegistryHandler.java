@@ -7,6 +7,7 @@ import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.database.file.RegisterFileCodec;
 import org.blackhuhu.commandsystem.api.database.handle.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.registry.RegisterDatabase;
+import org.blackhuhu.commandsystem.api.subsystem.file_save.RegisterFileModule;
 
 import java.util.Map;
 
@@ -18,6 +19,7 @@ public final class AutoRegistryHandler {
     public static void registerAll() {
         AutoRegistry.registerVersionedHandler(RegisterDataCodec.class, DataObjectTypeRegister::onScan, null);
         AutoRegistry.registerVersionedHandler(RegisterFileCodec.class, FileCodecRegister::onScan);
+        AutoRegistry.registerVersionedHandler(RegisterFileModule.class, FileModuleRegister::onScan);
         AutoRegistry.registerVersionedHandler(RegisterDatabase.class, DatabaseRegister.FACTORIES);
         AutoRegistry.registerVersionedHandler(RegisterDataHandle.class, DatabaseRegister.HANDLES);
         AutoRegistry.registerVersionedHandler(RegisterBackend.class, BackendMethodRegister::onScan,

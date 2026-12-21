@@ -44,7 +44,7 @@ public final class DatabaseRegistryImpl implements DatabaseRegistry {
 
     @Override public void registerHandle(String key, DataHandleProvider provider) {
         if (key.isBlank()) throw new IllegalArgumentException("句柄键为空");
-        handles.put(key, new DatabaseRegister.Handle(Objects.requireNonNull(provider), null));
+        handles.put(key, new DatabaseRegister.Handle(Objects.requireNonNull(provider), null, false));
     }
 
     public Class<? extends DataStorage> storageType(String key) {
@@ -63,9 +63,14 @@ public final class DatabaseRegistryImpl implements DatabaseRegistry {
     }
 
     public DataHandle issue(Binding binding, String key, DataObject data) {
+        return issue(binding, key, data, false);
+    }
+
+    public DataHandle issue(Binding binding, String key, DataObject data, boolean remoteRequest) {
         if (binding == null || !binding.valid()) return IssuedHandle.rejected("NO_BINDING");
         var entry = key == null ? null : handles.get(key);
         if (entry == null) return IssuedHandle.rejected("NO_HANDLE");
+        if (remoteRequest && entry.localOnly()) return IssuedHandle.rejected("DENIED");
         return issuer.issue(binding, key, data, entry.provider(), entry.bake());
     }
 

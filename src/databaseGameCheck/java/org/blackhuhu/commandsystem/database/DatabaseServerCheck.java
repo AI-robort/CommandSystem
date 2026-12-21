@@ -38,6 +38,7 @@ public final class DatabaseServerCheck {
         test.assertTrue(!server.getSystemAccount().has("commandsystem:gestures",
                 org.blackhuhu.commandsystem.api.database.storage.DataStorage.class), "注册了客户端存储");
         var handle = ServerAccountManager.getInstance().call(player, "test:counter", null);
+        var file = FileModuleGameCheck.server(player);
         var baked = server.call(new SystemIdentity() {}, "test:server_bake", null)
                 .get("result", null).toCompletableFuture();
         test.assertTrue(handle.getBridges().size() == 2, "缺少公共句柄");
@@ -45,7 +46,8 @@ public final class DatabaseServerCheck {
                 .thenCompose(ignored -> handle.get("add", null))
                 .thenCompose(ignored -> handle.get("read", null)).toCompletableFuture();
         test.succeedWhen(() -> {
-            test.assertTrue(result.isDone() && baked.isDone(), "等待异步桥和服务端烘焙");
+            test.assertTrue(result.isDone() && baked.isDone() && file.isDone(), "等待异步桥、根目录文件和服务端烘焙");
+            file.join();
             test.assertTrue(baked.join().get("number").orElseThrow().toJava(Long.class) == 7L
                     && TestCounter.serverWarmups.get() == 1, "服务端烘焙结果或执行次数不符");
             test.assertTrue(result.join().get("number").orElseThrow().toJava(Long.class) == 1L, "写入后读取结果不符");
@@ -56,6 +58,7 @@ public final class DatabaseServerCheck {
             try {
                 Files.writeString(Path.of(System.getProperty("commandsystem.databaseServerCheck")),
                         "Unique server manager, client absent, COMMON prepare/write/read completed\n"
+                                + "FILES root_file loaded the dedicated server module\n"
                                 + "World save captured storage-only change with clean account index\nPASS\n");
             } catch (IOException failure) {
                 throw new UncheckedIOException(failure);

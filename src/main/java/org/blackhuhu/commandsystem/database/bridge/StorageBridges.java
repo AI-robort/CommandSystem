@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.database.bridge;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.bridge.BridgeFactory;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.database.account.Binding;
@@ -24,7 +25,7 @@ public record StorageBridges<T extends DataStorage>(AccountTable table, StorageS
         implements BridgeFactory<T> {
     @FunctionalInterface
     interface Operation {
-        CompletionStage<DataObject> run(Binding grant, DataObject data, BooleanSupplier allowed);
+        CompletionStage<DataObject> run(Binding grant, DataObject data, BooleanSupplier allowed, DirtyMarkTransfer dirty);
     }
 
     @Override public PermissionBridge wrap(BiFunction<T, DataObject, CompletionStage<DataObject>> read,
@@ -34,14 +35,21 @@ public record StorageBridges<T extends DataStorage>(AccountTable table, StorageS
 
     @Override public PermissionBridge wrap(BiFunction<T, DataObject, CompletionStage<DataObject>> read,
                                            BooleanSupplier allowed, Predicate<DataObject> accepts) {
-        return new GuardedBridge(this, allowed, accepts, false, (grant, data, valid) ->
+        return new GuardedBridge(this, allowed, accepts, GuardedBridge.Kind.READ, (grant, data, valid, dirty) ->
                 slot.invoke(storage -> valid.getAsBoolean() ? read.apply(type.cast(storage), data)
+                        : CompletableFuture.completedFuture(IssuedHandle.error("REAPPLY"))));
+    }
+
+    @Override public PermissionBridge watch(BiFunction<T, DirtyMarkTransfer, CompletionStage<DataObject>> read,
+                                            BooleanSupplier allowed) {
+        return new GuardedBridge(this, allowed, args -> true, GuardedBridge.Kind.WATCH, (grant, data, valid, dirty) ->
+                slot.invoke(storage -> valid.getAsBoolean() ? read.apply(type.cast(storage), dirty)
                         : CompletableFuture.completedFuture(IssuedHandle.error("REAPPLY"))));
     }
 
     @Override public PermissionBridge write(BiFunction<T, DataObject, CompletionStage<Supplier<DataObject>>> prepare,
                                             BooleanSupplier allowed, Predicate<DataObject> accepts) {
-        return new GuardedBridge(this, allowed, accepts, true, (grant, data, valid) ->
+        return new GuardedBridge(this, allowed, accepts, GuardedBridge.Kind.WRITE, (grant, data, valid, dirty) ->
                 slot.invoke(storage -> {
                     if (!valid.getAsBoolean()) return CompletableFuture.completedFuture(IssuedHandle.error("REAPPLY"));
                     return prepare.apply(type.cast(storage), data).thenApply(commit -> {

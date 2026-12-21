@@ -6,6 +6,7 @@ import net.neoforged.neoforge.common.util.Lazy;
 import net.neoforged.neoforgespi.language.ModFileScanData;
 import org.blackhuhu.commandsystem.api.database.cache.Bake;
 import org.blackhuhu.commandsystem.api.database.handle.DataHandleProvider;
+import org.blackhuhu.commandsystem.api.database.handle.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.AutoRegistry;
@@ -28,7 +29,7 @@ import java.util.function.Supplier;
 /** 工厂和句柄各有一套分端版本表。扫描只比较声明，装配逻辑端时才解析胜出的类。 */
 final class DatabaseRegister<T> implements AutoRegistry.VersionedRegistryHandler {
     record Factory(Class<? extends DataStorage> type, Supplier<? extends DataStorage> create) {}
-    record Handle(DataHandleProvider provider, Bake bake) {}
+    record Handle(DataHandleProvider provider, Bake bake, boolean localOnly) {}
 
     static final DatabaseRegister<Factory> FACTORIES = new DatabaseRegister<>("factory", DatabaseRegister::factory);
     static final DatabaseRegister<Handle> HANDLES = new DatabaseRegister<>("handle", DatabaseRegister::handle);
@@ -107,7 +108,8 @@ final class DatabaseRegister<T> implements AutoRegistry.VersionedRegistryHandler
                     throw new IllegalStateException("签发失败 " + key, error);
                 }
             };
-            return new Handle(provider, target.getDeclaredAnnotation(Bake.class));
+            return new Handle(provider, target.getDeclaredAnnotation(Bake.class),
+                    type.getDeclaredAnnotation(RegisterDataHandle.class).localOnly());
         } catch (IllegalAccessException e) {
             throw new IllegalArgumentException("无法访问句柄 " + target, e);
         }

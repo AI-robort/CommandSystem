@@ -13,8 +13,10 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.F
 import org.blackhuhu.commandsystem.database.cache.BakeQueue;
 import org.blackhuhu.commandsystem.database.cache.SystemBaker;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
-import org.blackhuhu.commandsystem.register_list.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
+import org.blackhuhu.commandsystem.register_list.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.register_list.FileModuleRegister;
+import org.blackhuhu.commandsystem.subsystem.file_save.FileRegistryImpl;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.nio.file.Path;
@@ -30,16 +32,15 @@ public abstract class DatabaseSide implements DatabaseRegistry, SystemAccount {
     protected final Binding system;
     protected final BakeQueue worker;
     protected final SystemBaker baking;
-    private final FileWatchService watcher;
-    private final DataFileReader files;
-    private final Path storageDirectory;
+    private final AccountTable.Resources resources;
 
     protected DatabaseSide(Side side, String systemScope, Path config, DataFileReader files, FileWatchService watcher) {
+        var modules = new FileRegistryImpl(config, files, watcher);
+        FileModuleRegister.install(side, modules);
         worker = new BakeQueue(side.directory(), config.resolve("cache").resolve(side.directory()), files);
-        storageDirectory = config.resolve("storage").resolve(side.directory());
-        this.files = files;
-        this.watcher = watcher;
         registry = new DatabaseRegistryImpl(side, this::localPlayer, side == Side.CLIENT ? this::requestRemote : null, worker);
+        resources = new AccountTable.Resources(registry, modules, files, watcher,
+                config.resolve("storage").resolve(side.directory()));
         system = new Binding(newTable(systemScope), this);
         baking = new SystemBaker(registry, system);
     }
@@ -64,7 +65,7 @@ public abstract class DatabaseSide implements DatabaseRegistry, SystemAccount {
     }
 
     protected final AccountTable newTable(String scope, CompletableFuture<Void> previousClose) {
-        return new AccountTable(registry, scope, watcher, files, storageDirectory.resolve(scope), previousClose);
+        return new AccountTable(resources, scope, previousClose);
     }
 
     protected final void discardCache(AccountTable table) {

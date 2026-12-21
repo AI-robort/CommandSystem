@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.api.database.bridge;
 
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 
 import java.nio.file.Path;
@@ -18,6 +19,9 @@ public interface BridgeFactory<T extends DataStorage> {
 
     PermissionBridge wrap(BiFunction<T, DataObject, CompletionStage<DataObject>> read, BooleanSupplier allowed,
                           Predicate<DataObject> accepts);
+
+    /** 在目标实例就绪后才能确定文件路径时，借用本次签发的脏标记登记本端文件监听。 */
+    PermissionBridge watch(BiFunction<T, DirtyMarkTransfer, CompletionStage<DataObject>> read, BooleanSupplier allowed);
 
     /**
      * 写入可异步准备。返回的 Supplier 是实际提交动作，仅在再次检查本次授权和参数后执行。

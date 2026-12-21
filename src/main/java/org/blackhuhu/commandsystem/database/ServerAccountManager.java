@@ -104,7 +104,7 @@ public final class ServerAccountManager extends DatabaseSide
     BakeWorker worker() { return worker; }
 
     ServerSession connect(UUID player, Consumer<Part> output, Executor main) {
-        return new ServerSession(() -> playerEntry(() -> player), registry::bakeKeys, output, main);
+        return new ServerSession(() -> playerEntry(() -> player, true), registry::bakeKeys, output, main);
     }
 
     synchronized void onBindingChanged(Consumer<UUID> changed) {
@@ -253,12 +253,12 @@ public final class ServerAccountManager extends DatabaseSide
     }
 
     /** 一个连接世代只持有签发时捕获的绑定。换号通知尚在排队时，旧请求也不能选中新表。 */
-    private synchronized CrossSideHandle playerEntry(PlayerIdentity identity) {
+    private synchronized CrossSideHandle playerEntry(PlayerIdentity identity, boolean remoteRequest) {
         UUID id = player(identity);
         Binding binding = active.get(id);
         return (key, data) -> {
             LOG.log(System.Logger.Level.DEBUG, "玩家申请句柄 {0} / {1}", id, key);
-            return registry.issue(binding, key, data);
+            return registry.issue(binding, key, data, remoteRequest);
         };
     }
 
@@ -268,7 +268,7 @@ public final class ServerAccountManager extends DatabaseSide
      */
     @Override public DataHandle call(CallIdentity identity, String key, DataObject data) {
         if (closing) return IssuedHandle.rejected("NO_BINDING");
-        if (identity instanceof PlayerIdentity playerIdentity) return playerEntry(playerIdentity).getHandle(key, data);
+        if (identity instanceof PlayerIdentity playerIdentity) return playerEntry(playerIdentity, false).getHandle(key, data);
         if (identity instanceof CallIdentity.SystemIdentity) return registry.issue(system, key, data);
         return IssuedHandle.rejected("NO_IDENTITY");
     }

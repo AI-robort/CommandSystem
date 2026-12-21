@@ -46,6 +46,8 @@ public final class DatabaseClientCheck {
     private static volatile int logins;
     private static volatile Throwable failure;
     private static volatile CompletableFuture<DataObject> serverBake;
+    private static volatile CompletableFuture<Void> serverFile;
+    private static CompletableFuture<Void> clientFile;
     private static int frames;
     private static int step;
     private static DataHandle handle;
@@ -62,6 +64,7 @@ public final class DatabaseClientCheck {
             var current = server.getAccountUuid(player::getUUID);
             if (account != null && !account.equals(current)) throw new AssertionError("世界重载后玩家账号变化");
             account = current;
+            serverFile = FileModuleGameCheck.server(player::getUUID);
             serverBake = server.call(new SystemIdentity() {}, "test:server_bake", null)
                     .get("result", null).toCompletableFuture();
             log("SERVER login " + ++logins + " account restored=" + (logins == 2));
@@ -123,11 +126,18 @@ public final class DatabaseClientCheck {
                 if (step == 8) log("BAKE server result 7 restored after world reload without recomputing");
                 handle = client.remote().getHandle("test:counter", null);
                 if (handle.getBridges().isEmpty()) return;
+                clientFile = FileModuleGameCheck.client();
                 result = handle.get("read", null).toCompletableFuture();
                 step++;
                 return;
             }
             if (!result.isDone()) return;
+            if (step == 2 || step == 9) {
+                if (!clientFile.isDone() || !serverFile.isDone()) return;
+                clientFile.join();
+                serverFile.join();
+                log("FILES root_file loaded client and server modules for login " + logins);
+            }
             long number = result.join().get("number").orElseThrow(() ->
                     new AssertionError("remote result " + result.join().values().keySet())).toJava(Long.class);
             switch (step) {

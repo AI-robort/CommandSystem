@@ -16,36 +16,39 @@ import java.util.function.Predicate;
 
 /** 签发时复制授权，不在表中存放当前调用者。每个等待者独立复核共享任务的结果。 */
 public final class GuardedBridge implements PermissionBridge {
+    enum Kind { READ, WATCH, WRITE }
+
     private final StorageBridges<?> target;
     private final BooleanSupplier allowed;
     private final Predicate<DataObject> accepts;
-    private final boolean writing;
+    private final Kind kind;
     private final StorageBridges.Operation operation;
     private final Binding binding;
     private final BakeQueue.Entry cache;
     private final boolean reuseArguments;
     private final ChangeSignal changes;
     private final DirtyMarkTransfer fileMark;
+    private volatile ResolvedFile resolved;
     private final DirtyMarkTransfer mark = new DirtyMarkTransfer(this::notifyDirty);
     private volatile Runnable onDirty;
 
     GuardedBridge(StorageBridges<?> target, BooleanSupplier allowed, Predicate<DataObject> accepts,
-                  boolean writing, StorageBridges.Operation operation) {
-        this(target, allowed, accepts, writing, operation, new Binding(target.table(), target.table()), null, false);
+                  Kind kind, StorageBridges.Operation operation) {
+        this(target, allowed, accepts, kind, operation, new Binding(target.table(), target.table()), null, false);
     }
 
     private GuardedBridge(StorageBridges<?> target, BooleanSupplier allowed, Predicate<DataObject> accepts,
-                          boolean writing, StorageBridges.Operation operation, Binding binding,
+                          Kind kind, StorageBridges.Operation operation, Binding binding,
                           BakeQueue.Entry cache, boolean reuseArguments) {
         this.target = target;
         this.allowed = allowed;
         this.accepts = accepts;
-        this.writing = writing;
+        this.kind = kind;
         this.operation = operation;
         this.binding = binding;
         this.cache = cache;
         this.reuseArguments = reuseArguments;
-        if (cache == null && target.file() != null) {
+        if (cache == null && (target.file() != null || kind == Kind.WATCH)) {
             changes = new ChangeSignal();
             fileMark = new DirtyMarkTransfer(this::sourceChanged);
             target.slot().changes().watch(fileMark);
@@ -59,8 +62,8 @@ public final class GuardedBridge implements PermissionBridge {
 
     public GuardedBridge issue(Binding grant, BakeQueue queue, BakeQueue.Key key, boolean reuse) {
         if (target.table() != grant.table() || !grant.valid() || !allowed.getAsBoolean()) return null;
-        var entry = writing || key == null ? null : queue.entry(key, target.slot().changes(), target.file());
-        return new GuardedBridge(target, allowed, accepts, writing, operation, grant, entry, reuse);
+        var entry = kind != Kind.READ || key == null ? null : queue.entry(key, target.slot().changes(), target.file());
+        return new GuardedBridge(target, allowed, accepts, kind, operation, grant, entry, reuse);
     }
 
     public boolean authorized() {
@@ -68,7 +71,7 @@ public final class GuardedBridge implements PermissionBridge {
     }
 
     public boolean reading() {
-        return !writing;
+        return kind != Kind.WRITE;
     }
 
     public boolean accepts(DataObject data) {
@@ -116,6 +119,13 @@ public final class GuardedBridge implements PermissionBridge {
         changes.changed();
     }
 
+    /** 每次定位只保留当前依赖。旧通知即使已排队，也不能污染新路径或取消别人的监听。 */
+    private final class ResolvedFile {
+        final DirtyMarkTransfer listener = new DirtyMarkTransfer(() -> {
+            if (resolved == this && binding.valid()) changes.changed();
+        });
+    }
+
     /** 文件服务只弱引用标记，非缓存读取的标记随本桥一起释放。 */
     private void watchFile() throws IOException {
         if (target.watcher() == null) throw new IOException("本端文件服务未启动");
@@ -147,7 +157,7 @@ public final class GuardedBridge implements PermissionBridge {
     @Override public CompletionStage<DataObject> call(DataObject data) {
         try {
             if (!accepts(data)) return denied();
-            if (writing) return execute(data, data).thenCompose(value ->
+            if (kind == Kind.WRITE) return execute(data, data).thenCompose(value ->
                     accepts(data) ? CompletableFuture.completedFuture(value) : denied());
             mark.markClean();
             var version = changes.snapshot();
@@ -185,7 +195,12 @@ public final class GuardedBridge implements PermissionBridge {
 
     private CompletionStage<DataObject> execute(DataObject arguments, DataObject request) {
         if (!accepts(request)) return denied();
-        return operation.run(binding, arguments, () -> accepts(request));
+        if (kind == Kind.WATCH) {
+            var file = new ResolvedFile();
+            resolved = file;
+            return operation.run(binding, arguments, () -> accepts(request), file.listener);
+        }
+        return operation.run(binding, arguments, () -> accepts(request), null);
     }
 
     private static CompletionStage<DataObject> denied() {

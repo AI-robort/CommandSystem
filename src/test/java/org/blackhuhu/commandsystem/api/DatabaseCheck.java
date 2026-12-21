@@ -123,6 +123,7 @@ public final class DatabaseCheck {
                 DatabaseBakeCheck.FileData.class, DatabaseNetworkCheck.Echo.class, DatabaseNetworkCheck.EchoHandle.class),
                 Dist.CLIENT, "test", rules);
         DatabaseRegistrationCheck.scan(rules);
+        FileRegistryCheck.scan(rules);
         RegistryScan.registerMembers(rules, Dist.CLIENT);
         var files = new DataFileReaderImpl();
         FileCodecRegister.install(files);
@@ -159,6 +160,7 @@ public final class DatabaseCheck {
         check(saves.get() >= 3, "关闭保存所有已创建的实例");
         DatabaseStorageCheck.run(files);
         DatabaseConfigCheck.run(files);
+        FileRegistryCheck.run(files);
         DatabaseBakeCheck.run(files);
         new DatabaseNetworkCheck().run(files, java.util.Arrays.asList(args).contains("timeout"));
         System.out.println("DatabaseCheck passed");

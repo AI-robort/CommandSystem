@@ -4,6 +4,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.bridge.BridgeFactory;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.Module;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileRegistry;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 
@@ -13,6 +14,9 @@ import java.util.concurrent.CompletionStage;
 
 /** 一张表只管理一个账号的存储树。授权和调用者归本次签发所有。 */
 public interface DataTable extends Module {
+    /** 本端根目录的模块声明。访问注册表不加载根目录或任何账号的文件模块。 */
+    FileRegistry fileRegistry();
+
     /**
      * 本表按键持有加载任务和初始化成功的存储实例。首次访问时通过注册表创建并初始化，
      * 同表同键的所有句柄共享本次加载，后续访问复用同一实例。不同表各自管理实例。

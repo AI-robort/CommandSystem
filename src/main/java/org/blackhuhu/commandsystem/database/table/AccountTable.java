@@ -7,6 +7,7 @@ import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileRegistry;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.database.bridge.StorageBridges;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
@@ -23,9 +24,12 @@ import java.util.stream.Stream;
 
 /** 表在整个账号生命周期内稳定，不存放当前玩家或本次请求的授权。 */
 public final class AccountTable implements DataTable {
-    private final DatabaseRegistryImpl registry;
+    /** 本端各表共享声明和文件服务，账号实例、存档及授权不进入这里。 */
+    public record Resources(DatabaseRegistryImpl registry, FileRegistry modules, DataFileReader files,
+                            FileWatchService watcher, Path storageDirectory) {}
+
+    private final Resources resources;
     private final String scope;
-    private final FileWatchService watcher;
     private final ConfigFiles config;
     private final CompletableFuture<Void> previousClose;
     private final Map<String, StorageSlot> roots = new ConcurrentHashMap<>();
@@ -34,12 +38,10 @@ public final class AccountTable implements DataTable {
     private CompletableFuture<Void> drained;
     private CompletionStage<Void> closing;
 
-    public AccountTable(DatabaseRegistryImpl registry, String scope, FileWatchService watcher,
-                        DataFileReader files, Path configDirectory, CompletableFuture<Void> previousClose) {
-        this.registry = registry;
+    public AccountTable(Resources resources, String scope, CompletableFuture<Void> previousClose) {
+        this.resources = resources;
         this.scope = scope;
-        this.watcher = watcher;
-        this.config = new ConfigFiles(configDirectory, files);
+        this.config = new ConfigFiles(resources.storageDirectory().resolve(scope), resources.files());
         this.previousClose = previousClose;
     }
 
@@ -49,6 +51,11 @@ public final class AccountTable implements DataTable {
 
     public boolean active() {
         return active;
+    }
+
+    @Override public FileRegistry fileRegistry() {
+        if (!active) throw new IllegalStateException("数据表已关闭");
+        return resources.modules();
     }
 
     /** 仅服务端在新表发布之前绑定本账号的存档。未知及未加载的模块保留原始快照。 */
@@ -83,8 +90,8 @@ public final class AccountTable implements DataTable {
     private synchronized StorageSlot root(String key) {
         if (drained != null) throw new IllegalStateException("数据表已关闭");
         if (key.isBlank()) throw new IllegalArgumentException("存储键为空");
-        return roots.computeIfAbsent(key, name -> new StorageSlot(name, new StorageIO(snapshots, config),
-                () -> previousClose.thenCompose(ignored -> registry.get(name))));
+        return roots.computeIfAbsent(key, name -> new StorageSlot(this, name, new StorageIO(snapshots, config),
+                () -> previousClose.thenCompose(ignored -> resources.registry().get(name))));
     }
 
     @Override public CompletionStage<DataStorage> getDataStorage(String key) {
@@ -100,7 +107,7 @@ public final class AccountTable implements DataTable {
     }
 
     @Override public <T extends DataStorage> BridgeFactory<T> bridges(String key, Class<T> type) {
-        return new StorageBridges<>(this, root(key), type, watcher, null);
+        return new StorageBridges<>(this, root(key), type, resources.watcher(), null);
     }
 
     @Override public DataHandle handle(Map<String, ? extends PermissionBridge> bridges) {
@@ -127,7 +134,7 @@ public final class AccountTable implements DataTable {
             if (!contract.isInterface()) throw new IllegalArgumentException("需要接口类型");
         var slot = roots.get(key);
         var instance = slot == null ? null : slot.instance();
-        var declared = instance == null ? registry.storageType(key) : instance.getClass();
+        var declared = instance == null ? resources.registry().storageType(key) : instance.getClass();
         return active && declared != null && contracts.stream().allMatch(c -> c.isAssignableFrom(declared));
     }
 

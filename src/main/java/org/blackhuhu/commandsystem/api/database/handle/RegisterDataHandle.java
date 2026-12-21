@@ -18,4 +18,7 @@ import java.lang.annotation.Target;
 public @interface RegisterDataHandle {
     String value();
     Side side() default Side.COMMON;
+
+    /** 允许本端调用，拒绝通过玩家连接向服务端申请。例如读取本机配置的句柄。 */
+    boolean localOnly() default false;
 }

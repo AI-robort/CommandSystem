@@ -1,13 +1,20 @@
 package org.blackhuhu.commandsystem.api.database.storage;
 
+import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.Module;
 
 import java.util.Optional;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** 业务存储自行提供读取、写入和可选的下属工厂，实例生命周期由本表管理。 */
 public interface DataStorage extends Module {
+    /** 需要管理直属存储的父节点在首次 init 前取得所属表和本节点的释放入口。 */
+    interface Parent extends DataStorage {
+        void attach(DataTable table, Predicate<String> releaseChild);
+    }
+
     /** 仅在本次 load 内使用。缺少存档或配置文件时返回空，读取失败时抛出异常。 */
     interface Reader {
         /** 仅逻辑服务端有世界存档。 */
