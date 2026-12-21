@@ -40,7 +40,10 @@ public final class DatabaseServerCheck {
         test.assertTrue(!server.getSystemAccount().has("commandsystem:gestures",
                 org.blackhuhu.commandsystem.api.database.storage.DataStorage.class), "注册了客户端存储");
         var handle = ServerAccountManager.getInstance().call(player, "test:counter", null);
-        var file = FileModuleGameCheck.server(player).thenCompose(done -> ControlPackGameCheck.server(player));
+        var game = test.getLevel().getServer();
+        var file = FileModuleGameCheck.server(player)
+                .thenComposeAsync(done -> FileModuleGameCheck.reload(game), game)
+                .thenCompose(done -> ControlPackGameCheck.server(player));
         var baked = server.call(new SystemIdentity() {}, "test:server_bake", null)
                 .get("result", null).toCompletableFuture();
         test.assertTrue(handle.getBridges().size() == 2, "缺少公共句柄");
@@ -64,6 +67,8 @@ public final class DatabaseServerCheck {
                         "Unique server manager, client absent, COMMON prepare/write/read completed\n"
                                 + "STARTUP unbound account ran once, online=0, peer initialized\n"
                                 + "FILES root_file loaded the dedicated server module\n"
+                                + "BUILD Config once per load, datapack reload restored tech and preserved edited GUI\n"
+                                + "BUILD starter and addoncheck copied, local tech read, probe kept resource-only\n"
                                 + "PACK server resource lookup and selection passed\n"
                                 + "World save captured storage-only change with clean account index\nPASS\n");
             } catch (IOException failure) {

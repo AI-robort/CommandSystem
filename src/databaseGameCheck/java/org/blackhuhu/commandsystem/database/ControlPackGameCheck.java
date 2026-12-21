@@ -15,13 +15,20 @@ import java.util.concurrent.CompletableFuture;
 /** 只在游戏自检源集中附带资源。两端使用同一包身份，各有独立的清单。 */
 final class ControlPackGameCheck {
     static final String PACK = "test:probe#b386a17e-08a6-4586-b9f4-fb1b04bdf52e";
+    private static final String ADDON = "addoncheck:blue#a692ab8b-02f3-414a-8b9f-dfa473a9d26a";
 
     private static DataObject request(String key) {
         return new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("key", key));
     }
 
-    private static DataObject select() {
-        return new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("controlPackKey", PACK));
+    private static DataObject select(String key) {
+        return new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("controlPackKey", key));
+    }
+
+    private static void copied(DataObject result, String name) {
+        if (!text(result, "path").equals("control_pack:addoncheck_blue/" + name + ".json")
+                || !text(result.get("data").orElseThrow().toJava(DataObject.class), "source").equals("addon-" + name))
+            throw new AssertionError("没有使用下属模组的本地副本 " + name);
     }
 
     private static String text(DataObject answer, String key) {
@@ -40,7 +47,15 @@ final class ControlPackGameCheck {
     static CompletableFuture<Void> client(int login) {
         var client = ClientManager.getInstance();
         var manage = client.call("control_pack", null);
-        var chosen = login == 1 ? manage.get("select", select()) : manage.get("current", null);
+        var chosen = login == 1 ? manage.get("select", select(ADDON))
+                .thenCompose(result -> client.call("control_pack", request("gui")).get("read", null))
+                .thenCompose(result -> {
+                    copied(result, "ui");
+                    return client.remote().getHandle("control_pack", request("tech_pack")).get("read", null);
+                }).thenCompose(result -> {
+                    copied(result, "tech");
+                    return manage.get("select", select(PACK));
+                }) : manage.get("current", null);
         return chosen.thenCompose(result -> {
             if (!PACK.equals(text(result, "controlPackKey"))) throw new AssertionError("wrong selection");
             return client.call("control_pack", request(":gui")).get("read", null);
@@ -58,7 +73,13 @@ final class ControlPackGameCheck {
 
     static CompletableFuture<Void> server(PlayerIdentity identity) {
         var server = ServerAccountManager.getInstance();
-        return server.call(identity, "control_pack", null).get("select", select()).thenCompose(result -> {
+        var manage = server.call(identity, "control_pack", null);
+        return manage.get("select", select(ADDON))
+                .thenCompose(result -> server.call(identity, "control_pack", request("tech_pack")).get("read", null))
+                .thenCompose(result -> {
+                    copied(result, "tech");
+                    return manage.get("select", select(PACK));
+                }).thenCompose(result -> {
             if (!PACK.equals(text(result, "controlPackKey"))) throw new AssertionError("wrong selection");
             return server.call(identity, "control_pack", request("tech_pack")).get("read", null);
         }).thenAccept(result -> check(result, "tech.json", "server-resource")).toCompletableFuture();

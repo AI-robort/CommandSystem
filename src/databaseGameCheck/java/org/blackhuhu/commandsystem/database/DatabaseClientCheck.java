@@ -48,6 +48,7 @@ public final class DatabaseClientCheck {
     private static volatile CompletableFuture<DataObject> serverBake;
     private static volatile CompletableFuture<Void> serverFile;
     private static CompletableFuture<Void> clientFile;
+    private static CompletableFuture<Void> reload;
     private static final String STOP_CHECK = "test:async_stop";
     private static int stopped;
 
@@ -110,6 +111,15 @@ public final class DatabaseClientCheck {
                 throw new AssertionError("timeout at step " + step + " screen " + game.screen);
             if (step == 0) {
                 if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
+                if (reload == null) {
+                    FileModuleGameCheck.title(false);
+                    reload = game.reloadResourcePacks();
+                    return;
+                }
+                if (!reload.isDone()) return;
+                reload.join();
+                FileModuleGameCheck.title(true);
+                log("BUILD before login, one Config per load, reload restored CSS and preserved edited HTML");
                 step = 1;
                 firstClient = ClientManager.getInstance();
                 firstClient.registerFactory(STOP_CHECK, ClientStop::new);
@@ -159,6 +169,7 @@ public final class DatabaseClientCheck {
                 clientFile.join();
                 serverFile.join();
                 log("FILES root_file loaded client and server modules for login " + logins);
+                if (logins == 1) log("BUILD copied starter and addoncheck, local UI and server tech read, probe kept resource-only");
                 log("PACK local GUI, client fallback, remote server key and client .csb readback for login " + logins);
             }
             long number = result.join().get("number").orElseThrow(() ->

@@ -1,0 +1,15 @@
+{
+  "directories": [
+    "common",
+    "shared",
+    "components"
+  ],
+  "client": {
+    "selector": "custom_gui_setting/gui.json"
+  },
+  "copy": {
+    "custom_gui_setting/gui.json": "resource:commandsystem:defaults/selector/gui.json",
+    "custom_gui_setting/packs.html": "resource:commandsystem:defaults/selector/packs.html",
+    "custom_gui_setting/packs.css": "resource:commandsystem:defaults/selector/packs.css"
+  }
+}

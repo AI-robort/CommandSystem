@@ -2,6 +2,8 @@ package org.blackhuhu.commandsystem.subsystem.control_pack;
 
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
+import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
+import org.blackhuhu.commandsystem.api.subsystem.file_save.ConfigWriter;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.RegisterFileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
@@ -22,12 +24,16 @@ import java.util.function.Supplier;
 /** root_file 下每个账号独立的存储。表决定存档归属，索引只在本逻辑端共享。 */
 @Version("1.0")
 @RegisterFileModule(ControlPack.KEY)
-public final class ControlPack implements FileModule, DataStorage.Parent {
+public final class ControlPack implements FileModule, DataStorage.Parent, Config {
     public static final String KEY = "control_pack";
     static final String SELECTION = "controlPackKey";
     private PackIndex index;
     private ClientPacks client;
     private volatile String selected;
+
+    @Override public void create(ConfigWriter writer) {
+        PackDefaults.prepare(writer);
+    }
 
     @Override public void attach(DataTable table, Predicate<String> releaseChild) {
         index = PackIndex.of(table);
@@ -91,7 +97,7 @@ public final class ControlPack implements FileModule, DataStorage.Parent {
     private CompletionStage<DataObject> read(String key, Side side, String feature, DirtyMarkTransfer dirty) {
         if (key == null) return CompletableFuture.completedFuture(IssuedHandle.error("NO_SELECTION"));
         return CompletableFuture.supplyAsync(() -> {
-            var build = index.get(key, dirty);
+            var build = index.get(key, side, dirty);
             return build == null ? IssuedHandle.error("PACK_NOT_FOUND") : build.read(side, feature, dirty);
         });
     }

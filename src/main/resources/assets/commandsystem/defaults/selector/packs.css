@@ -1,0 +1,12 @@
+#selector {
+    display: flex;
+    direction: column;
+    padding: 12px;
+    background-color: #152633;
+    color: #e6f5ff;
+}
+
+#title {
+    font-size: 15px;
+    margin-bottom: 8px;
+}

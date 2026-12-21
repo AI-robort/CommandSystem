@@ -249,6 +249,14 @@ final class FileRegistryCheck {
                 "没有后缀读取器");
         var outside = root.resolveSibling("external");
         put(outside, "secret.json", "private");
+        linkOutside(root);
+        check(code(await(server.call(player, ROOT, request("alias/secret.json")).get("read", null))).equals("INVALID_PATH"),
+                "目录链接不能将读取范围扩大到根外");
+        System.out.println("External link check passed");
+    }
+
+    static void linkOutside(Path root) throws Exception {
+        var outside = Files.createDirectories(root.resolveSibling("external"));
         var link = root.resolve("alias");
         try {
             Files.createSymbolicLink(link, outside);
@@ -260,9 +268,6 @@ final class FileRegistryCheck {
                     .directory(root.toFile()).redirectErrorStream(true).start();
             if (junction.waitFor() != 0) throw new AssertionError(new String(junction.getInputStream().readAllBytes()), unavailable);
         }
-        check(Files.isSameFile(link.resolve("secret.json"), outside.resolve("secret.json")), "越界链接测试目录未生效");
-        check(code(await(server.call(player, ROOT, request("alias/secret.json")).get("read", null))).equals("INVALID_PATH"),
-                "目录链接不能将读取范围扩大到根外");
-        System.out.println("External link check passed");
+        check(Files.isSameFile(link, outside), "越界链接测试目录未生效");
     }
 }

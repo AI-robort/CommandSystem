@@ -26,6 +26,7 @@ import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPackHandle;
 import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileReader;
 import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileWriter;
+import org.blackhuhu.commandsystem.subsystem.file_save.defaults.Build;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.file_reader_write.DataFileReaderImpl;
 
@@ -120,7 +121,8 @@ public final class DatabaseCheck {
                 "工厂和句柄必须各自登记顶层选版规则");
         RegistryScan.scan(VersionRegistrationCheck.read(Old.class, ProfileHandle.class, Profile.class,
                 UnversionedHandle.class, ServerHandle.class, GestureStorage.class, GestureHandle.class,
-                ControlPack.class, ControlPackHandle.class, StartupPlanStorage.class,
+                Build.class, ControlPack.class, ControlPackHandle.class, StartupPlanStorage.class,
+                BuildConfigCheck.Old.class, BuildConfigCheck.Extra.class, BuildConfigCheck.ReadOnly.class,
                 DatabaseConfigCheck.Options.class, DatabaseConfigCheck.Handle.class, JsonFileReader.class, JsonFileWriter.class,
                 BakeFileReader.class, BakeFileWriter.class, DatabaseBakeCheck.Baking.class,
                 DatabaseBakeCheck.Catalog.class, DatabaseBakeCheck.Personal.class, DatabaseBakeCheck.RuntimeData.class,
@@ -168,6 +170,7 @@ public final class DatabaseCheck {
         DatabaseStopTimeoutCheck.run(files);
         DatabaseConfigCheck.run(files);
         FileRegistryCheck.run(files);
+        BuildConfigCheck.run(files);
         DatabaseBakeCheck.run(files);
         new DatabaseNetworkCheck().run(files, java.util.Arrays.asList(args).contains("timeout"));
         ControlPackCheck.run();

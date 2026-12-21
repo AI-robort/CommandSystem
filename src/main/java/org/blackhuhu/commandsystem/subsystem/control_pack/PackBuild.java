@@ -14,6 +14,10 @@ import java.util.UUID;
 /** 扫描通过的清单。当前账号的选择和功能读取结果均不存放在清单内。 */
 record PackBuild(String key, String version, PackSource source, DataObject build) {
     static PackBuild parse(PackSource source, DataObject build) {
+        return new PackBuild(identity(build), text(object(build, "packinfo"), "version"), source, build);
+    }
+
+    static String identity(DataObject build) {
         var info = object(build, "packinfo");
         String id = text(info, "id");
         String uuid = text(info, "uuid");
@@ -22,7 +26,7 @@ record PackBuild(String key, String version, PackSource source, DataObject build
             throw new IllegalArgumentException("packinfo 缺少 id、uuid 或 version");
         var identity = UUID.fromString(uuid);
         if (!identity.toString().equalsIgnoreCase(uuid)) throw new IllegalArgumentException("uuid 格式错误");
-        return new PackBuild(id + "#" + identity, version, source, build);
+        return id + "#" + identity;
     }
 
     private static DataObject object(DataObject data, String key) {

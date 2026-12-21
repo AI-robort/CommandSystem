@@ -1,0 +1,10 @@
+{
+  "packinfo": {"id":"addoncheck:blue","uuid":"a692ab8b-02f3-414a-8b9f-dfa473a9d26a","version":"1.0"},
+  "copyToLocal": true,
+  "client": {"gui":"ui.json"},
+  "server": {"tech_pack":"tech.json"},
+  "copy": {
+    "ui.json":"resource:addoncheck:control_pack/blue/ui.json",
+    "tech.json":"resource:addoncheck:control_pack/blue/tech.json"
+  }
+}

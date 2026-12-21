@@ -1,0 +1,5 @@
+{
+  "title": "初始控制包",
+  "import": { "main": "pages/main.html" },
+  "layers": [ { "key": "html", "data": { "page": "main" } } ]
+}

@@ -8,7 +8,11 @@ import org.blackhuhu.commandsystem.api.database.file.RegisterFileCodec;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -24,7 +28,18 @@ public final class JsonFileReader implements DataFileReader.Reader {
     public DataObject read(Path file) throws IOException {
         var codec = new JsonFileCodec();
         codec.checkSize(file);
-        try (var in = new JsonReader(Files.newBufferedReader(file))) {
+        return read(Files.newBufferedReader(file), codec);
+    }
+
+    /** 资源包中的清单与磁盘 JSON 使用相同的语法和限制，无需先写入临时目录。 */
+    public static DataObject readBytes(byte[] bytes) throws IOException {
+        var codec = new JsonFileCodec();
+        if (bytes.length > codec.limits.objectBytes()) throw new IOException("JSON 文件过大");
+        return read(new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8.newDecoder()), codec);
+    }
+
+    private static DataObject read(Reader input, JsonFileCodec codec) throws IOException {
+        try (var in = new JsonReader(input)) {
             if (in.peek() != JsonToken.BEGIN_OBJECT) throw new IOException("JSON 根节点必须是对象");
             var fields = readObject(in, 1, codec);
             if (in.peek() != JsonToken.END_DOCUMENT) throw new IOException("JSON 对象后有多余内容");
