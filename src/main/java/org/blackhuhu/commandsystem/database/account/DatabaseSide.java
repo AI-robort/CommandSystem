@@ -18,7 +18,10 @@ import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** 每个逻辑端一套注册表、系统账号和烘焙队列。管理器继承的注册方法只转交给同一张注册表。 */
@@ -28,9 +31,13 @@ public abstract class DatabaseSide implements DatabaseRegistry, SystemAccount {
     protected final BakeQueue worker;
     protected final SystemBaker baking;
     private final FileWatchService watcher;
+    private final DataFileReader files;
+    private final Path storageDirectory;
 
-    protected DatabaseSide(Side side, String systemScope, Path cache, DataFileReader files, FileWatchService watcher) {
-        worker = new BakeQueue(side.directory(), cache.resolve(side.directory()), files);
+    protected DatabaseSide(Side side, String systemScope, Path config, DataFileReader files, FileWatchService watcher) {
+        worker = new BakeQueue(side.directory(), config.resolve("cache").resolve(side.directory()), files);
+        storageDirectory = config.resolve("storage").resolve(side.directory());
+        this.files = files;
         this.watcher = watcher;
         registry = new DatabaseRegistryImpl(side, this::localPlayer, side == Side.CLIENT ? this::requestRemote : null, worker);
         system = new Binding(newTable(systemScope), this);
@@ -53,23 +60,16 @@ public abstract class DatabaseSide implements DatabaseRegistry, SystemAccount {
     @Override public final CrossSideHandle remote() { return registry.remote(); }
 
     protected final AccountTable newTable(String scope) {
-        return new AccountTable(registry, scope, watcher);
+        return newTable(scope, CompletableFuture.completedFuture(null));
+    }
+
+    protected final AccountTable newTable(String scope, CompletableFuture<Void> previousClose) {
+        return new AccountTable(registry, scope, watcher, files, storageDirectory.resolve(scope), previousClose);
     }
 
     protected final void discardCache(AccountTable table) {
         worker.discard(table.scope());
     }
 
-    protected static void release(AccountTable table) {
-        table.close().whenComplete((unused, failure) -> {
-            if (failure != null) System.getLogger(DatabaseSide.class.getName())
-                    .log(System.Logger.Level.ERROR, "账号释放时存储保存失败", failure);
-        });
-    }
-
-    protected void close() {
-        system.revoke();
-        release(system.table());
-        worker.close();
-    }
+    protected abstract void close(Consumer<BooleanSupplier> pump);
 }

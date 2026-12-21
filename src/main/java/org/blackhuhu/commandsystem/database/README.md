@@ -6,7 +6,7 @@
 | --- | --- |
 | [register_list](../register_list/) | 数据保存工厂和句柄分别按逻辑端、键与版本选出实现 |
 | [account](account/) | 管理单端的系统账号、注册表和队列，切号时撤销旧授权 |
-| [server](server/) | 将账号和玩家 UUID 映射写入主世界的 `commandsystem_accounts` |
+| [server](server/) | 将账号、玩家绑定和分层存储快照写入主世界的 `commandsystem_accounts` |
 | [subsystem/DataBase](../subsystem/DataBase/) | 提供客户端手势解析 |
 | [table](table/) | 每张表按存储键管理加载任务、实例、下属工厂、更新与释放 |
 | [handle](handle/) | 调用签发方法，筛选获准的返回键并生成句柄 |
@@ -66,6 +66,47 @@ final class OverviewHandle {
 版本比较用于自动注册。运行时显式调用 `registerFactory` 和 `registerHandle` 直接替换本端对应的登记项，不参与自动选版。
 
 `@Bake` 只对获准的读取桥生效。默认按账号隔离，仅无参读取命中。声明 `shared = true` 才跨账号共享。文件读取用 `source(path)` 声明依赖。无法完整编码的结果可在本地使用，跨端烘焙读取返回 `NOT_TRANSFERABLE`。
+
+## 模块选择存储位置
+
+每个 [DataStorage](../api/database/storage/DataStorage.java) 在 `init` 里决定是否读档，在 `load` 和 `save` 里决定读写位置和字段。下属存储也能单独选择。注册工厂和签发句柄的方式保持不变。
+
+下面的模块在服务端使用世界存档，在客户端使用本地 JSON。初值里的 `restore` 是示例自行约定的开关。`count` 是模块自己的 `long` 字段。
+
+```java
+@Override public void init(DataObject data, Runnable load) {
+    if (data.get("restore").map(v -> v.toJava(Boolean.class)).orElse(true)) {
+        load.run();
+    }
+}
+
+@Override public void load(DataStorage.Reader input) {
+    var saved = input.hasWorld() ? input.world() : input.config("ui/counter.json");
+    saved.ifPresent(data -> count = data.get("count").orElseThrow().toJava(Long.class));
+}
+
+@Override public void save(DataStorage.Writer output) {
+    DataObject data = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("count", count));
+    if (output.hasWorld()) output.world(data);
+    else output.config("ui/counter.json", data);
+}
+```
+
+只使用文件的模块可以在两端直接调用 `input.config("ui/counter.json")` 和 `output.config("ui/counter.json", data)`。同一模块也可以分别把不同字段写入两个位置。没有调用写入方法的目标保留原值。旧模块的 `load(DataObject)` 和 `save()` 继续由默认实现接入服务端世界存档，原来的 `null` 仍表示保留旧值。
+
+| 选择 | 实际位置 |
+| --- | --- |
+| 服务端 `world()` | 主世界 `data/commandsystem_accounts.dat`，按账号 UUID 和完整存储键路径隔离 |
+| 服务端 `config("ui/counter.json")` | `config/command_system/storage/server/<账号 UUID>/ui/counter.json`，系统账号使用自己的 UUID |
+| 客户端 `config("ui/counter.json")` | `config/command_system/storage/client/player/ui/counter.json` 或 `client/system/ui/counter.json` |
+
+客户端玩家表只存本机设置，同一客户端换号后共用这些设置。依赖服务端账号的数据应由服务端保存。配置文件名由模块指定，同一张表内应分配不同的相对路径。路径以 `/` 分隔，不能使用绝对路径、上级目录或符号链接。文件格式由本端[文件读写器](../api/database/file/DataFileReader.java)按后缀选择，内置 JSON 是 UTF-8 对象。
+
+- 首次创建和释放后重建时，`load.run()` 只在本次同步 `init` 中有效，最多进入一次 `load(Reader)`。手动更新已加载的实例不重新读档。文件或快照缺失时返回 `Optional.empty()`，损坏时报告读取失败。只接收初值的模块仍可用单参数 `init`。
+- 读写入口只在对应回调内有效。服务端普通保存只采集空闲树。释放和正常退出时，按子到父依次调用 `save(Writer)` 和 `saveOnRelease()`。两端都会等待已受理的操作完成。切换客户端连接时，旧授权立即失效，新表首次读取等待旧表写完。
+- [StorageSlot](table/StorageSlot.java) 管理生命周期。[StorageIO](table/StorageIO.java) 收集一棵树的写入，[ConfigFiles](table/ConfigFiles.java) 负责配置目录和文件操作。模块回调失败时不发布本轮收集的数据。内置 JSON 逐文件替换，多个文件和世界存档之间没有跨文件事务。
+
+参见[注册存储和配置测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseConfigCheck.java)及[世界存档与关闭测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseStorageCheck.java)。
 
 ## 烘焙成品目录
 

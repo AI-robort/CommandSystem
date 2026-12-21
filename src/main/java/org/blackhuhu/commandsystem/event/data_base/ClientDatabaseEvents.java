@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.event.data_base;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Minecraft;
 import net.minecraft.network.Connection;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.EventPriority;
@@ -19,6 +20,8 @@ import org.blackhuhu.commandsystem.database.ClientManager;
 import org.blackhuhu.commandsystem.network.database.ClientSession;
 import org.blackhuhu.commandsystem.event.FileWatchEvents;
 
+import java.util.concurrent.CompletionException;
+
 /** 所有涉及客户端类的事件只在物理客户端加载。 */
 @EventBusSubscriber(modid = Commandsystem.MODID, value = Dist.CLIENT)
 final class ClientDatabaseEvents extends ClientManager.Lifecycle {
@@ -31,7 +34,7 @@ final class ClientDatabaseEvents extends ClientManager.Lifecycle {
     @SubscribeEvent(priority = EventPriority.LOW)
     private static void setup(FMLClientSetupEvent event) {
         event.enqueueWork(() -> {
-            startClient(DatabaseEvents.cacheDirectory(), FileWatchEvents.files(), FileWatchEvents.watcher());
+            startClient(DatabaseEvents.configDirectory(), FileWatchEvents.files(), FileWatchEvents.watcher());
             hud = graphics -> currentTask().ifPresent(task ->
                     graphics.drawString(Minecraft.getInstance().font, "烘焙 " + task, 6, 6, 0xFFFFFF));
         });
@@ -69,10 +72,16 @@ final class ClientDatabaseEvents extends ClientManager.Lifecycle {
 
     @SubscribeEvent(priority = EventPriority.HIGH)
     private static void stop(GameShuttingDownEvent event) {
-        if (session != null) session.close();
+        var current = session;
         session = null;
         connection = null;
         hud = null;
-        stopClient();
+        var game = Minecraft.getInstance();
+        try {
+            stopClient(current, game.isSameThread() ? game::managedBlock : null);
+        } catch (CompletionException failure) {
+            System.getLogger(ClientDatabaseEvents.class.getName()).log(System.Logger.Level.ERROR,
+                    "退出游戏时保存客户端配置失败", failure);
+        }
     }
 }

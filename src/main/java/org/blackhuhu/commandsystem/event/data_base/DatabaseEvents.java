@@ -19,8 +19,12 @@ import java.nio.file.Path;
 public final class DatabaseEvents {
     private DatabaseEvents() {}
 
+    public static Path configDirectory() {
+        return FMLPaths.CONFIGDIR.get().resolve("command_system");
+    }
+
     public static Path cacheDirectory() {
-        return FMLPaths.CONFIGDIR.get().resolve("command_system").resolve("cache");
+        return configDirectory().resolve("cache");
     }
 
     public record Payload(Part part) implements CustomPacketPayload {

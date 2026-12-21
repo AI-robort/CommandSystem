@@ -6,6 +6,7 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.SystemIdentity;
+import org.blackhuhu.commandsystem.database.server.AccountSavedData;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -29,6 +30,10 @@ public final class DatabaseServerCheck {
         UUID id = UUID.randomUUID();
         PlayerIdentity player = () -> id;
         test.assertTrue(server.createAccount(player), "创建账号失败");
+        var data = test.getLevel().getServer().overworld().getDataStorage();
+        var saved = data.computeIfAbsent(AccountSavedData.FACTORY, AccountSavedData.NAME);
+        data.save();
+        test.assertTrue(!saved.isDirty(), "账号绑定首次保存后应已置净");
         test.assertTrue(server.call(player, "test:warmup", null).getBridges().isEmpty(), "注册了客户端句柄");
         test.assertTrue(!server.getSystemAccount().has("commandsystem:gestures",
                 org.blackhuhu.commandsystem.api.database.storage.DataStorage.class), "注册了客户端存储");
@@ -44,9 +49,14 @@ public final class DatabaseServerCheck {
             test.assertTrue(baked.join().get("number").orElseThrow().toJava(Long.class) == 7L
                     && TestCounter.serverWarmups.get() == 1, "服务端烘焙结果或执行次数不符");
             test.assertTrue(result.join().get("number").orElseThrow().toJava(Long.class) == 1L, "写入后读取结果不符");
+            test.assertTrue(!saved.isDirty(), "本次检查需从账号索引未置脏的状态开始");
+            data.save();
+            test.assertTrue(WorldStorageCheck.value(saved, server.getAccountUuid(player), "test:counter") == 1,
+                    "世界保存没有采集已加载模块");
             try {
                 Files.writeString(Path.of(System.getProperty("commandsystem.databaseServerCheck")),
-                        "Unique server manager, client absent, COMMON prepare/write/read completed\nPASS\n");
+                        "Unique server manager, client absent, COMMON prepare/write/read completed\n"
+                                + "World save captured storage-only change with clean account index\nPASS\n");
             } catch (IOException failure) {
                 throw new UncheckedIOException(failure);
             }

@@ -15,6 +15,8 @@ import org.jetbrains.annotations.ApiStatus;
 
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** 客户端仅知道本地表和当前连接的玩家入口，不保存服务端账号 UUID。 */
@@ -25,22 +27,24 @@ public final class ClientManager extends DatabaseSide
     private volatile Binding player;
     private volatile CrossSideHandle connection;
 
-    private ClientManager(Path cache, DataFileReader files, FileWatchService watcher) {
-        super(Side.CLIENT, "system", cache, files, watcher);
+    private ClientManager(Path config, DataFileReader files, FileWatchService watcher) {
+        super(Side.CLIENT, "system", config, files, watcher);
         player = new Binding(newTable("player"), this);
     }
 
     /** 仅供客户端事件订阅类接线，不向业务调用方返回内部实例。 */
     @ApiStatus.Internal
     public abstract static class Lifecycle {
-        protected static void startClient(Path cache, DataFileReader files, FileWatchService watcher) {
-            start(cache, files, watcher);
+        protected static void startClient(Path config, DataFileReader files, FileWatchService watcher) {
+            start(config, files, watcher);
             current().baking.warmUp();
         }
 
         protected static Optional<String> currentTask() { return current().worker.current(); }
         protected static ClientSession connectClient(Consumer<Part> output) { return current().connect(output); }
-        protected static void stopClient() { stop(); }
+        protected static void stopClient(ClientSession session, Consumer<BooleanSupplier> pump) {
+            stop(session, pump);
+        }
     }
 
     /** 对外只返回用户定义的客户端接口。 */
@@ -55,16 +59,22 @@ public final class ClientManager extends DatabaseSide
     }
 
     /** 仅由逻辑客户端启动事件装配。 */
-    static synchronized void start(Path cache, DataFileReader files, FileWatchService watcher) {
+    static synchronized void start(Path config, DataFileReader files, FileWatchService watcher) {
         if (instance != null) throw new IllegalStateException("客户端数据库已启动");
-        instance = new ClientManager(cache, files, watcher);
+        instance = new ClientManager(config, files, watcher);
     }
 
     /** 停止发布当前实例，再释放本轮数据表和后台任务。 */
-    static synchronized void stop() {
+    static void stop() { stop(null, null); }
+
+    private static synchronized void stop(ClientSession session, Consumer<BooleanSupplier> pump) {
         var current = instance;
         instance = null;
-        if (current != null) current.close();
+        try {
+            if (session != null) session.close();
+        } finally {
+            if (current != null) current.close(pump);
+        }
     }
 
     @Override protected Binding localPlayer() { return player; }
@@ -83,23 +93,39 @@ public final class ClientManager extends DatabaseSide
 
     /** 换号及断线只使玩家数据失效，系统表独立存活。 */
     private synchronized void bind(CrossSideHandle endpoint) {
-        if (!system.valid()) return;
+        if (instance != this || !system.valid()) return;
         connection = null;
         var previous = player;
         previous.revoke();
         discardCache(previous.table());
-        release(previous.table());
-        player = new Binding(newTable("player"), this);
+        // 连接切换立即作废旧授权。下一张表第一次加载时才等旧表写完同一目录的配置。
+        var saved = previous.table().close().exceptionally(failure -> {
+            System.getLogger(ClientManager.class.getName()).log(System.Logger.Level.ERROR,
+                    "切换客户端账号时保存失败", failure);
+            return null;
+        });
+        player = new Binding(newTable("player", saved.toCompletableFuture()), this);
         connection = endpoint;
     }
 
-    @Override protected void close() {
+    @Override protected void close(Consumer<BooleanSupplier> pump) {
         synchronized (this) {
-            if (!player.valid()) return;
             connection = null;
-            player.revoke();
         }
-        release(player.table());
-        super.close();
+        var local = player.table();
+        var shared = system.table();
+        var drained = CompletableFuture.allOf(local.drain().toCompletableFuture(), shared.drain().toCompletableFuture());
+        try {
+            if (pump != null) pump.accept(drained::isDone);
+            drained.join();
+        } finally {
+            player.revoke();
+            system.revoke();
+            try {
+                CompletableFuture.allOf(local.close().toCompletableFuture(), shared.close().toCompletableFuture()).join();
+            } finally {
+                worker.close();
+            }
+        }
     }
 }

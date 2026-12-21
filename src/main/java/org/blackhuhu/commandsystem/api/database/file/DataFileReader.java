@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.F
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Optional;
 
 /**
  * 读取和写入分别按文件后缀注册和查找。后缀不带前导点，例如 {@code png}。
@@ -23,6 +24,12 @@ public interface DataFileReader {
      * 未找到读取函数或读取失败时，返回带错误码的 {@link DataObject}。
      */
     DataObject reader(Path file);
+
+    /**
+     * 供持久化读取使用。文件缺失时返回空，未注册格式或解析失败时抛出 IOException。
+     * 不登记监听，文件中的 errorCode 等业务字段保持原义。
+     */
+    Optional<DataObject> readIfPresent(Path file) throws IOException;
 
     /**
      * 先登记文件监听并关联脏标记，再按 {@link #reader(Path)} 的规则读取。

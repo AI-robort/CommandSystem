@@ -23,4 +23,11 @@ public final class TestCounterHandle {
             throw new AssertionError("游戏中调用了低版本的计数句柄");
         }
     }
+
+    @Version("1.0") @RegisterDataHandle("test:config")
+    public static final class Config {
+        static DataHandle getHandle(DataTable table, String key, DataObject request) {
+            return TestCounterHandle.getHandle(table, key, request);
+        }
+    }
 }

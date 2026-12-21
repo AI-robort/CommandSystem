@@ -8,11 +8,13 @@ import org.blackhuhu.commandsystem.event.FileWatchEvents;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -62,6 +64,20 @@ public final class DataFileReaderImpl implements DataFileReader {
     @Override
     public DataObject reader(Path file) {
         return reader(file, null);
+    }
+
+    @Override
+    public Optional<DataObject> readIfPresent(Path file) throws IOException {
+        Reader reader = readers.get(extension(file));
+        if (reader == null) throw new IOException("未注册文件读取器 " + file);
+        try {
+            var data = reader.read(file);
+            if (data == null) throw new IOException("文件读取器未返回数据 " + file);
+            return Optional.of(data);
+        } catch (NoSuchFileException | FileNotFoundException missing) {
+            if (Files.notExists(file)) return Optional.empty();
+            throw missing;
+        }
     }
 
     @Override
