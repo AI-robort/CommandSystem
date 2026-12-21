@@ -20,6 +20,7 @@ import org.blackhuhu.commandsystem.network.database.ServerSession;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletionException;
 
 /** 只在本端生命周期内装配账号管理器，按照实际连接转交分段。 */
 @EventBusSubscriber(modid = Commandsystem.MODID)
@@ -38,7 +39,7 @@ final class ServerDatabaseEvents extends ServerAccountManager.Lifecycle {
     private static void start(ServerStartingEvent event) {
         var server = event.getServer();
         var saved = server.overworld().getDataStorage().computeIfAbsent(AccountSavedData.FACTORY, AccountSavedData.NAME);
-        startServer(saved, DatabaseEvents.cacheDirectory(), FileWatchEvents.files(), FileWatchEvents.watcher(),
+        startServer(saved, DatabaseEvents.configDirectory(), FileWatchEvents.files(), FileWatchEvents.watcher(),
                 id -> server.execute(() -> {
                     var player = ONLINE.get(id);
                     if (player != null) player.session.bind();
@@ -76,6 +77,12 @@ final class ServerDatabaseEvents extends ServerAccountManager.Lifecycle {
     private static void stop(ServerStoppingEvent event) {
         ONLINE.values().forEach(player -> player.session.close());
         ONLINE.clear();
-        stopServer();
+        try {
+            stopServer(event.getServer()::managedBlock);
+        } catch (CompletionException failure) {
+            // 所有表已完成收尾。仍需让游戏保存其余账号与失败树的上一份有效快照。
+            System.getLogger(ServerDatabaseEvents.class.getName()).log(System.Logger.Level.ERROR,
+                    "部分存储未能完成关服保存，详情见各存储异常", failure);
+        }
     }
 }

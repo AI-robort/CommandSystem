@@ -21,6 +21,8 @@ import org.blackhuhu.commandsystem.database.server.AccountSavedData;
 import org.blackhuhu.commandsystem.register_list.FileCodecRegister;
 import org.blackhuhu.commandsystem.subsystem.DataBase.GestureHandle;
 import org.blackhuhu.commandsystem.subsystem.DataBase.GestureStorage;
+import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileReader;
+import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileWriter;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.file_reader_write.DataFileReaderImpl;
 
@@ -115,6 +117,7 @@ public final class DatabaseCheck {
                 "工厂和句柄必须各自登记顶层选版规则");
         RegistryScan.scan(VersionRegistrationCheck.read(Old.class, ProfileHandle.class, Profile.class,
                 UnversionedHandle.class, ServerHandle.class, GestureStorage.class, GestureHandle.class,
+                DatabaseConfigCheck.Options.class, DatabaseConfigCheck.Handle.class, JsonFileReader.class, JsonFileWriter.class,
                 BakeFileReader.class, BakeFileWriter.class, DatabaseBakeCheck.Baking.class,
                 DatabaseBakeCheck.Catalog.class, DatabaseBakeCheck.Personal.class, DatabaseBakeCheck.RuntimeData.class,
                 DatabaseBakeCheck.FileData.class, DatabaseNetworkCheck.Echo.class, DatabaseNetworkCheck.EchoHandle.class),
@@ -154,6 +157,8 @@ public final class DatabaseCheck {
         expectUnavailable(ServerAccountManager::getInstance);
         System.out.println("Database manager singleton lifecycle passed");
         check(saves.get() >= 3, "关闭保存所有已创建的实例");
+        DatabaseStorageCheck.run(files);
+        DatabaseConfigCheck.run(files);
         DatabaseBakeCheck.run(files);
         new DatabaseNetworkCheck().run(files, java.util.Arrays.asList(args).contains("timeout"));
         System.out.println("DatabaseCheck passed");
@@ -284,6 +289,16 @@ public final class DatabaseCheck {
             var declaration = contract.getMethod(method.getName(), method.getParameterTypes());
             check(method.getReturnType() == declaration.getReturnType()
                     && !java.lang.reflect.Modifier.isStatic(method.getModifiers()), "管理器公开了接口外方法 " + method);
+        }
+    }
+
+    static void awaitShutdownStart(Runnable current) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (true) {
+            try { current.run(); }
+            catch (IllegalStateException closed) { return; }
+            if (System.nanoTime() > deadline) throw new AssertionError("未开始关闭");
+            Thread.sleep(1);
         }
     }
 

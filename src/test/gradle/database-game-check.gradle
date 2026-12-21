@@ -10,7 +10,17 @@ allprojects {
             runtimeClasspath += sourceSets.main.runtimeClasspath
         }
         neoForge.mods.named(project.mod_id) { sourceSet(probe) }
-        def checkBakeFiles = { File directory, String side ->
+        def checkSavedFiles = { File directory, String side ->
+            def saved = new File(directory, 'storage-result.txt')
+            def expected = side == 'client' ? ['1', '2'] : ['1']
+            if (!saved.isFile() || saved.readLines('UTF-8') != expected)
+                throw new GradleException("Final world snapshots missing or incorrect: ${saved}")
+            logger.lifecycle('World shutdown writes verified {} {}', side, expected)
+            project.javaexec {
+                classpath = probe.runtimeClasspath
+                mainClass = 'org.blackhuhu.commandsystem.database.WorldStorageCheck'
+                args directory.absolutePath, side
+            }
             project.javaexec {
                 classpath = probe.runtimeClasspath
                 mainClass = 'org.blackhuhu.commandsystem.database.cache.BakeFileCheck'
@@ -35,7 +45,7 @@ allprojects {
             doLast {
                 if (!serverReport.isFile() || serverReport.readLines('UTF-8').last() != 'PASS')
                     throw new GradleException("Database server check failed ${serverReport}")
-                checkBakeFiles(server, 'server')
+                checkSavedFiles(server, 'server')
                 logger.lifecycle('Database server check passed {}', serverReport)
             }
         }
@@ -56,7 +66,7 @@ allprojects {
             doLast {
                 if (!report.isFile() || report.readLines('UTF-8').last() != 'PASS')
                     throw new GradleException("Database game check failed ${report}")
-                checkBakeFiles(game, 'client')
+                checkSavedFiles(game, 'client')
                 logger.lifecycle('Database game check passed {}', report)
             }
         }

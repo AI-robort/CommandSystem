@@ -13,7 +13,7 @@ import java.util.function.Supplier;
 
 /** 客户端和独立测试服务端共用的存储。每张表各自计数。 */
 @Version("1.0") @RegisterDatabase("test:counter")
-public final class TestCounter implements DataStorage {
+public class TestCounter implements DataStorage {
     static final AtomicInteger warmups = new AtomicInteger();
     static final AtomicInteger serverWarmups = new AtomicInteger();
     static final CompletableFuture<DataObject> slow = new CompletableFuture<>();
@@ -37,12 +37,31 @@ public final class TestCounter implements DataStorage {
         return CompletableFuture.completedFuture(value(7));
     }
 
-    @Override public void init(DataObject data) {}
+    @Override public void init(DataObject data, Runnable load) { load.run(); }
+    @Override public void load(Reader input) {
+        if (input.hasWorld()) input.world().ifPresent(this::restore);
+    }
+    @Override public void save(Writer output) {
+        if (output.hasWorld()) output.world(value(count));
+    }
+    void restore(DataObject data) { count = data.get("number").orElseThrow().toJava(Long.class); }
     @Override public void saveOnRelease() {}
     @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
     @Override public boolean release(String key) { return false; }
 
     static DataObject value(long number) {
         return new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("number", number));
+    }
+
+    /** 同样的计数操作，另一个注册类只用配置文件。 */
+    @Version("1.0") @RegisterDatabase("test:config")
+    public static final class Config extends TestCounter {
+        @Override public void load(Reader input) {
+            input.config("counters/value.json").ifPresent(this::restore);
+        }
+
+        @Override public void save(Writer output) {
+            output.config("counters/value.json", value(super.count));
+        }
     }
 }

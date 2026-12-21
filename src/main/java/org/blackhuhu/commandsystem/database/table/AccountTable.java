@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.database.table;
 
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.bridge.BridgeFactory;
+import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
@@ -11,11 +12,13 @@ import org.blackhuhu.commandsystem.database.bridge.StorageBridges;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.register_list.DatabaseRegistryImpl;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /** 表在整个账号生命周期内稳定，不存放当前玩家或本次请求的授权。 */
@@ -23,13 +26,21 @@ public final class AccountTable implements DataTable {
     private final DatabaseRegistryImpl registry;
     private final String scope;
     private final FileWatchService watcher;
+    private final ConfigFiles config;
+    private final CompletableFuture<Void> previousClose;
     private final Map<String, StorageSlot> roots = new ConcurrentHashMap<>();
     private volatile boolean active = true;
+    private volatile Map<List<String>, StorageSnapshot> snapshots;
+    private CompletableFuture<Void> drained;
+    private CompletionStage<Void> closing;
 
-    public AccountTable(DatabaseRegistryImpl registry, String scope, FileWatchService watcher) {
+    public AccountTable(DatabaseRegistryImpl registry, String scope, FileWatchService watcher,
+                        DataFileReader files, Path configDirectory, CompletableFuture<Void> previousClose) {
         this.registry = registry;
         this.scope = scope;
         this.watcher = watcher;
+        this.config = new ConfigFiles(configDirectory, files);
+        this.previousClose = previousClose;
     }
 
     public String scope() {
@@ -40,10 +51,40 @@ public final class AccountTable implements DataTable {
         return active;
     }
 
+    /** 仅服务端在新表发布之前绑定本账号的存档。未知及未加载的模块保留原始快照。 */
+    public synchronized void restore(Map<List<String>, StorageSnapshot> saved) {
+        if (snapshots != null || !roots.isEmpty() || drained != null) throw new IllegalStateException("只能装入新表");
+        snapshots = new ConcurrentHashMap<>(saved);
+    }
+
+    public void checkpoint() {
+        forEachRoot(StorageSlot::checkpoint);
+    }
+
+    public Map<List<String>, StorageSnapshot> snapshots() {
+        if (snapshots == null) return Map.of();
+        synchronized (snapshots) { return Map.copyOf(snapshots); }
+    }
+
+    /** 单棵树保存失败时继续处理其他根，最后一起上报。 */
+    private void forEachRoot(Consumer<StorageSlot> action) {
+        IllegalStateException failures = null;
+        for (var slot : roots.values()) {
+            try {
+                action.accept(slot);
+            } catch (RuntimeException failure) {
+                if (failures == null) failures = new IllegalStateException("保存账号数据失败 " + scope);
+                failures.addSuppressed(failure);
+            }
+        }
+        if (failures != null) throw failures;
+    }
+
     private synchronized StorageSlot root(String key) {
-        if (!active) throw new IllegalStateException("数据表已关闭");
+        if (drained != null) throw new IllegalStateException("数据表已关闭");
         if (key.isBlank()) throw new IllegalArgumentException("存储键为空");
-        return roots.computeIfAbsent(key, name -> new StorageSlot(() -> registry.get(name)));
+        return roots.computeIfAbsent(key, name -> new StorageSlot(name, new StorageIO(snapshots, config),
+                () -> previousClose.thenCompose(ignored -> registry.get(name))));
     }
 
     @Override public CompletionStage<DataStorage> getDataStorage(String key) {
@@ -97,12 +138,26 @@ public final class AccountTable implements DataTable {
     }
 
     @Override public void saveOnRelease() {
-        roots.values().forEach(StorageSlot::save);
+        forEachRoot(StorageSlot::save);
+    }
+
+    /** 停止接受新调用，已受理的写入仍须在原授权有效时完成提交。 */
+    public synchronized CompletionStage<Void> drain() {
+        if (drained == null) {
+            var pending = CompletableFuture.allOf(roots.values().stream().map(StorageSlot::drain)
+                    .toArray(CompletableFuture[]::new));
+            drained = CompletableFuture.allOf(previousClose, pending);
+        }
+        return drained.minimalCompletionStage();
     }
 
     public synchronized CompletionStage<Void> close() {
-        active = false;
-        return CompletableFuture.allOf(roots.values().stream().map(slot -> slot.close().toCompletableFuture())
-                .toArray(CompletableFuture[]::new));
+        if (closing == null) {
+            closing = drain().thenRun(() -> {
+                active = false;
+                forEachRoot(StorageSlot::finishClose);
+            });
+        }
+        return closing;
     }
 }

@@ -4,7 +4,9 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
@@ -19,6 +21,8 @@ import java.util.stream.Stream;
 /** 表中一个存储键的加载、占用和更新。读可并发，更新等已进入的操作完成，并拦住后来的操作。 */
 public final class StorageSlot {
     private final Object tree;
+    private final List<String> path;
+    private final StorageIO io;
     private final Supplier<CompletionStage<DataStorage>> factory;
     private final Map<String, StorageSlot> children = new ConcurrentHashMap<>();
     private final Set<CompletableFuture<Void>> calls = new HashSet<>();
@@ -29,12 +33,15 @@ public final class StorageSlot {
     private volatile DataStorage ready;
     private boolean closed;
 
-    StorageSlot(Supplier<CompletionStage<DataStorage>> factory) {
-        this(new Object(), factory);
+    StorageSlot(String key, StorageIO io, Supplier<CompletionStage<DataStorage>> factory) {
+        this(new Object(), List.of(key), io, factory);
     }
 
-    private StorageSlot(Object tree, Supplier<CompletionStage<DataStorage>> factory) {
+    private StorageSlot(Object tree, List<String> path, StorageIO io,
+                        Supplier<CompletionStage<DataStorage>> factory) {
         this.tree = tree;
+        this.path = path;
+        this.io = io;
         this.factory = factory;
     }
 
@@ -43,11 +50,18 @@ public final class StorageSlot {
     }
 
     public StorageSlot child(String key) {
-        return children.computeIfAbsent(key, name -> new StorageSlot(tree, () -> invoke(parent -> {
-            var create = parent.childFactory(name);
-            if (create == null) return CompletableFuture.failedFuture(new NoSuchElementException(name));
-            return CompletableFuture.<DataStorage>supplyAsync(create::get);
-        })));
+        synchronized (tree) {
+            if (closed) throw new IllegalStateException("数据表已关闭");
+            return children.computeIfAbsent(key, name -> {
+                var keys = new ArrayList<>(path);
+                keys.add(name);
+                return new StorageSlot(tree, List.copyOf(keys), io, () -> invoke(parent -> {
+                    var create = parent.childFactory(name);
+                    if (create == null) return CompletableFuture.failedFuture(new NoSuchElementException(name));
+                    return CompletableFuture.<DataStorage>supplyAsync(create::get);
+                }));
+            });
+        }
     }
 
     DataStorage instance() {
@@ -58,14 +72,39 @@ public final class StorageSlot {
         return Stream.concat(Stream.ofNullable(ready), children.values().stream().flatMap(StorageSlot::instances));
     }
 
+    /** 由模块在本次同步初始化中决定是否读档。回调最多执行一次。 */
+    private static final class InitialLoad implements Runnable, AutoCloseable {
+        private Thread owner = Thread.currentThread();
+        private Runnable action;
+
+        InitialLoad(Runnable action) { this.action = action; }
+
+        @Override public void run() {
+            if (Thread.currentThread() != owner) throw new IllegalStateException("读档只允许在本次 init 内执行");
+            var load = action;
+            action = null;
+            if (load != null) load.run();
+        }
+
+        @Override public void close() {
+            owner = null;
+            action = null;
+        }
+    }
+
+    private static void initialize(DataStorage storage, DataObject data, Runnable restore) {
+        try (var load = new InitialLoad(restore)) {
+            storage.init(data, load);
+        }
+    }
+
     private CompletionStage<DataStorage> load() {
         synchronized (tree) {
-            if (closed) return CompletableFuture.failedFuture(new IllegalStateException("数据表已关闭"));
             if (ready != null) return CompletableFuture.completedFuture(ready);
             if (loading == null || loading.isCompletedExceptionally()) {
-                DataObject snapshot = initial;
+                DataObject data = initial;
                 loading = factory.get().thenApplyAsync(storage -> {
-                    storage.init(snapshot);
+                    initialize(storage, data, () -> io.load(path, storage));
                     ready = storage;
                     return storage;
                 }).toCompletableFuture();
@@ -97,7 +136,7 @@ public final class StorageSlot {
             if (closed) return CompletableFuture.failedFuture(new IllegalStateException("数据表已关闭"));
             var previous = CompletableFuture.allOf(calls.toArray(CompletableFuture[]::new));
             var changed = CompletableFuture.allOf(previous, updates).thenRunAsync(() -> {
-                if (ready != null) ready.init(value);
+                if (ready != null) initialize(ready, value, null);
                 initial = value;
                 markDirty();
             });
@@ -111,10 +150,35 @@ public final class StorageSlot {
         children.values().forEach(StorageSlot::markDirty);
     }
 
+    /** 普通世界保存只采集空闲树，不与正在执行的异步操作争用同一实例。 */
+    void checkpoint() {
+        synchronized (tree) {
+            if (!closed && !busy()) saveTree(false);
+        }
+    }
+
+    private void collect(StorageIO.Batch next, boolean releasing) {
+        for (var child : children.values()) child.collect(next, releasing);
+        if (ready == null) return;
+        try {
+            next.save(path, ready);
+            if (releasing) ready.saveOnRelease();
+        } catch (RuntimeException failure) {
+            throw new IllegalStateException("保存数据失败 " + path, failure);
+        }
+    }
+
+    private void saveTree(boolean releasing) {
+        var next = io.beginSave();
+        collect(next, releasing);
+        next.commit();
+    }
+
     void save() {
-        children.values().forEach(StorageSlot::save);
-        DataStorage storage = ready;
-        if (storage != null) storage.saveOnRelease();
+        synchronized (tree) {
+            if (busy()) throw new IllegalStateException("存储仍在使用 " + path);
+            saveTree(true);
+        }
     }
 
     private boolean busy() {
@@ -131,25 +195,27 @@ public final class StorageSlot {
         synchronized (tree) {
             if (closed || ready == null || busy()) return false;
             // 全部保存成功才丢弃实例。保留键、初值和已签发的未绑定方法。
-            save();
+            saveTree(true);
             reset();
         }
         markDirty();
         return true;
     }
 
-    CompletionStage<Void> close() {
-        CompletableFuture<Void> drained;
+    CompletableFuture<Void> drain() {
         synchronized (tree) {
             closed = true;
-            drained = CompletableFuture.allOf(calls.toArray(CompletableFuture[]::new));
+            var pending = new ArrayList<>(calls);
+            pending.add(updates);
+            for (var child : children.values()) pending.add(child.drain());
+            return CompletableFuture.allOf(pending.toArray(CompletableFuture[]::new));
         }
-        var descendants = children.values().stream().map(child -> child.close().toCompletableFuture())
-                .toArray(CompletableFuture[]::new);
-        return CompletableFuture.allOf(drained, updates, CompletableFuture.allOf(descendants)).thenRun(() -> {
-            if (ready != null) ready.saveOnRelease();
-            ready = null;
-            loading = null;
-        });
+    }
+
+    void finishClose() {
+        synchronized (tree) {
+            saveTree(true);
+            reset();
+        }
     }
 }

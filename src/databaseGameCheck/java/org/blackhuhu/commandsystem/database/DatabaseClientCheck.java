@@ -28,9 +28,11 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /** 仅在专用开发客户端加载。两次进入同一个新世界，按帧推进，不阻塞游戏线程。 */
 @EventBusSubscriber(modid = Commandsystem.MODID, value = Dist.CLIENT)
@@ -98,7 +100,7 @@ public final class DatabaseClientCheck {
                                 .value().createWorldDimensions(), game.screen);
                 return;
             }
-            if (step == 6) {
+            if (step == 7) {
                 if (game.getSingleplayerServer() != null || game.level != null) return;
                 try {
                     ServerAccountManager.getInstance();
@@ -106,19 +108,19 @@ public final class DatabaseClientCheck {
                 } catch (IllegalStateException expected) {
                     log("SERVER manager unavailable between worlds");
                 }
-                step = 7;
+                step = 8;
                 game.createWorldOpenFlows().openWorld(WORLD, () -> failure = new AssertionError("未能打开测试世界"));
                 return;
             }
             if (game.level == null || game.player == null || game.screen != null || frames < 5) return;
             var client = ClientManager.getInstance();
             if (client != firstClient) throw new AssertionError("切换世界时客户端管理器被替换");
-            if (step == 1 || step == 7) {
+            if (step == 1 || step == 8) {
                 if (serverBake == null || !serverBake.isDone()) return;
                 if (serverBake.join().get("number").orElseThrow().toJava(Long.class) != 7L
                         || TestCounter.serverWarmups.get() != 1)
                     throw new AssertionError("内置服务端烘焙结果错误或重进世界后重复计算");
-                if (step == 7) log("BAKE server result 7 restored after world reload without recomputing");
+                if (step == 8) log("BAKE server result 7 restored after world reload without recomputing");
                 handle = client.remote().getHandle("test:counter", null);
                 if (handle.getBridges().isEmpty()) return;
                 result = handle.get("read", null).toCompletableFuture();
@@ -150,23 +152,55 @@ public final class DatabaseClientCheck {
                 case 5 -> {
                     if (number != 0) throw new AssertionError("客户端与服务端使用了相同实例");
                     log("LOCAL independent table, remote refresh clean");
-                    serverBake = null;
+                    result = client.call("test:config", null).get("add", null).toCompletableFuture();
                     step = 6;
+                }
+                case 6 -> {
+                    if (number != 1) throw new AssertionError("客户端配置初次写入失败");
+                    serverBake = null;
+                    step = 7;
                     game.level.disconnect();
                     game.disconnect(new TitleScreen());
                     game.setScreen(new TitleScreen());
                 }
-                case 8 -> {
-                    if (number != 0 || logins != 2 || TestCounter.warmups.get() != 1)
-                        throw new AssertionError("重进世界后会话或系统账号不符合预期");
+                case 9 -> {
+                    if (number != 1 || logins != 2 || TestCounter.warmups.get() != 1)
+                        throw new AssertionError("重进世界后玩家存储、会话或系统账号不符合预期");
+                    log("STORAGE player counter restored from world data = " + number);
+                    result = client.call("test:config", null).get("read", null).toCompletableFuture();
+                    step = 10;
+                }
+                case 10 -> {
+                    if (number != 1) throw new AssertionError("新连接未恢复上次会话的客户端配置");
+                    log("CONFIG client counter restored from JSON = " + number);
                     log("MANAGERS same client, new server and fresh remote session after world reload");
-                    finish(game, "PASS");
+                    closeWithPendingWrite(game);
                 }
             }
         } catch (Throwable error) {
             error.printStackTrace();
             finish(game, "FAIL step " + step + " " + error);
         }
+    }
+
+    private static void closeWithPendingWrite(Minecraft game) {
+        var client = ClientManager.getInstance();
+        client.registerHandle("test:exit", (table, key, request) -> {
+            var target = table.bridges("test:config", TestCounter.Config.class);
+            return table.handle(Map.of("last", target.write((counter, input) -> {
+                var commit = new CompletableFuture<Supplier<DataObject>>();
+                game.tell(() -> counter.add(input).thenAccept(commit::complete));
+                return commit.orTimeout(10, TimeUnit.SECONDS);
+            }, () -> true, ignored -> true)));
+        });
+        var pending = client.call("test:exit", null).get("last", null).toCompletableFuture();
+        if (pending.isDone()) throw new AssertionError("退出前任务不应已经完成");
+        step = -1;
+        game.stop();
+        if (!pending.isDone() || pending.join().get("number").orElseThrow().toJava(Long.class) != 2L)
+            throw new AssertionError("客户端退出未执行最后一个主线程提交");
+        log("CONFIG client shutdown completed a queued main-thread write = 2");
+        log("PASS");
     }
 
     private static void finish(Minecraft game, String message) {

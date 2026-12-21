@@ -21,11 +21,16 @@ import org.blackhuhu.commandsystem.util.Side;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** 绑定与表分开管理。断线和换号撤销本次授权，销毁账号才移除表。 */
@@ -38,20 +43,24 @@ public final class ServerAccountManager extends DatabaseSide
     private final Map<UUID, AccountTable> tables = new HashMap<>();
     private final Map<UUID, UUID> players = new HashMap<>();
     private final Map<UUID, Binding> active = new HashMap<>();
+    private final Set<CompletableFuture<Void>> retiring = ConcurrentHashMap.newKeySet();
+    private volatile boolean closing;
     private Consumer<UUID> changed = id -> {};
 
-    private ServerAccountManager(AccountSavedData saved, Path cache, DataFileReader files, FileWatchService watcher) {
-        super(Side.SERVER, saved.snapshot().system().toString(), cache, files, watcher);
+    private ServerAccountManager(AccountSavedData saved, Path config, DataFileReader files, FileWatchService watcher) {
+        super(Side.SERVER, saved.snapshot().system().toString(), config, files, watcher);
         this.saved = saved;
+        system.table().restore(saved.modules(saved.snapshot().system()));
         Load();
+        saved.beforeSave(this::save);
     }
 
     /** 仅供服务端事件订阅类接线，账号表和绑定始终由管理器持有。 */
     @ApiStatus.Internal
     public abstract static class Lifecycle {
-        protected static void startServer(AccountSavedData saved, Path cache, DataFileReader files,
+        protected static void startServer(AccountSavedData saved, Path config, DataFileReader files,
                                           FileWatchService watcher, Consumer<UUID> changed) {
-            start(saved, cache, files, watcher);
+            start(saved, config, files, watcher);
             current().onBindingChanged(changed);
             current().baking.warmUp();
         }
@@ -62,7 +71,7 @@ public final class ServerAccountManager extends DatabaseSide
 
         protected static void loginPlayer(UUID player) { current().login(player); }
         protected static void disconnectPlayer(UUID player) { current().disconnect(player); }
-        protected static void stopServer() { stop(); }
+        protected static void stopServer(Consumer<BooleanSupplier> pump) { stop(pump); }
     }
 
     /** 对外只返回用户定义的服务端账号接口。 */
@@ -77,16 +86,18 @@ public final class ServerAccountManager extends DatabaseSide
     }
 
     /** 仅由逻辑服务端启动事件装配。 */
-    static synchronized void start(AccountSavedData saved, Path cache, DataFileReader files, FileWatchService watcher) {
+    static synchronized void start(AccountSavedData saved, Path config, DataFileReader files, FileWatchService watcher) {
         if (instance != null) throw new IllegalStateException("服务端数据库已启动");
-        instance = new ServerAccountManager(saved, cache, files, watcher);
+        instance = new ServerAccountManager(saved, config, files, watcher);
     }
 
     /** 停止发布当前实例，再释放本轮数据表和后台任务。 */
-    static synchronized void stop() {
+    static void stop() { stop(null); }
+
+    private static synchronized void stop(Consumer<BooleanSupplier> pump) {
         var current = instance;
         instance = null;
-        if (current != null) current.close();
+        if (current != null) current.close(pump);
     }
 
     SystemBaker baking() { return baking; }
@@ -102,25 +113,58 @@ public final class ServerAccountManager extends DatabaseSide
 
     /** 从本存档恢复账号及玩家绑定，原先签发的桥失效。 */
     @Override public synchronized void Load() {
-        if (!system.valid()) throw new IllegalStateException("数据库已关闭");
+        if (closing || !system.valid()) throw new IllegalStateException("数据库已关闭");
         var state = saved.snapshot();
         active.values().forEach(Binding::revoke);
         active.clear();
         tables.entrySet().removeIf(entry -> {
             if (state.accounts().contains(entry.getKey())) return false;
-            release(entry.getValue());
+            retire(entry.getValue());
             return true;
         });
-        state.accounts().forEach(id -> tables.computeIfAbsent(id, key -> newTable(key.toString())));
+        state.accounts().forEach(id -> tables.computeIfAbsent(id, this::createTable));
         players.clear();
         players.putAll(state.players());
         players.forEach((id, account) -> active.put(id, new Binding(tables.get(account), this)));
         players.keySet().forEach(changed);
     }
 
-    /** 保存账号和玩家绑定至主世界数据。 */
-    @Override public synchronized void save() {
-        if (system.valid()) saved.store(tables.keySet(), players);
+    private AccountTable createTable(UUID id) {
+        var table = newTable(id.toString());
+        table.restore(saved.modules(id));
+        return table;
+    }
+
+    /** 世界自动保存与手动保存共用。切号只更新绑定，不触发所有账号的业务保存。 */
+    @Override public void save() {
+        Map<UUID, AccountTable> current;
+        synchronized (this) {
+            if (closing || !system.valid()) return;
+            saved.store(tables.keySet(), players);
+            current = allTables();
+        }
+        // 业务模块在账号锁外生成快照，交付时再检查原表是否仍然存在。
+        IllegalStateException failures = null;
+        for (var entry : current.entrySet()) {
+            var table = entry.getValue();
+            try {
+                table.checkpoint();
+            } catch (RuntimeException failure) {
+                if (failures == null) failures = new IllegalStateException("部分数据保存失败，保留上次有效快照");
+                failures.addSuppressed(failure);
+            }
+            synchronized (this) {
+                if (!closing && (table == system.table() || tables.get(entry.getKey()) == table))
+                    saved.storeModules(entry.getKey(), table.snapshots());
+            }
+        }
+        if (failures != null) throw failures;
+    }
+
+    private Map<UUID, AccountTable> allTables() {
+        var all = new HashMap<>(tables);
+        all.put(saved.snapshot().system(), system.table());
+        return all;
     }
 
     /** @throws NoSuchElementException 玩家没有有效的账号绑定 */
@@ -141,9 +185,9 @@ public final class ServerAccountManager extends DatabaseSide
     /** 为尚未绑定账号的玩家创建账号。 */
     @Override public synchronized boolean createAccount(PlayerIdentity identity) {
         UUID player = player(identity);
-        if (!system.valid() || player == null || players.containsKey(player)) return false;
+        if (closing || !system.valid() || player == null || players.containsKey(player)) return false;
         UUID id = UUID.randomUUID();
-        tables.put(id, newTable(id.toString()));
+        tables.put(id, createTable(id));
         bind(player, id);
         return true;
     }
@@ -151,7 +195,7 @@ public final class ServerAccountManager extends DatabaseSide
     /** 将玩家绑定至已有玩家账号。系统账号不能绑定给玩家。 */
     @Override public synchronized boolean setAccount(PlayerIdentity identity, UUID id) {
         UUID player = player(identity);
-        if (player == null || !tables.containsKey(id)) return false;
+        if (closing || player == null || !tables.containsKey(id)) return false;
         if (!id.equals(players.get(player)) || !active.containsKey(player)) bind(player, id);
         return true;
     }
@@ -160,12 +204,13 @@ public final class ServerAccountManager extends DatabaseSide
         disconnect(player);
         players.put(player, id);
         active.put(player, new Binding(tables.get(id), this));
-        save();
+        saved.store(tables.keySet(), players);
         changed.accept(player);
     }
 
     /** 连接层传入实际玩家 UUID。已有账号只恢复授权，初次登录创建独立账号。 */
     synchronized void login(UUID player) {
+        if (closing) return;
         UUID id = players.get(player);
         if (id == null) createAccount(() -> player);
         else bind(player, id);
@@ -177,6 +222,7 @@ public final class ServerAccountManager extends DatabaseSide
     }
 
     synchronized boolean destroy(UUID id) {
+        if (closing) return false;
         var table = tables.remove(id);
         if (table == null) return false;
         var affected = players.entrySet().stream().filter(entry -> id.equals(entry.getValue()))
@@ -185,11 +231,21 @@ public final class ServerAccountManager extends DatabaseSide
             disconnect(player);
             players.remove(player);
         }
-        save();
+        saved.store(tables.keySet(), players);
         discardCache(table);
-        release(table);
+        retire(table);
         affected.forEach(changed);
         return true;
+    }
+
+    /** 销毁的账号不再写回存档，关服时仍要等已经开始的释放工作结束。 */
+    private void retire(AccountTable table) {
+        var end = table.close().toCompletableFuture();
+        retiring.add(end);
+        end.whenComplete((ignored, failure) -> {
+            retiring.remove(end);
+            if (failure != null) LOG.log(System.Logger.Level.ERROR, "销毁账号时释放失败", failure);
+        });
     }
 
     private static UUID player(PlayerIdentity identity) {
@@ -211,23 +267,43 @@ public final class ServerAccountManager extends DatabaseSide
      * 身份、绑定或键无效，或申请被拒绝时，返回带错误码且不含桥的句柄。
      */
     @Override public DataHandle call(CallIdentity identity, String key, DataObject data) {
+        if (closing) return IssuedHandle.rejected("NO_BINDING");
         if (identity instanceof PlayerIdentity playerIdentity) return playerEntry(playerIdentity).getHandle(key, data);
         if (identity instanceof CallIdentity.SystemIdentity) return registry.issue(system, key, data);
         return IssuedHandle.rejected("NO_IDENTITY");
     }
 
-    @Override protected void close() {
-        Map<UUID, AccountTable> closing;
+    @Override protected void close(Consumer<BooleanSupplier> pump) {
+        Map<UUID, AccountTable> all;
         synchronized (this) {
-            if (!system.valid()) return;
-            save();
-            system.revoke();
-            active.values().forEach(Binding::revoke);
-            active.clear();
-            closing = Map.copyOf(tables);
-            tables.clear();
+            if (closing) return;
+            closing = true;
+            saved.beforeSave(null);
+            saved.store(tables.keySet(), players);
+            all = allTables();
         }
-        closing.values().forEach(DatabaseSide::release);
-        super.close();
+        // 不能持有账号锁等待。已经完成异步准备的写入还要在 Binding.commit 中复核并提交。
+        var pending = new ArrayList<>(retiring);
+        all.values().forEach(table -> pending.add(table.drain().toCompletableFuture()));
+        var drained = CompletableFuture.allOf(pending.toArray(CompletableFuture[]::new));
+        try {
+            if (pump != null) pump.accept(drained::isDone);
+            drained.join();
+        } finally {
+            synchronized (this) {
+                system.revoke();
+                active.values().forEach(Binding::revoke);
+                active.clear();
+                tables.clear();
+            }
+            try {
+                CompletableFuture.allOf(all.entrySet().stream()
+                        .map(entry -> entry.getValue().close().whenComplete((ignored, failure) ->
+                                saved.storeModules(entry.getKey(), entry.getValue().snapshots())).toCompletableFuture())
+                        .toArray(CompletableFuture[]::new)).join();
+            } finally {
+                worker.close();
+            }
+        }
     }
 }
