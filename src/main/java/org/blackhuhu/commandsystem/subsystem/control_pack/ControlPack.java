@@ -1,6 +1,8 @@
 package org.blackhuhu.commandsystem.subsystem.control_pack;
 
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.database.storage.StorageContext;
+import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.ConfigWriter;
@@ -29,7 +31,7 @@ public final class ControlPack implements FileModule, DataStorage.Parent, Config
     static final String SELECTION = "controlPackKey";
     private PackIndex index;
     private ClientPacks client;
-    private volatile String selected;
+    private DataNode node;
 
     @Override public void create(ConfigWriter writer) {
         PackDefaults.prepare(writer);
@@ -40,17 +42,13 @@ public final class ControlPack implements FileModule, DataStorage.Parent, Config
         if (index.side() == Side.CLIENT) client = new ClientPacks(table);
     }
 
-    @Override public void init(DataObject data, Runnable load) {
+    @Override public void init(StorageContext context) {
         index.initialize();
-        if (client == null) load.run();
+        node = context.node();
     }
 
-    @Override public void load(Reader input) {
-        selected = input.world().map(data -> PackBuild.text(data, SELECTION)).orElse(null);
-    }
-
-    @Override public void save(Writer output) {
-        if (output.hasWorld() && selected != null) output.world(selection(selected));
+    private String selected() {
+        return node.get().map(data -> PackBuild.text(data, SELECTION)).orElse(null);
     }
 
     private static DataObject selection(String key) {
@@ -59,7 +57,7 @@ public final class ControlPack implements FileModule, DataStorage.Parent, Config
     }
 
     CompletionStage<DataObject> current(DirtyMarkTransfer dirty) {
-        return client == null ? CompletableFuture.completedFuture(selection(selected)) : client.current(dirty);
+        return client == null ? CompletableFuture.completedFuture(selection(selected())) : client.current(dirty);
     }
 
     CompletionStage<Supplier<DataObject>> select(DataObject input) {
@@ -69,14 +67,15 @@ public final class ControlPack implements FileModule, DataStorage.Parent, Config
             var candidate = index.get(key, null);
             return () -> {
                 if (candidate == null) return IssuedHandle.error("PACK_NOT_FOUND");
-                selected = candidate.key();
-                return selection(selected);
+                var choice = selection(candidate.key());
+                node.put(choice);
+                return choice;
             };
         });
     }
 
     CompletionStage<DataObject> read(String feature, DirtyMarkTransfer dirty) {
-        if (client == null) return read(selected, Side.SERVER, feature, dirty);
+        if (client == null) return read(selected(), Side.SERVER, feature, dirty);
         return current(dirty).thenCompose(choice -> {
             if (IssuedHandle.failed(choice)) return CompletableFuture.completedFuture(choice);
             String key = PackBuild.text(choice, SELECTION);
@@ -91,7 +90,7 @@ public final class ControlPack implements FileModule, DataStorage.Parent, Config
     }
 
     CompletionStage<DataObject> readClient(String feature, DirtyMarkTransfer dirty) {
-        return client == null ? read(selected, Side.CLIENT, feature, dirty) : read(feature, dirty);
+        return client == null ? read(selected(), Side.CLIENT, feature, dirty) : read(feature, dirty);
     }
 
     private CompletionStage<DataObject> read(String key, Side side, String feature, DirtyMarkTransfer dirty) {
@@ -104,7 +103,7 @@ public final class ControlPack implements FileModule, DataStorage.Parent, Config
 
     /** root_file 的本地文件接口仅能表示已选目录包。资源和跨端快照经专用读取桥交付。 */
     @Override public Optional<File> resolve(String request) {
-        String key = client == null ? selected : client.knownSelection();
+        String key = client == null ? selected() : client.knownSelection();
         if (key == null) return Optional.empty();
         var build = index.get(key, null);
         if (build == null || !(build.source() instanceof LocalPackSource local)) return Optional.empty();

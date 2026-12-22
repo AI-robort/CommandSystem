@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.database.table;
 
+import org.blackhuhu.commandsystem.api.Context;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.bridge.BridgeFactory;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
@@ -38,7 +39,7 @@ public final class AccountTable implements DataTable {
     private final CompletableFuture<Void> previousClose;
     private final Map<String, StorageSlot> roots = new ConcurrentHashMap<>();
     private volatile boolean active = true;
-    private volatile Map<List<String>, StorageSnapshot> snapshots;
+    private final SnapshotTree snapshots = new SnapshotTree();
     private CompletableFuture<Void> drained;
     private CompletionStage<Void> closing;
 
@@ -55,7 +56,7 @@ public final class AccountTable implements DataTable {
 
     /** 服务端表的存储范围即账号 UUID。客户端只有本地作用域，不接收服务端账号。 */
     @Override public UUID getAccount() {
-        return snapshots == null ? null : UUID.fromString(scope);
+        return snapshots.hasWorld() ? UUID.fromString(scope) : null;
     }
 
     public boolean active() {
@@ -69,8 +70,8 @@ public final class AccountTable implements DataTable {
 
     /** 仅服务端在新表发布之前绑定本账号的存档。未知及未加载的模块保留原始快照。 */
     public synchronized void restore(Map<List<String>, StorageSnapshot> saved) {
-        if (snapshots != null || !roots.isEmpty() || drained != null) throw new IllegalStateException("只能装入新表");
-        snapshots = new ConcurrentHashMap<>(saved);
+        if (snapshots.hasWorld() || !roots.isEmpty() || drained != null) throw new IllegalStateException("只能装入新表");
+        snapshots.restore(saved);
     }
 
     public void checkpoint() {
@@ -78,8 +79,7 @@ public final class AccountTable implements DataTable {
     }
 
     public Map<List<String>, StorageSnapshot> snapshots() {
-        if (snapshots == null) return Map.of();
-        synchronized (snapshots) { return Map.copyOf(snapshots); }
+        return snapshots.checkpoint();
     }
 
     /** 单棵树保存失败时继续处理其他根，最后一起上报。 */
@@ -135,8 +135,8 @@ public final class AccountTable implements DataTable {
     }
 
     /** 表的初始化快照按直属存储键分组。单项更新也可直接使用 update。 */
-    @Override public void init(DataObject data) {
-        data.values().forEach((key, value) -> update(key, value.toJava(DataObject.class)).toCompletableFuture().join());
+    @Override public void init(Context context) {
+        context.data().values().forEach((key, value) -> update(key, value.toJava(DataObject.class)).toCompletableFuture().join());
     }
 
     @Override public void markDirty(String key) {
@@ -198,7 +198,11 @@ public final class AccountTable implements DataTable {
             if (closing == null) {
                 closing = done.thenRun(() -> {
                     active = false;
-                    forEachRoot(StorageSlot::finishClose);
+                    try {
+                        forEachRoot(StorageSlot::finishClose);
+                    } finally {
+                        snapshots.close();
+                    }
                 });
             }
             return closing;

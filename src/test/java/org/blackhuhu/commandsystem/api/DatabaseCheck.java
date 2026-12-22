@@ -165,6 +165,7 @@ public final class DatabaseCheck {
         System.out.println("Database manager singleton lifecycle passed");
         check(saves.get() >= 3, "关闭保存所有已创建的实例");
         DatabaseStorageCheck.run(files);
+        StorageContextCheck.run(files);
         DatabaseStartupCheck.run(files);
         DatabaseStopCheck.run(files);
         DatabaseStopTimeoutCheck.run(files);

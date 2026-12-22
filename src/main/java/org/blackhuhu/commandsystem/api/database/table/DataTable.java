@@ -37,6 +37,9 @@ public interface DataTable extends Module {
     /** 等待本项在途调用结束后再次初始化。未加载时只记录最新初值。 */
     CompletionStage<Void> update(String storageKey, DataObject data);
 
+    /** 兼容直接传入按存储键分组的初值。 */
+    default void init(DataObject data) { init(() -> data); }
+
     /** 外部业务提交变更后通知本项及下属项的读取桥。 */
     void markDirty(String storageKey);
 

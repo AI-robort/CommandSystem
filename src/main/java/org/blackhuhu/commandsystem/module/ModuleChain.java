@@ -1,8 +1,9 @@
 package org.blackhuhu.commandsystem.module;
 
+import org.blackhuhu.commandsystem.api.Context;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.ModuleHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.Module;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.ModuleHandle;
 
 import java.util.Collection;
 import java.util.List;
@@ -28,6 +29,7 @@ public abstract class ModuleChain {
     }
 
     protected final void initialize(DataObject data) { handle.init(data); }
+    protected final void initialize(Context context) { handle.init(context); }
 
     protected final <T> CompletionStage<T> invokeChain(Function<Module, CompletionStage<T>> operation) {
         return parent == null ? enter(operation) : parent.invokeChain(ignored -> enter(operation));

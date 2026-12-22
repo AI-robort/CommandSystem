@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.database.server;
 
 import org.blackhuhu.commandsystem.api.database.registry.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.storage.StartupPlan;
+import org.blackhuhu.commandsystem.api.database.storage.StorageContext;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
@@ -34,8 +35,8 @@ public final class StartupPlanStorage implements StartupPlan {
         return List.copyOf(requests);
     }
 
-    @Override public void init(DataObject data, Runnable load) {
-        load.run();
+    @Override public void init(StorageContext context) {
+        context.load();
     }
 
     @Override public synchronized void load(DataObject data) {

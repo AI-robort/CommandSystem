@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /** 表提供的两种读写能力。每个节点的世界数据按完整键路径隔离，配置文件由模块命名。 */
-record StorageIO(Map<List<String>, StorageSnapshot> world, ConfigFiles files) {
+record StorageIO(SnapshotTree tree, ConfigFiles files) {
     /** 读写入口只在模块的同步回调期间有效。 */
     private abstract static class Access implements AutoCloseable {
         private Thread owner = Thread.currentThread();
@@ -28,7 +28,7 @@ record StorageIO(Map<List<String>, StorageSnapshot> world, ConfigFiles files) {
             return io;
         }
 
-        public final boolean hasWorld() { return io().world != null; }
+        public final boolean hasWorld() { return io().tree.hasWorld(); }
 
         @Override public void close() {
             owner = null;
@@ -47,7 +47,7 @@ record StorageIO(Map<List<String>, StorageSnapshot> world, ConfigFiles files) {
 
         @Override public Optional<DataObject> world() {
             if (!hasWorld()) throw new IllegalStateException("客户端不能读取世界存档");
-            return Optional.ofNullable(io().world.get(path)).map(StorageSnapshot::restore);
+            return Optional.ofNullable(io().tree.read(path)).map(StorageSnapshot::restore);
         }
 
         @Override public Optional<DataObject> config(String file) {
@@ -70,9 +70,7 @@ record StorageIO(Map<List<String>, StorageSnapshot> world, ConfigFiles files) {
 
         void commit() {
             configs.forEach(files::write);
-            if (!snapshots.isEmpty()) {
-                synchronized (world) { world.putAll(snapshots); }
-            }
+            if (!snapshots.isEmpty()) tree.saveLegacy(snapshots);
         }
     }
 

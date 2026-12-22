@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.database.table;
 
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.Module;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 
 import java.util.ArrayList;
@@ -48,6 +49,7 @@ public final class StorageSlot {
     private CompletableFuture<DataStorage> loading;
     private DataObject initial = new org.blackhuhu.commandsystem.util.data_object.DataObject();
     private volatile DataStorage ready;
+    private volatile SnapshotTree.Access access;
     private volatile boolean closed;
     private volatile boolean timedOut;
 
@@ -99,29 +101,15 @@ public final class StorageSlot {
         return Stream.concat(Stream.ofNullable(ready), children.values().stream().flatMap(StorageSlot::instances));
     }
 
-    /** 由模块在本次同步初始化中决定是否读档。回调最多执行一次。 */
-    private static final class InitialLoad implements Runnable, AutoCloseable {
-        private Thread owner = Thread.currentThread();
-        private Runnable action;
-
-        InitialLoad(Runnable action) { this.action = action; }
-
-        @Override public void run() {
-            if (Thread.currentThread() != owner) throw new IllegalStateException("读档只允许在本次 init 内执行");
-            var load = action;
-            action = null;
-            if (load != null) load.run();
-        }
-
-        @Override public void close() {
-            owner = null;
-            action = null;
-        }
-    }
-
-    private static void initialize(DataStorage storage, DataObject data, Runnable restore) {
-        try (var load = new InitialLoad(restore)) {
-            storage.init(data, load);
+    /** 从通用 Module 入口分派，允许覆盖 init(Context) 或采用 DataStorage 的兼容重载。 */
+    private void initialize(Module storage, SnapshotTree.Access binding, DataObject data, Runnable restore) {
+        binding.beginInit();
+        boolean success = false;
+        try (var context = new StorageContextImpl(data, binding.node(), restore)) {
+            storage.init(context);
+            success = true;
+        } finally {
+            binding.endInit(success);
         }
     }
 
@@ -131,11 +119,18 @@ public final class StorageSlot {
             if (loading == null || loading.isCompletedExceptionally()) {
                 DataObject data = initial;
                 loading = factory.get().thenApplyAsync(storage -> {
-                    if (storage instanceof DataStorage.Parent parent)
-                        parent.attach(table, key -> releaseChild(parent, key));
-                    initialize(storage, data, () -> io.load(path, storage));
-                    ready = storage;
-                    return storage;
+                    var binding = io.tree().bind(path);
+                    access = binding;
+                    try {
+                        if (storage instanceof DataStorage.Parent parent)
+                            parent.attach(table, key -> releaseChild(parent, key));
+                        initialize(storage, binding, data, () -> io.load(path, storage));
+                        ready = storage;
+                        return storage;
+                    } catch (RuntimeException | Error failure) {
+                        binding.revoke(true);
+                        throw failure;
+                    }
                 }).toCompletableFuture();
             }
             return loading;
@@ -191,7 +186,7 @@ public final class StorageSlot {
                 return tree.releasing.thenCompose(unused -> update(value)).minimalCompletionStage();
             var previous = idle();
             var changed = CompletableFuture.allOf(previous, updates).thenRunAsync(() -> {
-                if (ready != null) initialize(ready, value, null);
+                if (ready != null) initialize(ready, access, value, null);
                 initial = value;
                 markDirty();
             });
@@ -244,6 +239,8 @@ public final class StorageSlot {
 
     private void reset() {
         children.values().forEach(StorageSlot::reset);
+        if (access != null) access.revoke(false);
+        access = null;
         ready = null;
         loading = null;
         stopping = null;
@@ -321,10 +318,12 @@ public final class StorageSlot {
 
     private CompletableFuture<Void> stopAfter(StorageShutdown shutdown) {
         if (stopping == null) {
+            if (timedOut && access != null) access.pauseWrites(false);
             var settled = shutdown.stop(() -> ready, dispatched(), CompletableFuture.allOf(idle(), updates));
             stopping = settled.handle((result, failure) -> {
                 if (failure != null) throw new IllegalStateException("停止存储失败 " + path, failure);
                 timedOut = result == StorageShutdown.Result.TIMED_OUT;
+                if (timedOut && access != null) access.pauseWrites(true);
                 if (timedOut) LOG.log(System.Logger.Level.WARNING, "存储停止超时，本轮上限 "
                         + StorageShutdown.TIMEOUT_SECONDS + " 秒，跳过本次保存，保留已有快照 " + table.scope() + " / " + path);
                 return null;
@@ -336,9 +335,15 @@ public final class StorageSlot {
     void finishClose() {
         synchronized (tree) {
             // 数据表已等完所有树。失败树不能用尚不稳定的数据覆盖最后一次成功快照。
-            drained.join();
-            saveTree(true);
-            reset();
+            try {
+                drained.join();
+                saveTree(true);
+            } catch (RuntimeException failure) {
+                io.tree().discard(path);
+                throw failure;
+            } finally {
+                reset();
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.api.zzz_read_only_interface.module;
 
+import org.blackhuhu.commandsystem.api.Context;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 
 /**
@@ -29,7 +30,7 @@ public interface Module {
      *
      * @param data 上级提供的初始化数据快照，无需额外数据时传入空快照
      */
-    void init(DataObject data);
+    void init(Context data);
 
     /**
      * 检查版本选择后保留的注册类，无需构造或初始化子模块，也不发起跨端请求。

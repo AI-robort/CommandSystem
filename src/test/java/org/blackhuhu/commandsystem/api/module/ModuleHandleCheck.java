@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.api.module;
 
+import org.blackhuhu.commandsystem.api.Context;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.data.codec.DataCodecRegistry;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.Module;
@@ -27,18 +28,21 @@ public final class ModuleHandleCheck {
 
     private static class Probe implements Module {
         private DataObject data;
+        private Context received;
         private int initCalls;
         private int saves;
         private boolean rejectSave;
 
         private Probe() { constructions.incrementAndGet(); }
 
-        @Override public void init(DataObject data) {
+        @Override public void init(Context context) {
+            var data = context.data();
             initCalls++;
             if (data.get("name").isPresent() && data.get("name").orElseThrow().toJava(String.class).equals("fail")) {
                 throw new IllegalArgumentException("拒绝初始化");
             }
             this.data = data;
+            received = context;
         }
 
         @Override public void saveOnRelease() {
@@ -69,6 +73,7 @@ public final class ModuleHandleCheck {
         }
 
         Probe a = concurrentFirstUse(handle);
+        check(a.received.data() == a.data, "默认上下文多次取值应返回同一份初值");
         check(a.data.values().isEmpty() && constructions.get() == 1 && a.initCalls == 1,
                 "并发首次访问只构造一次，并用空快照初始化一次");
         var pending = new CompletableFuture<String>();
@@ -106,17 +111,38 @@ public final class ModuleHandleCheck {
         retry.init(first);
         check(retry.get().data == first && constructions.get() == 4, "更新快照后使用全新实例重试");
         updateInitData(first, second, failed);
+        typedContext(first, second, failed);
         chain(first, second, failed);
         System.out.println("ModuleHandleCheck passed");
+    }
+
+    private record NamedContext(DataObject data, String name) implements Context {}
+
+    private static void typedContext(DataObject first, DataObject second, DataObject failed) {
+        var handle = new ModuleHandle<>(Probe.class);
+        var initial = new NamedContext(first, "initial");
+        var update = new NamedContext(second, "update");
+        handle.init(initial);
+        var probe = handle.get();
+        check(probe.received == initial && probe.initCalls == 1, "首次使用丢失自定义上下文");
+        handle.init(update);
+        check(probe.received == update && probe.data == second && initial.data() == first, "刷新未传递完整上下文");
+        try {
+            handle.init(new NamedContext(failed, "failed"));
+            throw new AssertionError("错误上下文刷新应失败");
+        } catch (IllegalStateException expected) {
+            check(probe.received == update, "失败刷新替换了原上下文");
+        }
+        check(handle.release() && handle.get().received == update, "重建必须使用上次成功的自定义上下文");
     }
 
     private static final class Level extends Probe {
         static final List<String> events = new ArrayList<>();
         private String name;
 
-        @Override public void init(DataObject data) {
-            super.init(data);
-            name = data.get("name").orElseThrow().toJava(String.class);
+        @Override public void init(Context context) {
+            super.init(context);
+            name = context.data().get("name").orElseThrow().toJava(String.class);
             events.add("init " + name);
         }
 

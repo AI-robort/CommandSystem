@@ -69,7 +69,24 @@ final class OverviewHandle {
 
 ## 模块选择存储位置
 
-每个 [DataStorage](../api/database/storage/DataStorage.java) 在 `init` 里决定是否读档，继承 [StoragePersistence](../api/database/storage/StoragePersistence.java) 的 `load` 和 `save` 决定读写位置和字段。下属存储也能单独选择。注册工厂和签发句柄的方式保持不变。
+每个 [DataStorage](../api/database/storage/DataStorage.java) 都可覆盖 `init(StorageContext context)`。表会在首次初始化前绑定当前注册路径的 [DataNode](../api/database/table/DataNode.java)。`context.data()` 提供业务参数，`context.node()` 只允许访问本节点及其子树。
+
+```java
+private DataNode node;
+
+@Override public void init(StorageContext context) {
+    node = context.node();
+}
+
+// 业务变更通过授权复核后，只提交这一个子节点
+void publish(String key, DataObject snapshot) {
+    node.put(key, snapshot);
+}
+```
+
+节点在内存中保留独立快照，`get()` 按需解码为副本。`child(key)` 取得受限子节点，`childKeys()` 列出有快照的分支，`remove(key)` 删除分支并撤销旧入口。初始化期间的变更在成功后统一发布。释放后旧节点不可复用。服务端随世界保存，客户端节点只在当前表内有效。参见 [StorageContextCheck](../../../../../../test/java/org/blackhuhu/commandsystem/api/StorageContextCheck.java)。
+
+需要自定义读档或配置文件的模块仍可使用 [StoragePersistence](../api/database/storage/StoragePersistence.java)。`context.load()` 只允许在当前同步初始化期间调用，旧的 `init(DataObject, Runnable)` 与 `init(DataObject)` 实现仍受支持。一个节点的数据建议只选一种提交方式。
 
 下面的模块在服务端使用世界存档，在客户端使用本地 JSON。初值里的 `restore` 是示例自行约定的开关。`count` 是模块自己的 `long` 字段。
 
@@ -103,7 +120,7 @@ final class OverviewHandle {
 客户端玩家表只存本机设置，同一客户端换号后共用这些设置。依赖服务端账号的数据应由服务端保存。配置文件名由模块指定，同一张表内应分配不同的相对路径。路径以 `/` 分隔，不能使用绝对路径、上级目录或符号链接。文件格式由本端[文件读写器](../api/database/file/DataFileReader.java)按后缀选择，内置 JSON 是 UTF-8 对象。
 
 - 首次创建和释放后重建时，`load.run()` 只在本次同步 `init` 中有效，最多进入一次 `load(Reader)`。手动更新已加载的实例不重新读档。文件或快照缺失时返回 `Optional.empty()`，损坏时报告读取失败。只接收初值的模块仍可用单参数 `init`。
-- 读写入口只在对应回调内有效。服务端普通保存只采集空闲树。释放和正常退出时，已停稳的节点按子到父依次调用 `save(Writer)` 和 `saveOnRelease()`。切换客户端连接时，旧授权立即失效，新表首次读取等待旧表完成保存或超时回退。
+- `Reader`、`Writer` 只在对应回调内有效。服务端普通保存只对空闲树执行采集回调，已经通过节点提交的快照在树忙碌时也能保存。释放和正常退出时，已停稳的节点按子到父依次调用 `save(Writer)` 和 `saveOnRelease()`。切换客户端连接时，旧授权立即失效，新表首次读取等待旧表完成保存或超时回退。
 - [StorageSlot](table/StorageSlot.java) 管理生命周期。[StorageIO](table/StorageIO.java) 收集一棵树的写入，[ConfigFiles](table/ConfigFiles.java) 负责配置目录和文件操作。模块回调失败时不发布本轮收集的数据。内置 JSON 逐文件替换，多个文件和世界存档之间没有跨文件事务。
 
 参见[注册存储和配置测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseConfigCheck.java)及[世界存档与关闭测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseStorageCheck.java)。

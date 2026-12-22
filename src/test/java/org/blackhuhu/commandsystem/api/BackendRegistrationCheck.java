@@ -50,7 +50,7 @@ final class BackendRegistrationCheck {
         static int constructed;
         static boolean saveFails = true;
         Retry() { constructed++; }
-        @Override public void init(DataObject data) {
+        @Override public void init(Context context) {
             if (constructed == 1) throw new IllegalStateException("first init");
         }
         @Override public void saveOnRelease() {

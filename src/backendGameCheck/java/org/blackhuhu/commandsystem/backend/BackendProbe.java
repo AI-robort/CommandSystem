@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.backend;
 
+import org.blackhuhu.commandsystem.api.Context;
 import org.blackhuhu.commandsystem.api.backend.CommandFrame;
 import org.blackhuhu.commandsystem.api.backend.RegisterBackend;
 import org.blackhuhu.commandsystem.api.backend.RegisterCommand;
@@ -19,7 +20,7 @@ import java.util.concurrent.CompletionStage;
 abstract class BackendProbe implements BackendMethod {
     static final SystemIdentity SYSTEM = new SystemIdentity() {};
     boolean ready;
-    @Override public void init(DataObject data) { ready = true; }
+    @Override public void init(Context context) { ready = true; }
     @Override public void saveOnRelease() { ready = false; }
     @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
     @Override public boolean release(String key) { return false; }

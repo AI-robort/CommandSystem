@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.api.database.storage;
 
+import org.blackhuhu.commandsystem.api.Context;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.Module;
@@ -14,8 +15,19 @@ public interface DataStorage extends Module, StoragePersistence, StorageLifecycl
         void attach(DataTable table, Predicate<String> releaseChild);
     }
 
+    /** 模块统一入口。由数据表装配的实例会收到提供节点的 StorageContext。 */
+    @Override default void init(Context context) {
+        if (context instanceof StorageContext storage) init(storage);
+        else init(context.data());
+    }
+
+    /** 新存储可直接覆盖此入口。旧存储按原有重载逐级转交，只执行一次。 */
+    default void init(StorageContext context) {
+        init(context.data(), context::load);
+    }
+
     /** 只需要初值或手动更新的模块可继续覆盖此方法。 */
-    @Override default void init(DataObject data) {}
+    default void init(DataObject data) {}
 
     /**
      * 数据表在首次创建、释放后重建和手动更新时调用。默认只交付初值。
