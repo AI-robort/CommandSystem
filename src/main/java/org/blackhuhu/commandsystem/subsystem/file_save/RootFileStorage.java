@@ -51,5 +51,4 @@ public final class RootFileStorage implements DataStorage.Parent, FileRegistry {
         return releaseChild.test(key);
     }
 
-    @Override public void saveOnRelease() {}
 }

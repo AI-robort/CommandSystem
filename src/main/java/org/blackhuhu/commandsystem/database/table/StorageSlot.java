@@ -38,7 +38,6 @@ public final class StorageSlot {
     private final Tree tree;
     private final AccountTable table;
     private final List<String> path;
-    private final StorageIO io;
     private final Supplier<CompletionStage<DataStorage>> factory;
     private final Map<String, StorageSlot> children = new ConcurrentHashMap<>();
     private final LinkedHashSet<Call> calls = new LinkedHashSet<>();
@@ -53,16 +52,15 @@ public final class StorageSlot {
     private volatile boolean closed;
     private volatile boolean timedOut;
 
-    StorageSlot(AccountTable table, String key, StorageIO io, Supplier<CompletionStage<DataStorage>> factory) {
-        this(table, new Tree(), List.of(key), io, factory);
+    StorageSlot(AccountTable table, String key, Supplier<CompletionStage<DataStorage>> factory) {
+        this(table, new Tree(), List.of(key), factory);
     }
 
-    private StorageSlot(AccountTable table, Tree tree, List<String> path, StorageIO io,
+    private StorageSlot(AccountTable table, Tree tree, List<String> path,
                         Supplier<CompletionStage<DataStorage>> factory) {
         this.table = table;
         this.tree = tree;
         this.path = path;
-        this.io = io;
         this.factory = factory;
     }
 
@@ -79,7 +77,7 @@ public final class StorageSlot {
             return children.computeIfAbsent(key, name -> {
                 var keys = new ArrayList<>(path);
                 keys.add(name);
-                return new StorageSlot(table, tree, List.copyOf(keys), io, () -> invoke(parent -> {
+                return new StorageSlot(table, tree, List.copyOf(keys), () -> invoke(parent -> {
                     var create = parent.childFactory(name);
                     if (create == null) return CompletableFuture.failedFuture(new NoSuchElementException(name));
                     return CompletableFuture.<DataStorage>supplyAsync(create::get);
@@ -102,11 +100,11 @@ public final class StorageSlot {
     }
 
     /** 从通用 Module 入口分派，允许覆盖 init(Context) 或采用 DataStorage 的兼容重载。 */
-    private void initialize(Module storage, SnapshotTree.Access binding, DataObject data, Runnable restore) {
+    private static void initialize(DataStorage storage, SnapshotTree.Access binding, DataObject data, boolean first) {
         binding.beginInit();
         boolean success = false;
-        try (var context = new StorageContextImpl(data, binding.node(), restore)) {
-            storage.init(context);
+        try (var context = new StorageContextImpl(data, binding.node(), first ? storage : null)) {
+            ((Module) storage).init(context);
             success = true;
         } finally {
             binding.endInit(success);
@@ -119,12 +117,12 @@ public final class StorageSlot {
             if (loading == null || loading.isCompletedExceptionally()) {
                 DataObject data = initial;
                 loading = factory.get().thenApplyAsync(storage -> {
-                    var binding = io.tree().bind(path);
+                    var binding = table.bind(path);
                     access = binding;
                     try {
                         if (storage instanceof DataStorage.Parent parent)
                             parent.attach(table, key -> releaseChild(parent, key));
-                        initialize(storage, binding, data, () -> io.load(path, storage));
+                        initialize(storage, binding, data, true);
                         ready = storage;
                         return storage;
                     } catch (RuntimeException | Error failure) {
@@ -186,7 +184,7 @@ public final class StorageSlot {
                 return tree.releasing.thenCompose(unused -> update(value)).minimalCompletionStage();
             var previous = idle();
             var changed = CompletableFuture.allOf(previous, updates).thenRunAsync(() -> {
-                if (ready != null) initialize(ready, access, value, null);
+                if (ready != null) initialize(ready, access, value, false);
                 initial = value;
                 markDirty();
             });
@@ -198,38 +196,6 @@ public final class StorageSlot {
     public void markDirty() {
         changes.changed();
         children.values().forEach(StorageSlot::markDirty);
-    }
-
-    /** 普通世界保存只采集空闲树，不与正在执行的异步操作争用同一实例。 */
-    void checkpoint() {
-        synchronized (tree) {
-            if (!closed && !busy()) saveTree(false);
-        }
-    }
-
-    private void collect(StorageIO.Batch next, boolean releasing) {
-        for (var child : children.values()) child.collect(next, releasing);
-        // 只跳过未停稳的节点。未写入的路径自然保留上次快照及已有配置文件。
-        if (ready == null || timedOut) return;
-        try {
-            next.save(path, ready);
-            if (releasing) ready.saveOnRelease();
-        } catch (RuntimeException failure) {
-            throw new IllegalStateException("保存数据失败 " + path, failure);
-        }
-    }
-
-    private void saveTree(boolean releasing) {
-        var next = io.beginSave();
-        collect(next, releasing);
-        next.commit();
-    }
-
-    void save() {
-        synchronized (tree) {
-            if (closed || busy()) throw new IllegalStateException("存储仍在使用或已关闭 " + path);
-            saveTree(true);
-        }
     }
 
     private boolean busy() {
@@ -257,23 +223,26 @@ public final class StorageSlot {
         synchronized (tree) {
             if (!ownerValid.getAsBoolean() || closed || ready == null || busy()) return false;
             tree.releasing = released;
+            table.beginRelease(path);
             prepareRelease(shutdown, pending);
         }
         try {
-            table.awaitRelease(shutdown.begin(pending));
+            try {
+                table.awaitRelease(shutdown.begin(pending));
+            } catch (RuntimeException failure) {
+                table.discard(path);
+                throw failure;
+            }
+            table.flushFiles(path);
             synchronized (tree) {
-                if (hasTimeout()) {
-                    // 同一子树还有任务未停稳，不能丢弃实例。正常节点照常提交快照。
-                    saveTree(false);
-                    return false;
-                }
-                saveTree(true);
+                if (hasTimeout()) return false;
                 reset();
             }
             markDirty();
             return true;
         } finally {
             synchronized (tree) {
+                table.endRelease(path);
                 tree.releasing = null;
                 if (!closed && ready != null) clearStops();
             }
@@ -325,7 +294,7 @@ public final class StorageSlot {
                 timedOut = result == StorageShutdown.Result.TIMED_OUT;
                 if (timedOut && access != null) access.pauseWrites(true);
                 if (timedOut) LOG.log(System.Logger.Level.WARNING, "存储停止超时，本轮上限 "
-                        + StorageShutdown.TIMEOUT_SECONDS + " 秒，跳过本次保存，保留已有快照 " + table.scope() + " / " + path);
+                        + StorageShutdown.TIMEOUT_SECONDS + " 秒，放弃未保存的变更，保留已有快照 " + table.scope() + " / " + path);
                 return null;
             });
         }
@@ -337,9 +306,8 @@ public final class StorageSlot {
             // 数据表已等完所有树。失败树不能用尚不稳定的数据覆盖最后一次成功快照。
             try {
                 drained.join();
-                saveTree(true);
             } catch (RuntimeException failure) {
-                io.tree().discard(path);
+                table.discard(path);
                 throw failure;
             } finally {
                 reset();

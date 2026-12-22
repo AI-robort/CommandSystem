@@ -13,11 +13,20 @@ public interface DataNode {
     /** 本层键。 */
     String key();
 
+    /** 仅服务端节点绑定世界存档。 */
+    boolean hasWorld();
+
     /** 读取自身快照的独立副本，尚未提交时返回空。 */
     Optional<DataObject> get();
 
     /** 仅替换自己的快照。数据必须可编码，失败时保留旧值。服务端随账号存档，客户端限本表生命周期。 */
     void put(DataObject data);
+
+    /** 优先取本节点未落盘的配置，缺少时读取本表配置目录下的相对文件。 */
+    Optional<DataObject> getConfig(String file);
+
+    /** 提交配置快照。相同文件只保留本节点最后一次提交，由表在保存、释放或关闭时统一写入。 */
+    void putConfig(String file, DataObject data);
 
     /** 取得直属子节点。仅定位，不加载业务实例，也不会生成存档记录。 */
     DataNode child(String key);

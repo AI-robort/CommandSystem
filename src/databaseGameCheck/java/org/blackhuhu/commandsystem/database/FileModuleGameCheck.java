@@ -88,7 +88,6 @@ public class FileModuleGameCheck implements FileModule, Config {
 
     @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
     @Override public boolean release(String key) { return false; }
-    @Override public void saveOnRelease() {}
 
     static CompletableFuture<Void> client() {
         var db = ClientManager.getInstance();

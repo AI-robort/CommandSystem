@@ -8,7 +8,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.Module;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
-/** 账号表管理存储实例。持久化、运行任务和通用模块分别遵循各自的接口。 */
+/** 账号表管理实例和已提交的节点快照。存储负责业务、按需读档和运行任务。 */
 public interface DataStorage extends Module, StoragePersistence, StorageLifecycle {
     /** 需要管理直属存储的父节点在首次 init 前取得所属表和本节点的释放入口。 */
     interface Parent extends DataStorage {
@@ -38,6 +38,9 @@ public interface DataStorage extends Module, StoragePersistence, StorageLifecycl
     default void init(DataObject data, Runnable load) {
         init(data);
     }
+
+    /** 满足通用 Module 契约。数据库不调用此方法，最终快照在 stop 完成前提交。 */
+    @Override default void saveOnRelease() {}
 
     /** 在本实例初始化成功后查找直属工厂。没有对应下级时返回 null。 */
     default Supplier<? extends DataStorage> childFactory(String key) {

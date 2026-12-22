@@ -3,6 +3,8 @@ package org.blackhuhu.commandsystem.api;
 import net.minecraft.nbt.CompoundTag;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.database.storage.StorageContext;
+import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.database.ClientFixture;
 import org.blackhuhu.commandsystem.database.ClientManager;
@@ -32,9 +34,8 @@ final class DatabaseStopTimeoutCheck {
         final String config;
         Map<String, Task> children = Map.of();
         boolean blockBeforeReturn;
-        volatile int saves;
-        volatile boolean released;
-        volatile long value = 1;
+        DataNode node;
+        @Override public void init(StorageContext context) { node = context.node(); }
 
         Task(String config) { this.config = config; }
 
@@ -44,18 +45,21 @@ final class DatabaseStopTimeoutCheck {
             return returned;
         }
 
-        @Override public void save(Writer output) {
-            saves++;
+        void change(long value) {
             var data = object("value", value);
-            if (output.hasWorld()) output.world(data);
-            output.config(config, data);
+            if (node.hasWorld()) node.put(data);
+            node.putConfig(config, data);
+        }
+
+        boolean released() {
+            try { node.key(); return false; }
+            catch (IllegalStateException expired) { return true; }
         }
 
         @Override public Supplier<? extends DataStorage> childFactory(String key) {
             return children.containsKey(key) ? () -> children.get(key) : null;
         }
 
-        @Override public void saveOnRelease() { released = true; }
         @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
         @Override public boolean release(String key) { return false; }
     }
@@ -113,17 +117,20 @@ final class DatabaseStopTimeoutCheck {
             await(db.getPlayerAccount().getDataStorage("session"));
             await(system.bridges("parent", Task.class).child("slow", Task.class)
                     .wrap((s, d) -> CompletableFuture.completedFuture(d), () -> true).prepare());
-            session.value = slow.value = 99;
-            parent.value = 2;
+            session.change(99);
+            slow.change(99);
+            parent.change(2);
             var release = CompletableFuture.supplyAsync(() -> system.release("parent"));
             ClientFixture.connect(ignored -> {}).close();
             db.registerFactory("session", () -> next);
             var freshTable = db.getPlayerAccount().getDataStorage("session");
             await(session.entered);
             await(slow.entered);
-            check(!await(release) && !parent.released && !slow.released, "timed-out release discarded running tree");
+            system.saveOnRelease();
+            check(value(files.reader(oldChildFile)) == 1, "ongoing stop leaked a tentative configuration");
+            check(!await(release) && !parent.released() && !slow.released(), "timed-out release discarded running tree");
             check(value(files.reader(dir.resolve("system/parent.json"))) == 2, "healthy parent config skipped");
-            check(await(freshTable) == next && session.saves == 0, "client switch blocked on old task");
+            check(await(freshTable) == next && session.released(), "client switch blocked on old task");
             session.returned.complete(null);
             slow.returned.complete(null);
             system.saveOnRelease();
@@ -171,14 +178,15 @@ final class DatabaseStopTimeoutCheck {
         await(system.getDataStorage("blocked"));
         await(system.getDataStorage("busy"));
         await(server.getDataTable(owner).getDataStorage("player"));
+        for (var item : List.of(parent, normal, other, onPlayer, slow, early, blocked, busy)) item.change(1);
         server.save();
         await(system.getDataStorage("fresh"));
 
         for (var item : List.of(parent, normal, other, onPlayer, busy)) {
-            item.value = 2;
+            item.change(2);
             item.returned.complete(null);
         }
-        for (var item : List.of(blocked, slow, fresh, early)) item.value = 99;
+        for (var item : List.of(blocked, slow, fresh, early)) item.change(99);
         early.returned.completeExceptionally(new TimeoutException("module timeout"));
         var hangingRead = new CompletableFuture<DataObject>();
         var waiting = system.bridges("busy", Task.class).wrap((s, d) -> hangingRead, () -> true).call(null);
@@ -195,10 +203,12 @@ final class DatabaseStopTimeoutCheck {
             for (var item : List.of(parent, normal, other, onPlayer, blocked, slow, fresh, busy))
                 check(item.entered.isDone(), "missing stop notification " + item.config);
             check(!slow.returned.isDone() && !blocked.returned.isDone(), "changed module-owned futures");
-            check(!slow.released && !blocked.released && !busy.released && !fresh.released,
-                    "release callback invoked on unstable state");
-            check(parent.released && normal.released && other.released && onPlayer.released, "healthy modules skipped");
-            check(slow.saves == 1 && blocked.saves == 1 && busy.saves == 1 && fresh.saves == 0, "late save invoked");
+            for (var item : List.of(parent, normal, other, onPlayer, slow, early, blocked, fresh, busy))
+                check(item.released(), "closed node still usable " + item.config);
+            try {
+                slow.change(999L);
+                throw new AssertionError("late submission accepted after timeout");
+            } catch (IllegalStateException expected) {}
             check(!saved.modules(id).containsKey(List.of("fresh")) &&
                     Files.notExists(root.resolve("storage/server").resolve(id.toString()).resolve(fresh.config)),
                     "timeout created a snapshot without a previous value");

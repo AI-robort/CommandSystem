@@ -49,6 +49,7 @@ final class StorageContextCheck {
             var input = ctx.data();
             if (input.get("fail").isPresent()) {
                 node.put(object("n", 100L));
+                node.putConfig("rejected.json", object("n", 100L));
                 node.remove("a");
                 failedNode = node;
                 throw new IllegalArgumentException("initialization failed");
@@ -65,7 +66,6 @@ final class StorageContextCheck {
         }
         @Override public void load(Reader reader) { loads++; }
         @Override public Supplier<? extends DataStorage> childFactory(String key) { return Store::new; }
-        @Override public void saveOnRelease() {}
         @Override public boolean release(String key) { return false; }
         @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
 
@@ -157,6 +157,7 @@ final class StorageContextCheck {
 
             expectFailure(table.update(KEY, object("fail", true)));
             check(value(root) == 9 && value(a) == 7, "失败刷新不应提交初始化期间的变更或撤销原节点");
+            check(root.getConfig("rejected.json").isEmpty(), "失败刷新发布了配置");
             var failure = new Store();
             server.registerFactory("failed", () -> failure);
             await(table.update("failed", object("fail", true)));
@@ -231,8 +232,44 @@ final class StorageContextCheck {
         } finally {
             ClientFixture.stop();
         }
+        checkpointDuringRelease(files);
         failedStop(files);
         System.out.println("StorageContextCheck passed: typed init, node isolation, independent save, rollback and reload");
+    }
+
+    private static void checkpointDuringRelease(DataFileReader files) throws Exception {
+        var saved = new AccountSavedData();
+        var entered = new CompletableFuture<Void>();
+        var stopped = new CompletableFuture<Void>();
+        ServerFixture.start(saved, Files.createTempDirectory("context-release-"), files, null);
+        try {
+            var db = ServerAccountManager.getInstance();
+            db.registerFactory(KEY, () -> new Store() {
+                @Override public CompletionStage<Void> stop() {
+                    node.put(object("n", 99L));
+                    entered.complete(null);
+                    return stopped;
+                }
+            });
+            db.registerFactory("peer", Store::new);
+            var table = db.getSystemAccount();
+            var root = get(table).node;
+            root.put(object("n", 7L));
+            db.save();
+            var release = CompletableFuture.supplyAsync(() -> table.release(KEY));
+            await(entered);
+            ((Store) await(table.getDataStorage("peer"))).node.put(object("n", 12L));
+            db.save();
+            var stable = saved.modules(table.getAccount());
+            check(stable.containsKey(List.of("peer")), "释放中的树阻塞了正常节点保存");
+            check(SnapshotCodec.decode(stable.get(List.of(KEY)).bytes()).get("n").orElseThrow()
+                    .toJava(Long.class) == 7, "停止过程中提前提交了未停稳的节点");
+            stopped.completeExceptionally(new TimeoutException("release timeout"));
+            check(!await(release) && value(root) == 7, "手动释放超时没有回到原快照");
+        } finally {
+            stopped.complete(null);
+            ServerFixture.stop();
+        }
     }
 
     private static void failedStop(DataFileReader files) throws Exception {

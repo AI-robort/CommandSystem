@@ -56,14 +56,10 @@ public final class DatabaseClientCheck {
         @Override public CompletableFuture<Void> stop() {
             var done = new CompletableFuture<Void>();
             Minecraft.getInstance().tell(() -> {
-                stopped++;
+                node.putConfig("stop.json", value(++stopped));
                 done.complete(null);
             });
             return done.orTimeout(5, TimeUnit.SECONDS);
-        }
-
-        @Override public void save(Writer output) {
-            output.config("stop.json", value(stopped));
         }
     }
     private static int frames;

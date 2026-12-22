@@ -94,9 +94,9 @@ public final class WorldStorageCheck {
             var load = db.getSystemAccount().getDataStorage(STUCK).toCompletableFuture();
             server.managedBlock(load::isDone);
             var stuck = (TestCounter) load.join();
-            stuck.restore(TestCounter.value(37));
+            stuck.change(37);
             db.save();
-            stuck.restore(TestCounter.value(99));
+            stuck.change(99);
         }
         db.registerFactory(KEY, TestCounter::new);
         db.registerHandle(KEY, (table, key, request) -> {

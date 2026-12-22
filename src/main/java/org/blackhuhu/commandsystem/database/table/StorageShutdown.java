@@ -24,7 +24,7 @@ final class StorageShutdown {
     CompletableFuture<Void> begin(List<CompletableFuture<Void>> pending) {
         var batch = CompletableFuture.allOf(pending.toArray(CompletableFuture[]::new));
         if (!batch.isDone()) TIMER.execute(() -> {
-            // 到期通知独立于可能被 stop 占满的虚拟线程，保存回调也不能阻塞 JDK 公共计时器。
+            // 到期通知独立于可能被 stop 占满的虚拟线程，表的收尾写盘也不能阻塞 JDK 公共计时器。
             if (!batch.isDone()) Thread.ofPlatform().daemon(true).name("CommandSystem-StopTimeout")
                     .start(() -> deadline.complete(Result.TIMED_OUT));
         });

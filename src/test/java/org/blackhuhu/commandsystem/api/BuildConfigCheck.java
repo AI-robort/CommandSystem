@@ -54,7 +54,6 @@ final class BuildConfigCheck {
         @Override public void create(ConfigWriter writer) { throw new AssertionError("落选 Config 被调用"); }
         @Override public void init(DataObject data) { throw new AssertionError("配置阶段触发了账号初始化"); }
         @Override public Optional<File> resolve(String path) { return Optional.empty(); }
-        @Override public void saveOnRelease() {}
         @Override public boolean release(String key) { return false; }
         @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
     }

@@ -15,6 +15,7 @@ import org.blackhuhu.commandsystem.database.ClientManager;
 import org.blackhuhu.commandsystem.database.ServerAccountManager;
 import org.blackhuhu.commandsystem.database.ServerFixture;
 import org.blackhuhu.commandsystem.database.server.AccountSavedData;
+import org.blackhuhu.commandsystem.util.data_object.codec.SnapshotCodec;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,7 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import static org.blackhuhu.commandsystem.api.DatabaseCheck.*;
@@ -32,12 +33,9 @@ import static org.blackhuhu.commandsystem.api.DatabaseCheck.*;
 final class DatabaseConfigCheck {
     private static final String KEY = "test:options";
     private static final String FILE = "ui/theme.json";
-    private static final List<String> order = new CopyOnWriteArrayList<>();
 
     @Version("1") @RegisterDatabase(KEY)
     static final class Options extends DatabaseStorageCheck.Store {
-        boolean fail;
-
         Options() { super("root"); }
 
         @Override public void load(Reader input) {
@@ -46,11 +44,9 @@ final class DatabaseConfigCheck {
             saved.ifPresent(data -> value = number(data));
         }
 
-        @Override public void save(Writer output) {
-            order.add("root");
-            if (output.hasWorld()) output.world(object("n", value));
-            else output.config("options.json", object("n", value));
-            if (fail) throw new IllegalStateException("模拟父节点保存失败");
+        @Override void publish(DataObject next) {
+            if (node.hasWorld()) node.put(next);
+            else node.putConfig("options.json", next);
         }
 
         @Override public Supplier<? extends DataStorage> childFactory(String key) {
@@ -65,10 +61,7 @@ final class DatabaseConfigCheck {
             input.config(FILE).ifPresent(data -> value = number(data));
         }
 
-        @Override public void save(Writer output) {
-            order.add("theme");
-            output.config(FILE, object("n", value));
-        }
+        @Override void publish(DataObject next) { node.putConfig(FILE, next); }
     }
 
     @Version("1") @RegisterDataHandle(KEY)
@@ -114,24 +107,22 @@ final class DatabaseConfigCheck {
             verify(h, 0, 0);
             check(Files.notExists(config.resolve("storage")), "读取不存在的配置不应创建目录");
             set(h, 11, 12);
-            order.clear();
+            check(Files.notExists(first) && saved.modules(account).isEmpty(), "提交节点时提前写盘");
             db.save();
-            check(order.equals(List.of("theme", "root")), "父子节点的保存顺序 " + order);
             check(number(files.reader(first)) == 12L, "普通保存未写出配置");
             check(saved.modules(account).keySet().equals(Set.of(List.of(KEY))), "配置子节点混入世界数据");
             var previous = saved.modules(account);
             var root = (Options) await(db.getDataTable(account).getDataStorage(KEY));
-            set(h, 100, 101);
-            root.fail = true;
+            root.value = 100; // 运行态变化但未提交，保存时不应读取此字段。
+            db.save();
+            check(saved.modules(account).equals(previous) && number(files.reader(first)) == 12L,
+                    "表擅自采集了未提交的业务状态");
             try {
-                db.save();
-                throw new AssertionError("父节点保存失败未上报");
-            } catch (IllegalStateException expected) {
-                check(saved.modules(account).equals(previous), "回调失败后覆盖了世界快照");
-                check(number(files.reader(first)) == 12L, "父节点失败时提前写出了子节点配置");
-            } finally {
-                root.fail = false;
-            }
+                root.node.putConfig(FILE, object("n", 99L));
+                throw new AssertionError("另一节点覆盖了配置");
+            } catch (IllegalArgumentException expected) {}
+            submissionDuringWrite(files, db, root, first.getParent().getParent());
+            retryFailedFile(files, saved, account, h, root, first);
             set(h, 11, 12);
             check(db.getDataTable(account).release(KEY), "混合存储树释放失败");
             Files.writeString(first, "{\"n\":13,\"errorCode\":\"READ_FAILED\"}");
@@ -185,7 +176,7 @@ final class DatabaseConfigCheck {
         }
         var player = config.resolve("storage/client/player");
         check(number(files.reader(player.resolve(FILE))) == 32, "客户端关闭未保存配置");
-        check(number(files.reader(config.resolve("storage/client/system/options.json"))) == 0, "系统表与玩家表混用");
+        check(Files.notExists(config.resolve("storage/client/system/options.json")), "只读的系统表产生了配置文件");
         ClientFixture.start(config, files);
         try {
             var client = ClientManager.getInstance();
@@ -239,7 +230,7 @@ final class DatabaseConfigCheck {
                 var storage = table.bridges(KEY, Options.class);
                 return table.handle(Map.of("last", storage.write((options, input) -> {
                     entered.complete(null);
-                    return resume.thenApply(ignored -> () -> object("n", options.value = 51L));
+                    return resume.thenApply(ignored -> () -> options.change(51L));
                 }, () -> true, ignored -> true)));
             });
             var write = client.call("closing", null).get("last", null);
@@ -261,43 +252,84 @@ final class DatabaseConfigCheck {
         }
     }
 
+    /** 一个文件写入失败时，同一张表的世界快照和其他配置应正常保存。修复后无需模块再次提交。 */
+    private static void retryFailedFile(DataFileReader files, AccountSavedData saved, UUID account,
+                                        DataHandle handle, Options root, Path theme) throws Exception {
+        var db = ServerAccountManager.getInstance();
+        set(handle, 81, 82);
+        root.node.putConfig("ui/pending.dbretry", object("n", 83L));
+        try {
+            db.save();
+            throw new AssertionError("未注册的写入格式没有报告错误");
+        } catch (IllegalStateException expected) {
+            var world = saved.modules(account).get(List.of(KEY));
+            check(number(SnapshotCodec.decode(world.bytes())) == 81 && number(files.reader(theme)) == 82,
+                    "单个配置失败阻塞了同表的世界快照或其他文件");
+        }
+        files.registerWriter("dbretry", new org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileWriter());
+        db.save();
+        var reader = new org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileReader();
+        check(number(reader.read(theme.resolveSibling("pending.dbretry"))) == 83, "保存失败后丢失待重试配置");
+    }
+
+    /** 在文件写入期间提交下一版，不能被先前的写盘完成通知清除。 */
+    private static void submissionDuringWrite(DataFileReader files,
+            org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.ServerAccountManager db,
+            Options root, Path dir) throws Exception {
+        var writes = new AtomicInteger();
+        var writer = new org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileWriter();
+        String name = "latest.dbsave";
+        files.registerWriter("dbsave", (path, data) -> {
+            if (writes.incrementAndGet() == 1) root.node.putConfig(name, object("n", 3L));
+            writer.write(path, data);
+        });
+        root.node.putConfig(name, object("n", 1L));
+        var latest = object("n", 2L);
+        root.node.putConfig(name, latest);
+        latest.put("n", 99L);
+        db.save();
+        var reader = new org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileReader();
+        check(writes.get() == 1 && number(reader.read(dir.resolve(name))) == 2
+                && number(root.node.getConfig(name).orElseThrow()) == 3, "丢失了写盘期间的变更");
+        db.save();
+        db.save();
+        check(writes.get() == 2 && number(reader.read(dir.resolve(name))) == 3, "空闲轮次重复写盘或后续版本未保存");
+    }
+
     private static void failures(DataTable table, DataFileReader files, Path player) throws Exception {
         var db = ClientManager.getInstance();
         String key = "test:paths";
         var storage = new DatabaseStorageCheck.Store("paths") {
-            String path = "safe.json";
-            DataObject next = object("n", 42L);
             Reader reader;
-            Writer writer;
-
             @Override public void load(Reader input) {
                 reader = input;
-                input.config(path);
-            }
-            @Override public void save(Writer output) {
-                writer = output;
-                output.config(path, next);
+                input.config("safe.json");
             }
         };
         db.registerFactory(key, () -> storage);
         await(table.getDataStorage(key));
+        storage.node.putConfig("safe.json", object("n", 42L));
         table.saveOnRelease();
         var file = player.resolve("safe.json");
         check(number(files.reader(file)) == 42L, "配置未写入");
         expectExpired(() -> storage.reader.config("safe.json"));
-        expectExpired(() -> storage.writer.config("safe.json", storage.next));
-        storage.next = object("bad", new Object());
-        rejectRelease(table, key);
+        expectExpired(() -> storage.node.putConfig("safe.json", object("bad", new Object())));
         check(number(files.reader(file)) == 42L, "写入失败损坏旧文件");
-        storage.next = object("n", 43L);
         for (var unsafe : List.of("../escaped.json", "/absolute.json", "C:/escape.json", "dir/../safe.json",
-                "dir\\bad.json", "unknown.unregistered")) {
-            storage.path = unsafe;
-            rejectRelease(table, key);
+                "dir\\bad.json")) {
+            try {
+                storage.node.putConfig(unsafe, object("n", 43L));
+                throw new AssertionError("接受了非法配置路径 " + unsafe);
+            } catch (IllegalArgumentException expected) {}
         }
         check(Files.notExists(player.resolveSibling("escaped.json")), "文件写到账号目录之外");
-        storage.path = "safe.json";
-        check(table.release(key) && number(files.reader(file)) == 43L, "保存失败后原实例不可重试");
+        storage.node.putConfig("unknown.unregistered", object("n", 7L));
+        rejectRelease(table, key);
+        files.registerWriter("unregistered", new org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileWriter());
+        storage.node.putConfig("safe.json", object("n", 43L));
+        check(table.release(key) && number(files.reader(file)) == 43L
+                && Files.isRegularFile(player.resolve("unknown.unregistered")), "写失败后原实例不可重试");
+        expectExpired(() -> storage.node.putConfig("safe.json", object("n", 44L)));
     }
 
     private static void expectExpired(Runnable action) {

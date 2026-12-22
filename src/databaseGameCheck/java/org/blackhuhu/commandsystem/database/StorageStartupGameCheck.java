@@ -14,7 +14,9 @@ import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.server.AccountSavedData;
-import org.blackhuhu.commandsystem.database.server.StartupPlanStorage;
+import org.blackhuhu.commandsystem.api.database.storage.StorageContext;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
 import org.blackhuhu.commandsystem.database.table.StorageSnapshot;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.data_object.codec.SnapshotCodec;
@@ -50,17 +52,19 @@ public final class StorageStartupGameCheck extends TestCounter implements DataSt
         var saved = event.getServer().overworld().getDataStorage()
                 .computeIfAbsent(AccountSavedData.FACTORY, AccountSavedData.NAME);
         saved.store(Set.of(OFFLINE), Map.of());
-        var plan = new StartupPlanStorage();
-        request(plan, OFFLINE);
+        // 用已有存档格式预置离线目标，不能提前实例化系统表或调用模块的保存方法。
+        var targets = List.of(Map.of("account", OFFLINE, "path", List.of(KEY)),
+                Map.of("account", OFFLINE, "path", List.of("test:counter")));
+        var plan = BuiltinCodecs.fromMap(DataObjectTypeRegister.shared(), Map.of("targets", targets));
         saved.storeModules(saved.snapshot().system(), Map.of(List.of(StartupPlan.KEY),
-                new StorageSnapshot(SnapshotCodec.encode(plan.save()))));
+                new StorageSnapshot(SnapshotCodec.encode(plan))));
         saved.storeModules(OFFLINE, Map.of(List.of("test:counter"), new StorageSnapshot(SnapshotCodec.encode(value(1)))));
     }
 
     @Override public void attach(DataTable table, Predicate<String> releaseChild) { owner = table; }
 
-    @Override public void init(DataObject data, Runnable load) {
-        super.init(data, load);
+    @Override public void init(StorageContext context) {
+        super.init(context);
         // 启动期的异步初始化也可能需要回到主线程。若服务端直接 join，会在此处超时。
         var server = ServerLifecycleHooks.getCurrentServer();
         if (server == null) throw new AssertionError("服务器尚未就绪");
@@ -90,7 +94,7 @@ public final class StorageStartupGameCheck extends TestCounter implements DataSt
         var done = new CompletableFuture<Void>();
         server.tell(new TickTask(server.getTickCount(), () -> {
             if (!server.isSameThread()) throw new AssertionError("最终快照未在服务端线程提交");
-            restore(value(73));
+            change(73);
             System.out.println("StorageStartupGameCheck final server frame 73");
             done.complete(null);
         }));

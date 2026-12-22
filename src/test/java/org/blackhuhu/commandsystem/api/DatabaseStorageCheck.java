@@ -4,6 +4,8 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.database.storage.StorageContext;
+import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
@@ -34,9 +36,14 @@ final class DatabaseStorageCheck {
     static class Store implements DataStorage {
         final String name;
         long value;
+        DataNode node;
 
         Store(String name) { this.name = name; }
 
+        @Override public void init(StorageContext context) {
+            node = context.node();
+            init(context.data(), context::load);
+        }
         @Override public void init(DataObject data, Runnable load) {
             events.add("init " + name);
             load.run();
@@ -46,11 +53,16 @@ final class DatabaseStorageCheck {
             if (failLoad && name.equals("leaf")) throw new IllegalStateException("load failure");
             value = number(data.get("nested").orElseThrow().toJava(DataObject.class));
         }
-        @Override public DataObject save() {
-            events.add("save " + name);
-            return object("nested", badData && name.equals("leaf") ? object("raw", new Object()) : object("n", value));
+        void publish(DataObject next) {
+            node.put(object("nested", badData && name.equals("leaf") ? object("raw", new Object()) : next));
         }
-        @Override public void saveOnRelease() { events.add("release " + name); }
+
+        final DataObject change(long n) {
+            var result = object("n", n);
+            publish(result);
+            value = n;
+            return result;
+        }
         @Override public Supplier<? extends DataStorage> childFactory(String key) { return () -> new Store(key); }
         @Override public boolean has(String key, Class<?> type, Class<?>... other) { return false; }
         @Override public boolean release(String key) { return false; }
@@ -63,10 +75,7 @@ final class DatabaseStorageCheck {
             long n = number(data);
             var wait = data.get("gate").map(field -> field.toJava(Gate.class)).orElse(null);
             if (wait != null) wait.entered.complete(null);
-            return (wait == null ? CompletableFuture.completedFuture(null) : wait.resume).thenApply(ignored -> () -> {
-                value = n;
-                return object("n", n);
-            });
+            return (wait == null ? CompletableFuture.completedFuture(null) : wait.resume).thenApply(ignored -> () -> change(n));
         }
     }
 
@@ -134,11 +143,12 @@ final class DatabaseStorageCheck {
             check(events.equals(List.of("init tree", "init branch", "init leaf")), "旧档不能凭空恢复 " + events);
             events.clear();
             server.save();
-            check(events.equals(List.of("save leaf", "save branch", "save tree")), "普通保存顺序或误释放 " + events);
+            check(events.isEmpty(), "普通保存回调了业务 " + events);
+            check(saved.modules(a).keySet().equals(java.util.Set.of(List.of("tree", "branch", "leaf"))),
+                    "仅初始化的父项不应生成世界数据");
             events.clear();
             check(server.getDataTable(a).release("tree"), "空闲实例应可释放");
-            check(events.equals(List.of("save leaf", "release leaf", "save branch", "release branch", "save tree",
-                    "release tree")), "释放顺序 " + events);
+            check(events.isEmpty(), "释放不应再采集数据 " + events);
             failLoad = true;
             expectFailure(h.get("leaf", null));
             failLoad = false;
@@ -152,18 +162,13 @@ final class DatabaseStorageCheck {
             var valid = saved.save(new CompoundTag(), null);
             badData = true;
             try {
-                server.getDataTable(a).release("tree");
-                throw new AssertionError("不应发布不完整字段");
-            } catch (IllegalStateException expected) {
-                check(saved.save(new CompoundTag(), null).equals(valid), "保存失败覆盖了有效存档");
+                expectFailure(h.get("set", object("n", 77L)));
+                check(number(await(h.get("leaf", null))) == 11L, "不可编码的提交修改了运行态");
+                server.save();
+                check(saved.save(new CompoundTag(), null).equals(valid), "损坏的提交覆盖了有效存档");
                 await(h.get("setFlat", object("n", 23L)));
-                try {
-                    server.save();
-                    throw new AssertionError("手动保存未报告损坏快照");
-                } catch (IllegalStateException failure) {
-                    check(failure.getSuppressed().length == 3, "未收集两名玩家和系统账号的存储错误");
-                    check(!saved.save(new CompoundTag(), null).equals(valid), "坏模块阻止了独立根的正常保存");
-                }
+                server.save();
+                check(!saved.save(new CompoundTag(), null).equals(valid), "坏模块阻止了独立根的正常保存");
             } finally { badData = false; }
             check(server.setAccount(first, b) && number(await(handle(first).get("leaf", null))) == 33L, "切号隔离");
             check(server.setAccount(first, a), "切回原账号");
@@ -219,7 +224,6 @@ final class DatabaseStorageCheck {
     private static final class Selective extends Store {
         int loads;
         Runnable expired;
-        boolean write;
 
         Selective() { super("selective"); }
 
@@ -236,7 +240,6 @@ final class DatabaseStorageCheck {
             super.load(data);
         }
 
-        @Override public DataObject save() { return write ? super.save() : null; }
     }
 
     private static void optionalLoad(AccountSavedData saved, Path cache, DataFileReader files,
@@ -284,7 +287,7 @@ final class DatabaseStorageCheck {
         } finally {
             ServerFixture.stop();
         }
-        check(reload(saved).modules(id).equals(existing), "save 返回 null 时应保留原有快照");
+        check(reload(saved).modules(id).equals(existing), "未提交的新值不应改写旧快照");
         System.out.println("DataStorage opt-in load passed: skip, lazy decode, restore once, refresh and retention");
     }
 
@@ -297,8 +300,7 @@ final class DatabaseStorageCheck {
             var table = server.getDataTable(server.getAccountUuid(player));
             var store = (Selective) await(table.getDataStorage("tree/branch/leaf"));
             check(store.loads == 0, "本次应跳过读档");
-            store.value = 94;
-            store.write = true;
+            store.change(94L);
         } finally {
             ServerFixture.stop();
         }
@@ -318,15 +320,10 @@ final class DatabaseStorageCheck {
         start(saved, cache, files);
         try {
             var h = handle(first);
-            await(h.get("set", object("n", 77L)));
-            await(h.get("setFlat", object("n", 88L)));
             badData = true;
-            try {
-                ServerFixture.stop();
-                throw new AssertionError("关服未报告无法编码的字段");
-            } catch (java.util.concurrent.CompletionException expected) {
-                check(expected.getCause() instanceof IllegalStateException, "未报告对应存储错误");
-            }
+            expectFailure(h.get("set", object("n", 77L)));
+            await(h.get("setFlat", object("n", 88L)));
+            ServerFixture.stop();
         } finally {
             badData = false;
             ServerFixture.stop();
@@ -361,7 +358,6 @@ final class DatabaseStorageCheck {
             system.resume.complete(null);
             await(stopped);
         }
-        check(events.indexOf("save leaf") >= 0 && events.indexOf("save leaf") < events.indexOf("save branch")
-                && events.indexOf("save branch") < events.indexOf("save tree"), "关服保存顺序 " + events);
+        check(events.isEmpty(), "关服阶段不应回调存储采集数据 " + events);
     }
 }

@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 
-/** 一张表只管理一个账号的存储树。授权和调用者归本次签发所有。 */
+/** 管理一个账号的存储树，统一保存各实例通过 DataNode 提交的快照。授权和调用者归本次签发所有。 */
 public interface DataTable extends Module {
     /** 本端根目录的模块声明。访问注册表不加载根目录或任何账号的文件模块。 */
     FileRegistry fileRegistry();

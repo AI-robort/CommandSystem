@@ -45,6 +45,7 @@ public final class ServerAccountManager extends DatabaseSide
     private final Map<UUID, AccountTable> tables = new HashMap<>();
     private final Map<UUID, UUID> players = new HashMap<>();
     private final Map<UUID, Binding> active = new HashMap<>();
+    private final Set<AccountTable> dirtyTables = ConcurrentHashMap.newKeySet();
     private final Set<CompletableFuture<Void>> retiring = ConcurrentHashMap.newKeySet();
     private volatile boolean closing;
     private boolean startupRequested;
@@ -53,7 +54,7 @@ public final class ServerAccountManager extends DatabaseSide
     private ServerAccountManager(AccountSavedData saved, Path config, DataFileReader files, FileWatchService watcher) {
         super(Side.SERVER, saved.snapshot().system().toString(), config, files, watcher);
         this.saved = saved;
-        system.table().restore(saved.modules(saved.snapshot().system()));
+        restore(system.table(), saved.snapshot().system());
         Load();
         saved.beforeSave(this::save);
     }
@@ -150,31 +151,33 @@ public final class ServerAccountManager extends DatabaseSide
 
     private AccountTable createTable(UUID id) {
         var table = newTable(id.toString());
-        table.restore(saved.modules(id));
+        restore(table, id);
         return table;
     }
 
-    /** 世界自动保存与手动保存共用。切号只更新绑定，不触发所有账号的业务保存。 */
+    private void restore(AccountTable table, UUID id) {
+        table.restore(saved.modules(id), () -> dirtyTables.add(table));
+    }
+
+    /** 绑定关系在变更时已登记。普通保存只取有节点提交的表，先摘除再保存，期间的新提交留给下一轮。 */
     @Override public void save() {
-        Map<UUID, AccountTable> current;
-        synchronized (this) {
-            if (closing || !system.valid()) return;
-            saved.store(tables.keySet(), players);
-            current = allTables();
-        }
-        // 业务模块在账号锁外生成快照，交付时再检查原表是否仍然存在。
+        if (closing) return;
         IllegalStateException failures = null;
-        for (var entry : current.entrySet()) {
-            var table = entry.getValue();
+        for (var table : Set.copyOf(dirtyTables)) {
+            var id = table.getAccount();
+            synchronized (this) {
+                if (closing) return;
+                if (!dirtyTables.remove(table) || findTable(id) != table) continue;
+            }
             try {
                 table.checkpoint();
             } catch (RuntimeException failure) {
-                if (failures == null) failures = new IllegalStateException("部分数据保存失败，保留上次有效快照");
+                if (failures == null) failures = new IllegalStateException("部分账号配置保存失败，将在下次保存时重试");
                 failures.addSuppressed(failure);
+                dirtyTables.add(table);
             }
             synchronized (this) {
-                if (!closing && (table == system.table() || tables.get(entry.getKey()) == table))
-                    saved.storeModules(entry.getKey(), table.snapshots());
+                if (!closing && findTable(id) == table) saved.storeModules(id, table.snapshots());
             }
         }
         if (failures != null) throw failures;
@@ -266,6 +269,7 @@ public final class ServerAccountManager extends DatabaseSide
         var end = table.close().toCompletableFuture();
         retiring.add(end);
         end.whenComplete((ignored, failure) -> {
+            dirtyTables.remove(table);
             retiring.remove(end);
             if (failure != null) LOG.log(System.Logger.Level.ERROR, "销毁账号时释放失败", failure);
         });
@@ -325,6 +329,7 @@ public final class ServerAccountManager extends DatabaseSide
                                 saved.storeModules(entry.getKey(), entry.getValue().snapshots())).toCompletableFuture())
                         .toArray(CompletableFuture[]::new)).join();
             } finally {
+                dirtyTables.clear();
                 worker.close();
             }
         }

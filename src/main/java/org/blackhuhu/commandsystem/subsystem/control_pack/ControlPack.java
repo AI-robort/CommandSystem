@@ -122,5 +122,4 @@ public final class ControlPack implements FileModule, DataStorage.Parent, Config
     }
 
     @Override public boolean release(String key) { return false; }
-    @Override public void saveOnRelease() {}
 }

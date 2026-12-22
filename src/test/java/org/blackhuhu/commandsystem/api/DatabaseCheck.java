@@ -46,7 +46,7 @@ public final class DatabaseCheck {
     private static final AtomicInteger initialized = new AtomicInteger();
     private static final AtomicInteger reads = new AtomicInteger();
     private static final AtomicInteger commits = new AtomicInteger();
-    private static final AtomicInteger saves = new AtomicInteger();
+    private static final AtomicInteger stops = new AtomicInteger();
     private static volatile boolean allowed = true;
     private static volatile CompletableFuture<Supplier<DataObject>> pendingWrite;
 
@@ -107,7 +107,11 @@ public final class DatabaseCheck {
         @Override public Supplier<? extends DataStorage> childFactory(String key) {
             return key.equals("more") ? Profile::new : null;
         }
-        @Override public void saveOnRelease() { saves.incrementAndGet(); }
+        @Override public CompletionStage<Void> stop() {
+            stops.incrementAndGet();
+            return CompletableFuture.completedFuture(null);
+        }
+        @Override public void saveOnRelease() { throw new AssertionError("数据存储不应再收到保存回调"); }
         @Override public boolean release(String key) { return false; }
         @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
     }
@@ -163,7 +167,9 @@ public final class DatabaseCheck {
         expectUnavailable(ClientManager::getInstance);
         expectUnavailable(ServerAccountManager::getInstance);
         System.out.println("Database manager singleton lifecycle passed");
-        check(saves.get() >= 3, "关闭保存所有已创建的实例");
+        check(stops.get() >= 3, "关闭应停止所有已创建的实例");
+        check(java.util.Arrays.stream(DataStorage.class.getMethods()).noneMatch(m -> m.getName().equals("save")),
+                "DataStorage 仍然提供保存回调");
         DatabaseStorageCheck.run(files);
         StorageContextCheck.run(files);
         DatabaseStartupCheck.run(files);

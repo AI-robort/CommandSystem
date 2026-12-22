@@ -32,5 +32,4 @@ public final class Build implements FileModule, Config {
     }
 
     @Override public boolean release(String key) { return false; }
-    @Override public void saveOnRelease() {}
 }

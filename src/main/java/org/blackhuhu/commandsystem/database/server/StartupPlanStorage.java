@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.database.server;
 import org.blackhuhu.commandsystem.api.database.registry.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.storage.StartupPlan;
 import org.blackhuhu.commandsystem.api.database.storage.StorageContext;
+import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
@@ -20,15 +21,26 @@ import java.util.UUID;
 @Version("1.0")
 @RegisterDatabase(value = StartupPlan.KEY, side = Side.SERVER)
 public final class StartupPlanStorage implements StartupPlan {
-    private final Set<Target> requests = new LinkedHashSet<>();
-    private boolean recorded;
+    private Set<Target> requests = new LinkedHashSet<>();
+    private DataNode node;
 
     @Override public synchronized boolean require(UUID account, String... path) {
-        return requests.add(new Target(account, List.of(path)));
+        return change(new Target(account, List.of(path)), true);
     }
 
     @Override public synchronized boolean remove(UUID account, String... path) {
-        return requests.remove(new Target(account, List.of(path)));
+        return change(new Target(account, List.of(path)), false);
+    }
+
+    private boolean change(Target target, boolean add) {
+        if (requests.contains(target) == add) return false;
+        var next = new LinkedHashSet<>(requests);
+        if (add) next.add(target);
+        else next.remove(target);
+        var entries = next.stream().map(item -> Map.of("account", item.account(), "path", item.path())).toList();
+        node.put(BuiltinCodecs.fromMap(DataObjectTypeRegister.shared(), Map.of("targets", entries)));
+        requests = next;
+        return true;
     }
 
     @Override public synchronized List<Target> targets() {
@@ -36,6 +48,7 @@ public final class StartupPlanStorage implements StartupPlan {
     }
 
     @Override public void init(StorageContext context) {
+        node = context.node();
         context.load();
     }
 
@@ -48,15 +61,6 @@ public final class StartupPlanStorage implements StartupPlan {
             List<?> keys = fields.get("path").orElseThrow().toJava(List.class);
             requests.add(new Target(account, keys.stream().map(key -> ((ValueContainer) key).toJava(String.class)).toList()));
         }
-        recorded = true;
-    }
-
-    @Override public synchronized DataObject save() {
-        if (requests.isEmpty() && !recorded) return null;
-        var entries = requests.stream().map(item -> Map.of("account", item.account(), "path", item.path())).toList();
-        var data = BuiltinCodecs.fromMap(DataObjectTypeRegister.shared(), Map.of("targets", entries));
-        recorded = true;
-        return data;
     }
 
     @Override public boolean has(String key, Class<?> type, Class<?>... required) {
@@ -67,5 +71,4 @@ public final class StartupPlanStorage implements StartupPlan {
     }
 
     @Override public boolean release(String key) { return false; }
-    @Override public void saveOnRelease() {}
 }

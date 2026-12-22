@@ -4,6 +4,8 @@ import net.minecraft.nbt.CompoundTag;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.storage.StartupPlan;
+import org.blackhuhu.commandsystem.api.database.storage.StorageContext;
+import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
@@ -39,14 +41,16 @@ final class DatabaseStartupCheck {
     private final class Task implements DataStorage.Parent {
         private final String name;
         private DataTable owner;
+        private DataNode node;
         private long value;
 
         Task(String name) { this.name = name; }
 
         @Override public void attach(DataTable table, Predicate<String> releaseChild) { owner = table; }
 
-        @Override public void init(DataObject data, Runnable load) {
-            load.run();
+        @Override public void init(StorageContext context) {
+            node = context.node();
+            context.load();
             if (name.equals("slow")) {
                 delayed.complete(null);
                 allowInit.join();
@@ -73,8 +77,6 @@ final class DatabaseStartupCheck {
         }
 
         @Override public void load(DataObject data) { value = data.get("value").orElseThrow().toJava(Long.class); }
-        @Override public DataObject save() { return object("value", value); }
-        @Override public void saveOnRelease() {}
         @Override public boolean release(String key) { return false; }
         @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
         @Override public Supplier<? extends DataStorage> childFactory(String key) {
@@ -127,10 +129,12 @@ final class DatabaseStartupCheck {
             removed = db.getAccountUuid(() -> deleted);
             var a = db.getDataTable(unbound);
             var bridge = a.bridges("tree", Task.class).child("leaf", Task.class)
-                    .wrap((s, input) -> {
+                    .write((s, input) -> CompletableFuture.completedFuture(() -> {
+                        var next = object("value", 42L);
+                        s.node.put(next);
                         s.value = 42;
-                        return CompletableFuture.completedFuture(object("value", s.value));
-                    }, () -> true);
+                        return next;
+                    }), () -> true, ignored -> true);
             await(bridge.call(null));
             await(a.getDataStorage("idle"));
             check(db.setAccount(first, other), "unbind original account");

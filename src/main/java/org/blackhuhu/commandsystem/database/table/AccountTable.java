@@ -35,18 +35,17 @@ public final class AccountTable implements DataTable {
 
     private final Resources resources;
     private final String scope;
-    private final ConfigFiles config;
     private final CompletableFuture<Void> previousClose;
     private final Map<String, StorageSlot> roots = new ConcurrentHashMap<>();
     private volatile boolean active = true;
-    private final SnapshotTree snapshots = new SnapshotTree();
+    private final SnapshotTree snapshots;
     private CompletableFuture<Void> drained;
     private CompletionStage<Void> closing;
 
     public AccountTable(Resources resources, String scope, CompletableFuture<Void> previousClose) {
         this.resources = resources;
         this.scope = scope;
-        this.config = new ConfigFiles(resources.storageDirectory().resolve(scope), resources.files());
+        this.snapshots = new SnapshotTree(new ConfigFiles(resources.storageDirectory().resolve(scope), resources.files()));
         this.previousClose = previousClose;
     }
 
@@ -69,37 +68,30 @@ public final class AccountTable implements DataTable {
     }
 
     /** 仅服务端在新表发布之前绑定本账号的存档。未知及未加载的模块保留原始快照。 */
-    public synchronized void restore(Map<List<String>, StorageSnapshot> saved) {
+    public synchronized void restore(Map<List<String>, StorageSnapshot> saved, Runnable changed) {
         if (snapshots.hasWorld() || !roots.isEmpty() || drained != null) throw new IllegalStateException("只能装入新表");
-        snapshots.restore(saved);
+        snapshots.restore(saved, changed);
     }
 
+    SnapshotTree.Access bind(List<String> path) { return snapshots.bind(path); }
+    void discard(List<String> path) { snapshots.discard(path); }
+    void beginRelease(List<String> path) { snapshots.hold(path); }
+    void endRelease(List<String> path) { snapshots.resume(path); }
+    void flushFiles(List<String> path) { snapshots.checkpoint(path); }
+
+    /** 普通保存只处理已提交的变更。不会遍历、初始化或调用任何业务存储。 */
     public void checkpoint() {
-        forEachRoot(StorageSlot::checkpoint);
+        snapshots.checkpoint(List.of());
     }
 
     public Map<List<String>, StorageSnapshot> snapshots() {
-        return snapshots.checkpoint();
-    }
-
-    /** 单棵树保存失败时继续处理其他根，最后一起上报。 */
-    private void forEachRoot(Consumer<StorageSlot> action) {
-        IllegalStateException failures = null;
-        for (var slot : roots.values()) {
-            try {
-                action.accept(slot);
-            } catch (RuntimeException failure) {
-                if (failures == null) failures = new IllegalStateException("保存账号数据失败 " + scope);
-                failures.addSuppressed(failure);
-            }
-        }
-        if (failures != null) throw failures;
+        return snapshots.saved();
     }
 
     private synchronized StorageSlot root(String key) {
         if (drained != null) throw new IllegalStateException("数据表已关闭");
         if (key.isBlank()) throw new IllegalArgumentException("存储键为空");
-        return roots.computeIfAbsent(key, name -> new StorageSlot(this, name, new StorageIO(snapshots, config),
+        return roots.computeIfAbsent(key, name -> new StorageSlot(this, name,
                 () -> previousClose.thenCompose(ignored -> resources.registry().get(name))));
     }
 
@@ -161,7 +153,7 @@ public final class AccountTable implements DataTable {
     }
 
     @Override public void saveOnRelease() {
-        forEachRoot(StorageSlot::save);
+        checkpoint();
     }
 
     /** 只读 Module.release 是同步契约。等待异步停止期间不能占用树锁或阻塞游戏线程的任务队列。 */
@@ -184,6 +176,7 @@ public final class AccountTable implements DataTable {
 
     private synchronized CompletableFuture<Void> drain(StorageShutdown shutdown) {
         if (drained == null) {
+            snapshots.hold(List.of());
             var pending = CompletableFuture.allOf(roots.values().stream().map(slot -> slot.drain(shutdown))
                     .toArray(CompletableFuture[]::new));
             // 超时由各节点单独回退。其他停止异常仍由 finishClose 按树上报。
@@ -195,17 +188,30 @@ public final class AccountTable implements DataTable {
     public CompletionStage<Void> close() {
         var done = drainAll(List.of(this));
         synchronized (this) {
-            if (closing == null) {
-                closing = done.thenRun(() -> {
-                    active = false;
-                    try {
-                        forEachRoot(StorageSlot::finishClose);
-                    } finally {
-                        snapshots.close();
-                    }
-                });
-            }
+            if (closing == null) closing = done.thenRun(this::finishClose);
             return closing;
         }
+    }
+
+    /** 先结算所有停止结果并收回节点，再统一保存，避免配置写入异常掩盖停止异常。 */
+    private void finishClose() {
+        active = false;
+        IllegalStateException failures = null;
+        for (var slot : roots.values()) {
+            try {
+                slot.finishClose();
+            } catch (RuntimeException failure) {
+                if (failures == null) failures = new IllegalStateException("关闭账号数据表失败 " + scope);
+                failures.addSuppressed(failure);
+            }
+        }
+        snapshots.close();
+        try {
+            checkpoint();
+        } catch (RuntimeException failure) {
+            if (failures == null) throw failure;
+            failures.addSuppressed(failure);
+        }
+        if (failures != null) throw failures;
     }
 }

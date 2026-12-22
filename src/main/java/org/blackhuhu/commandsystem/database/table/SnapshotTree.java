@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.database.table;
 import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -16,47 +17,125 @@ import java.util.Set;
 final class SnapshotTree {
     // 删除用空值表示。记录提交来源，以便停止超时时只放弃该实例尚未保存的变更。
     private record Change(Object source, StorageSnapshot value) {}
+    private record ConfigChange(List<String> path, Change change) {}
 
-    private final Map<List<String>, StorageSnapshot> saved = new HashMap<>();
+    private final ConfigFiles files;
+    private final Map<Path, ConfigChange> configs = new HashMap<>();
+    private final Map<Path, List<String>> owners = new HashMap<>();
+    private Map<List<String>, StorageSnapshot> saved = Map.of();
     private final Map<List<String>, Change> pending = new HashMap<>();
     private final Map<List<String>, Object> generations = new HashMap<>();
+    private final Set<List<String>> stopping = new HashSet<>();
+    private Runnable changed = () -> {};
     private volatile boolean world;
     private boolean closed;
 
+    SnapshotTree(ConfigFiles files) { this.files = files; }
+
     boolean hasWorld() { return world; }
 
-    synchronized void restore(Map<List<String>, StorageSnapshot> initial) {
-        saved.putAll(initial);
+    synchronized void restore(Map<List<String>, StorageSnapshot> initial, Runnable changed) {
+        saved = Map.copyOf(initial);
+        this.changed = changed;
         world = true;
     }
 
-    synchronized StorageSnapshot read(List<String> path) {
+    private StorageSnapshot read(List<String> path) {
         var change = pending.get(path);
         return change == null ? saved.get(path) : change.value();
     }
 
-    /** 沿用旧 save(Writer) 的整树提交。已通过节点独立发布的快照优先。 */
-    synchronized void saveLegacy(Map<List<String>, StorageSnapshot> snapshots) {
-        saved.putAll(snapshots);
+    /** 停止期间提交的最后一帧，必须等 stop 成功后才能参加保存。 */
+    synchronized void hold(List<String> path) {
+        stopping.add(path);
     }
 
-    synchronized Map<List<String>, StorageSnapshot> checkpoint() {
-        pending.forEach((path, change) -> {
-            if (change.value() == null) saved.remove(path);
-            else saved.put(path, change.value());
-        });
-        pending.clear();
-        return world ? Map.copyOf(saved) : Map.of();
+    synchronized void resume(List<String> path) {
+        stopping.remove(path);
+        if (!pending.isEmpty() || !configs.isEmpty()) changed.run();
+    }
+
+    private boolean settling(List<String> path) {
+        for (var prefix : stopping) if (under(path, prefix)) return true;
+        return false;
+    }
+
+    synchronized Map<List<String>, StorageSnapshot> saved() { return saved; }
+
+    /** 只合并实际变更，未触碰的节点复用旧快照。 */
+    private void commitNodes() {
+        Map<List<String>, StorageSnapshot> next = null;
+        var updates = pending.entrySet().iterator();
+        while (updates.hasNext()) {
+            var entry = updates.next();
+            var path = entry.getKey();
+            if (settling(path)) continue;
+            var value = entry.getValue().value();
+            updates.remove();
+            if (Objects.equals(saved.get(path), value)) continue;
+            if (next == null) next = new HashMap<>(saved);
+            if (value == null) next.remove(path);
+            else next.put(path, value);
+        }
+        if (next != null) saved = Map.copyOf(next);
+    }
+
+    /** 普通保存取全表变更。手动释放只刷出已停稳分支的配置，世界数据仍随下一次世界保存提交。 */
+    void checkpoint(List<String> releasing) {
+        synchronized (files) {
+            Map<Path, ConfigChange> batch;
+            synchronized (this) {
+                if (releasing.isEmpty()) commitNodes();
+                if (configs.isEmpty()) return;
+                batch = new HashMap<>();
+                configs.forEach((file, value) -> {
+                    if (releasing.isEmpty() ? !settling(value.path()) : under(value.path(), releasing))
+                        batch.put(file, value);
+                });
+            }
+            // 写盘期间允许新提交，只清掉实际写出的那一版。
+            IllegalStateException failure = null;
+            for (var entry : batch.entrySet()) {
+                try {
+                    files.write(entry.getKey(), entry.getValue().change().value().restore());
+                    synchronized (this) {
+                        if (configs.get(entry.getKey()) == entry.getValue()) configs.remove(entry.getKey());
+                    }
+                } catch (RuntimeException problem) {
+                    if (failure == null) failure = new IllegalStateException("账号配置文件写入失败");
+                    failure.addSuppressed(problem);
+                }
+            }
+            if (failure != null) throw failure;
+        }
+    }
+
+    private void checkOwner(Path file, List<String> path) {
+        var owner = owners.get(file);
+        if (owner != null && !owner.equals(path)) throw new IllegalArgumentException("配置文件已由其他节点使用 " + file);
+    }
+
+    private void publish(Path file, ConfigChange change) {
+        owners.put(file, change.path());
+        configs.put(file, change);
+    }
+
+    private void discardSource(Object source) {
+        pending.values().removeIf(change -> change.source() == source);
+        configs.values().removeIf(value -> value.change().source() == source);
     }
 
     /** 非超时的停止异常沿用整棵树回退规则，其他根的快照仍然可以交付。 */
     synchronized void discard(List<String> path) {
         pending.keySet().removeIf(key -> under(key, path));
+        configs.values().removeIf(value -> under(value.path(), path));
     }
 
     synchronized void close() {
         closed = true;
         generations.clear();
+        stopping.clear();
+        changed = () -> {};
     }
 
     private static boolean under(List<String> path, List<String> root) {
@@ -85,6 +164,7 @@ final class SnapshotTree {
         private boolean writesPaused;
         private Thread initializing;
         private final Map<List<String>, Change> draft = new HashMap<>();
+        private final Map<Path, ConfigChange> draftFiles = new HashMap<>();
         private final Map<List<String>, Object> renewed = new HashMap<>();
 
         private Access(List<String> path) { node = new View(this, path); }
@@ -105,12 +185,17 @@ final class SnapshotTree {
                     if (success) {
                         node.check();
                         checkWritable();
+                        draftFiles.forEach((file, value) -> checkOwner(file, value.path()));
                         generations.putAll(renewed);
+                        if (!renewed.isEmpty()) configs.values().removeIf(value -> renewed.containsKey(value.path()));
                         pending.putAll(draft);
+                        draftFiles.forEach(SnapshotTree.this::publish);
+                        if (!draft.isEmpty() || !draftFiles.isEmpty()) changed.run();
                         published = true;
                     }
                 } finally {
                     draft.clear();
+                    draftFiles.clear();
                     renewed.clear();
                 }
             }
@@ -119,7 +204,7 @@ final class SnapshotTree {
         void revoke(boolean discard) {
             synchronized (SnapshotTree.this) {
                 valid = false;
-                if (discard) pending.values().removeIf(change -> change.source() == source);
+                if (discard) discardSource(source);
             }
         }
 
@@ -127,7 +212,7 @@ final class SnapshotTree {
         void pauseWrites(boolean pause) {
             synchronized (SnapshotTree.this) {
                 writesPaused = pause;
-                if (pause) pending.values().removeIf(change -> change.source() == source);
+                if (pause) discardSource(source);
             }
         }
 
@@ -145,6 +230,15 @@ final class SnapshotTree {
         private void write(List<String> path, StorageSnapshot snapshot) {
             checkWritable();
             (staging() ? draft : pending).put(path, new Change(source, snapshot));
+            if (!staging()) changed.run();
+        }
+
+        private ConfigChange config(Path file, List<String> path) {
+            checkOwner(file, path);
+            var value = staging() ? draftFiles.get(file) : null;
+            if (value != null && !value.path().equals(path))
+                throw new IllegalArgumentException("配置文件已由其他节点使用 " + file);
+            return value != null ? value : configs.get(file);
         }
 
         private StorageSnapshot value(List<String> path) {
@@ -184,6 +278,39 @@ final class SnapshotTree {
             synchronized (SnapshotTree.this) {
                 check();
                 return path.getLast();
+            }
+        }
+
+        @Override public boolean hasWorld() {
+            synchronized (SnapshotTree.this) {
+                check();
+                return world;
+            }
+        }
+
+        @Override public Optional<DataObject> getConfig(String name) {
+            var file = files.resolve(name);
+            ConfigChange submitted;
+            synchronized (SnapshotTree.this) {
+                check();
+                submitted = access.config(file, path);
+            }
+            return submitted == null ? files.read(name) : Optional.of(submitted.change().value().restore());
+        }
+
+        @Override public void putConfig(String name, DataObject data) {
+            var file = files.resolve(name);
+            var snapshot = StorageSnapshot.capture(Objects.requireNonNull(data));
+            synchronized (SnapshotTree.this) {
+                check();
+                access.checkWritable();
+                access.config(file, path);
+                var value = new ConfigChange(path, new Change(access.source, snapshot));
+                if (access.staging()) access.draftFiles.put(file, value);
+                else {
+                    publish(file, value);
+                    changed.run();
+                }
             }
         }
 
@@ -232,10 +359,12 @@ final class SnapshotTree {
                 for (var candidate : access.paths())
                     if (under(candidate, child)) access.write(candidate, null);
                 if (access.staging()) {
+                    access.draftFiles.values().removeIf(value -> under(value.path(), child));
                     // 只在本次 init 成功后撤销原入口，失败时模块仍可使用原节点。
                     for (var path : generations.keySet())
                         if (under(path, child)) access.renewed.put(path, new Object());
                 } else {
+                    configs.values().removeIf(value -> under(value.path(), child));
                     generations.keySet().removeIf(candidate -> under(candidate, child));
                 }
             }

@@ -8,7 +8,7 @@
 | [account](account/) | 管理单端的系统账号、注册表和队列，切号时撤销旧授权 |
 | [server](server/) | 将账号、玩家绑定和分层存储快照写入主世界的 `commandsystem_accounts` |
 | [subsystem/DataBase](../subsystem/DataBase/) | 提供客户端手势解析 |
-| [table](table/) | 每张表按存储键管理加载任务、实例、下属工厂、更新与释放 |
+| [table](table/) | 每张表按存储键管理实例和下属工厂，统一保存已提交的节点与配置 |
 | [handle](handle/) | 调用签发方法，筛选获准的返回键并生成句柄 |
 | [bridge](bridge/) | 预加载、调用和提交前检查权限，跟踪变化并在交付前复核 |
 | [cache](cache/) | 通过系统账号预热，按账号和返回键去重，验证并保存成品 |
@@ -86,48 +86,44 @@ void publish(String key, DataObject snapshot) {
 
 节点在内存中保留独立快照，`get()` 按需解码为副本。`child(key)` 取得受限子节点，`childKeys()` 列出有快照的分支，`remove(key)` 删除分支并撤销旧入口。初始化期间的变更在成功后统一发布。释放后旧节点不可复用。服务端随世界保存，客户端节点只在当前表内有效。参见 [StorageContextCheck](../../../../../../test/java/org/blackhuhu/commandsystem/api/StorageContextCheck.java)。
 
-需要自定义读档或配置文件的模块仍可使用 [StoragePersistence](../api/database/storage/StoragePersistence.java)。`context.load()` 只允许在当前同步初始化期间调用，旧的 `init(DataObject, Runnable)` 与 `init(DataObject)` 实现仍受支持。一个节点的数据建议只选一种提交方式。
-
-下面的模块在服务端使用世界存档，在客户端使用本地 JSON。初值里的 `restore` 是示例自行约定的开关。`count` 是模块自己的 `long` 字段。
+**每次业务变更成功时提交一次，统一由表保存。** 下面的计数器在服务端随世界保存，在客户端使用本地 JSON。`increment` 在写入授权复核通过后执行。即使保存时计数器还在处理下一次请求，表也能直接使用上一次提交的值。
 
 ```java
-@Override public void init(DataObject data, Runnable load) {
-    if (data.get("restore").map(v -> v.toJava(Boolean.class)).orElse(true)) {
-        load.run();
-    }
-}
+private DataNode node;
+private long count;
 
-@Override public void load(StoragePersistence.Reader input) {
-    var saved = input.hasWorld() ? input.world() : input.config("ui/counter.json");
+@Override public void init(StorageContext context) {
+    node = context.node();
+    var saved = node.hasWorld() ? node.get() : node.getConfig("ui/counter.json");
     saved.ifPresent(data -> count = data.get("count").orElseThrow().toJava(Long.class));
 }
 
-@Override public void save(StoragePersistence.Writer output) {
-    DataObject data = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("count", count));
-    if (output.hasWorld()) output.world(data);
-    else output.config("ui/counter.json", data);
+void increment() {
+    long next = count + 1;
+    DataObject data = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("count", next));
+    if (node.hasWorld()) node.put(data);
+    else node.putConfig("ui/counter.json", data);
+    count = next;
 }
 ```
 
-只使用文件的模块可以在两端直接调用 `input.config("ui/counter.json")` 和 `output.config("ui/counter.json", data)`。同一模块也可以分别把不同字段写入两个位置。没有调用写入方法的目标保留原值。旧模块的 `load(DataObject)` 和 `save()` 继续由默认实现接入服务端世界存档，原来的 `null` 仍表示保留旧值。
-
-| 选择 | 实际位置 |
+| 提交方式 | 实际位置 |
 | --- | --- |
-| 服务端 `world()` | 主世界 `data/commandsystem_accounts.dat`，按账号 UUID 和完整存储键路径隔离 |
-| 服务端 `config("ui/counter.json")` | `config/command_system/storage/server/<账号 UUID>/ui/counter.json`，系统账号使用自己的 UUID |
-| 客户端 `config("ui/counter.json")` | `config/command_system/storage/client/player/ui/counter.json` 或 `client/system/ui/counter.json` |
+| 服务端 `node.put(data)` | 主世界 `data/commandsystem_accounts.dat`，按账号 UUID 和完整存储键路径隔离 |
+| 服务端 `node.putConfig("ui/counter.json", data)` | `config/command_system/storage/server/<账号 UUID>/ui/counter.json`，系统账号使用自己的 UUID |
+| 客户端 `node.putConfig("ui/counter.json", data)` | `config/command_system/storage/client/player/ui/counter.json` 或 `client/system/ui/counter.json` |
 
-客户端玩家表只存本机设置，同一客户端换号后共用这些设置。依赖服务端账号的数据应由服务端保存。配置文件名由模块指定，同一张表内应分配不同的相对路径。路径以 `/` 分隔，不能使用绝对路径、上级目录或符号链接。文件格式由本端[文件读写器](../api/database/file/DataFileReader.java)按后缀选择，内置 JSON 是 UTF-8 对象。
+客户端玩家表的配置在本机不同连接间共用。依赖服务端账号的数据应由服务端保存。每个节点使用单独的相对路径，以 `/` 分隔，不接受绝对路径、上级目录或符号链接。格式由本端[文件读写器](../api/database/file/DataFileReader.java)按后缀选择，内置 JSON 是 UTF-8 对象。
 
-- 首次创建和释放后重建时，`load.run()` 只在本次同步 `init` 中有效，最多进入一次 `load(Reader)`。手动更新已加载的实例不重新读档。文件或快照缺失时返回 `Optional.empty()`，损坏时报告读取失败。只接收初值的模块仍可用单参数 `init`。
-- `Reader`、`Writer` 只在对应回调内有效。服务端普通保存只对空闲树执行采集回调，已经通过节点提交的快照在树忙碌时也能保存。释放和正常退出时，已停稳的节点按子到父依次调用 `save(Writer)` 和 `saveOnRelease()`。切换客户端连接时，旧授权立即失效，新表首次读取等待旧表完成保存或超时回退。
-- [StorageSlot](table/StorageSlot.java) 管理生命周期。[StorageIO](table/StorageIO.java) 收集一棵树的写入，[ConfigFiles](table/ConfigFiles.java) 负责配置目录和文件操作。模块回调失败时不发布本轮收集的数据。内置 JSON 逐文件替换，多个文件和世界存档之间没有跨文件事务。
+- **读档。** `getConfig` 优先返回刚提交的版本。文件或快照缺失时返回 `Optional.empty()`，损坏时报告读取失败。仍可在初始化期间调用 `context.load()` 进入 [StoragePersistence](../api/database/storage/StoragePersistence.java) 的读档回调。每次新建实例最多读档一次，手动更新不重新触发回调。
+- **普通保存。** [AccountTable](table/AccountTable.java) 通过 [SnapshotTree](table/SnapshotTree.java) 合并节点变更，交给 [ConfigFiles](table/ConfigFiles.java) 写出配置。写入过程中收到的更新和写入失败的配置留待下次保存。内置 JSON 逐文件替换，多个文件和世界存档之间没有跨文件事务。
+- **释放和退出。** [StorageSlot](table/StorageSlot.java) 负责等待任务停稳并收回节点访问权。手动释放时表只写出该分支的配置，世界数据随下次世界保存写出。关闭时表统一保存剩余变更。数据库在这两种情况下都不会调用业务存储的 `saveOnRelease()`。
 
 参见[注册存储和配置测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseConfigCheck.java)及[世界存档与关闭测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseStorageCheck.java)。
 
 ## 恢复需要继续运行的存储
 
-服务端启动时只从系统表取得一个 [StartupPlan](../api/database/storage/StartupPlan.java)。默认实现 [StartupPlanStorage](server/StartupPlanStorage.java) 通过现有的工厂注册线登记，清单随系统账号写入世界存档。各模块继续在自己的 `save` 中保存可重建的数据。
+服务端启动时只从系统表取得一个 [StartupPlan](../api/database/storage/StartupPlan.java)。默认实现 [StartupPlanStorage](server/StartupPlanStorage.java) 通过现有的工厂注册线登记，清单随系统账号写入世界存档。登记或撤销目标时，清单直接向系统表提交新值。各业务模块在运行过程中向各自的节点提交可恢复的数据。
 
 运行帧管理方可以按下例登记一个账号下的任务。示例中的 `"lua"` 代表将来注册的脚本存储键，`accountUuid` 为服务端的账号 UUID。
 
@@ -147,22 +143,21 @@ var scheduled = system.getDataStorage(StartupPlan.KEY)
 
 ## 停止运行任务
 
-[StorageLifecycle](../api/database/storage/StorageLifecycle.java) 定义 `void start()` 和 `CompletionStage<Void> stop()`。没有运行任务的存储沿用默认实现。下面以业务模块已有的调度器 `runner` 为例，`pauseAndSnapshot()` 在任务暂停后交付可重建的数据。
+[StorageLifecycle](../api/database/storage/StorageLifecycle.java) 定义 `void start()` 和 `CompletionStage<Void> stop()`。没有运行任务的存储沿用默认实现。下面以业务模块已有的调度器 `runner` 为例。它在安全暂停点调用传入的回调提交稳定状态，`stopAndWait()` 在最后一次提交完成且任务停稳后结束。
 
 ```java
-private volatile DataObject snapshot;
+private DataNode node;
+
+@Override public void init(StorageContext context) {
+    node = context.node();
+}
 
 @Override public void start() {
-    runner.submit(snapshot, frame -> snapshot = frame);
+    runner.submit(node.get().orElse(null), node::put);
 }
 
 @Override public CompletionStage<Void> stop() {
-    return runner.pauseAndSnapshot().thenAccept(frame -> snapshot = frame);
-}
-
-@Override public void save(StoragePersistence.Writer output) {
-    var frame = snapshot;
-    if (frame != null && output.hasWorld()) output.world(frame);
+    return runner.stopAndWait();
 }
 ```
 

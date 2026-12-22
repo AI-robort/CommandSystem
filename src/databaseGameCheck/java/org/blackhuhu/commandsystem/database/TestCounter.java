@@ -2,6 +2,8 @@ package org.blackhuhu.commandsystem.database;
 
 import org.blackhuhu.commandsystem.api.database.registry.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.database.storage.StorageContext;
+import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 
@@ -18,13 +20,14 @@ public class TestCounter implements DataStorage {
     static final AtomicInteger serverWarmups = new AtomicInteger();
     static final CompletableFuture<DataObject> slow = new CompletableFuture<>();
     private long count;
+    DataNode node;
 
     CompletionStage<DataObject> read(DataObject args) {
         return CompletableFuture.completedFuture(value(count));
     }
 
     CompletionStage<Supplier<DataObject>> add(DataObject args) {
-        return CompletableFuture.completedFuture(() -> value(++count));
+        return CompletableFuture.completedFuture(() -> change(count + 1));
     }
 
     CompletionStage<DataObject> warmup(DataObject args) {
@@ -37,15 +40,20 @@ public class TestCounter implements DataStorage {
         return CompletableFuture.completedFuture(value(7));
     }
 
-    @Override public void init(DataObject data, Runnable load) { load.run(); }
+    @Override public void init(StorageContext context) {
+        node = context.node();
+        context.load();
+    }
     @Override public void load(Reader input) {
         if (input.hasWorld()) input.world().ifPresent(this::restore);
     }
-    @Override public void save(Writer output) {
-        if (output.hasWorld()) output.world(value(count));
+    DataObject change(long next) {
+        var data = value(next);
+        node.put(data);
+        count = next;
+        return data;
     }
     void restore(DataObject data) { count = data.get("number").orElseThrow().toJava(Long.class); }
-    @Override public void saveOnRelease() {}
     @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
     @Override public boolean release(String key) { return false; }
 
@@ -60,8 +68,11 @@ public class TestCounter implements DataStorage {
             input.config("counters/value.json").ifPresent(this::restore);
         }
 
-        @Override public void save(Writer output) {
-            output.config("counters/value.json", value(super.count));
+        @Override DataObject change(long next) {
+            var data = value(next);
+            node.putConfig("counters/value.json", data);
+            restore(data);
+            return data;
         }
     }
 }

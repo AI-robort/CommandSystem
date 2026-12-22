@@ -6,7 +6,7 @@ import java.util.UUID;
 
 /**
  * 逻辑服务端只从系统表读取这一份启动清单。运行帧管理方按账号登记和撤销所需的存储，
- * 各存储仍分别负责自己的 load 和 save。清单在下次启动时使用，不触发即时加载。
+ * 清单在变更时立即向系统表节点提交，供下次启动使用，不触发即时加载。
  */
 public interface StartupPlan extends DataStorage {
     String KEY = "commandsystem:startup";

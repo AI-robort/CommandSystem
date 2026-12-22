@@ -5,6 +5,8 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.util.thread.SidedThreadGroups;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.database.storage.StorageContext;
+import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.RegisterFileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.AutoRegistry.VersionedRegistryHandler;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
@@ -57,21 +59,18 @@ final class FileRegistryCheck {
         }
         @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
         @Override public boolean release(String key) { return false; }
-        @Override public void saveOnRelease() {}
     }
 
     @Version("1.10") @RegisterFileModule(value = PACK, side = Side.SERVER)
     static final class Pack extends Local {
-        String selection;
+        private DataNode node;
+        @Override public void init(StorageContext context) {
+            node = context.node();
+            super.init(context.data(), context::load);
+        }
         @Override public Optional<File> resolve(String request) {
             resolutions.incrementAndGet();
-            return Optional.ofNullable(selection).map(name -> new File("packs/" + name, request));
-        }
-        @Override public void load(Reader input) {
-            input.world().ifPresent(data -> selection = text(data, "controlPackKey"));
-        }
-        @Override public void save(Writer output) {
-            if (selection != null) output.world(object("controlPackKey", selection));
+            return node.get().map(data -> new File("packs/" + text(data, "controlPackKey"), request));
         }
     }
 
@@ -219,7 +218,7 @@ final class FileRegistryCheck {
             var child = table.bridges(ROOT, RootFileStorage.class).child(PACK, Pack.class);
             return table.handle(Map.of("set", child.write((pack, data) -> {
                 Supplier<DataObject> commit = () -> {
-                    pack.selection = text(data, "pack");
+                    pack.node.put(object("controlPackKey", text(data, "pack")));
                     return data;
                 };
                 return CompletableFuture.completedFuture(commit);

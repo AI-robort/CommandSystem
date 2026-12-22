@@ -5,6 +5,8 @@ import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.storage.StartupPlan;
 import org.blackhuhu.commandsystem.api.database.storage.StorageLifecycle;
 import org.blackhuhu.commandsystem.api.database.storage.StoragePersistence;
+import org.blackhuhu.commandsystem.api.database.storage.StorageContext;
+import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
 import org.blackhuhu.commandsystem.database.ClientFixture;
@@ -38,10 +40,14 @@ final class DatabaseStopCheck {
         final CompletableFuture<Void> settled = new CompletableFuture<>();
         final AtomicInteger stops = new AtomicInteger();
         volatile long state;
-        volatile int saves;
-        volatile boolean released;
+        DataNode node;
+        volatile int submissions;
         volatile boolean started;
 
+        @Override public void init(StorageContext context) {
+            node = context.node();
+            init(context.data(), context::load);
+        }
         @Override public void init(DataObject data, Runnable load) { load.run(); }
 
         @Override public void load(Reader input) {
@@ -54,17 +60,21 @@ final class DatabaseStopCheck {
         @Override public CompletionStage<Void> stop() {
             stops.incrementAndGet();
             signaled.complete(null);
-            return settled.orTimeout(10, TimeUnit.SECONDS).thenRun(() -> state++);
+            return settled.orTimeout(10, TimeUnit.SECONDS).thenRun(() -> advance(state + 1));
         }
 
-        @Override public void save(Writer output) {
-            saves++;
-            var value = object("n", state);
-            if (output.hasWorld()) output.world(value);
-            else output.config(FILE, value);
+        void advance(long next) {
+            var value = object("n", next);
+            if (node.hasWorld()) node.put(value);
+            else node.putConfig(FILE, value);
+            state = next;
+            submissions++;
         }
 
-        @Override public void saveOnRelease() { released = true; }
+        boolean released() {
+            try { node.key(); return false; }
+            catch (IllegalStateException expired) { return true; }
+        }
         @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
         @Override public boolean release(String key) { return false; }
     }
@@ -118,7 +128,7 @@ final class DatabaseStopCheck {
         check(leaf.started && !parent.started && system.started, "unexpected startup set");
         ServerFixture.disconnect(id);
         check(!leaf.signaled.isDone(), "player disconnect stopped an offline task");
-        leaf.state = 41;
+        leaf.advance(41);
         db.save();
         check(saved(saved, uuid, TASK, "leaf") == 41 && !leaf.signaled.isDone(), "normal save interrupted task");
         var lastWrite = new CompletableFuture<Void>();
@@ -129,20 +139,20 @@ final class DatabaseStopCheck {
                 .wrap((s, input) -> lastWrite.thenApply(v -> object("n", 2L)), () -> true).call(null);
         check(!operation.toCompletableFuture().isDone() && !table.release(TASK), "in-flight release");
         db.save();
-        check(leaf.saves == 1 && !leaf.signaled.isDone(), "busy tree saved or stopped");
+        check(leaf.submissions == 1 && !leaf.signaled.isDone(), "normal save called back into a running module");
         var closing = CompletableFuture.runAsync(ServerFixture::stop);
         try {
             await(CompletableFuture.allOf(leaf.signaled, parent.signaled, system.signaled));
             check(number(await(operation)) == 1L, "stop did not wake active operation");
-            check(!closing.isDone() && leaf.saves == 1, "early close before final frame");
+            check(!closing.isDone() && leaf.submissions == 1, "early close before final frame");
             parent.settled.complete(null);
             leaf.settled.complete(null);
             system.settled.complete(null);
-            check(!closing.isDone() && !leaf.released, "lost pending short operation");
+            check(!closing.isDone() && !leaf.released(), "lost pending short operation");
             lastWrite.complete(null);
             await(other);
             await(closing);
-            check(leaf.released && system.released && leaf.stops.get() == 1 && system.stops.get() == 1
+            check(leaf.released() && system.released() && leaf.stops.get() == 1 && system.stops.get() == 1
                     && parent.stops.get() == 1 && unused.get() == 0, "stop count or unwanted lazy creation");
             check(saved(saved, uuid, TASK, "leaf") == 42 && saved(saved, saved.snapshot().system(), "system-task") == 1,
                     "world snapshot was taken before stop completed");
@@ -187,14 +197,14 @@ final class DatabaseStopCheck {
             resume.complete(null);
             await(first);
             await(second);
-            check(!closing.isDone() && task.saves == 0, "did not wait for late stop");
+            check(!closing.isDone() && task.submissions == 0, "did not wait for late stop");
         } finally {
             resume.complete(null);
             task.signaled.complete(null);
             task.settled.complete(null);
             await(closing);
         }
-        check(task.stops.get() == 1 && task.released, "missing stop on late initialization");
+        check(task.stops.get() == 1 && task.released(), "missing stop on late initialization");
     }
 
     /** update 等旧桥完成，新桥等 update。停止通知不能被排在 update 后面的新桥堵住。 */
@@ -223,13 +233,13 @@ final class DatabaseStopCheck {
             check(code(await(second)).equals("REAPPLY") && handled.get() == 2,
                     "accepted operations must finish without retrying a stale read after shutdown");
             check(code(await(bridge.call(null))).equals("REAPPLY"), "new call during shutdown");
-            check(!closing.isDone() && task.saves == 0, "save before last snapshot");
+            check(!closing.isDone() && task.submissions == 0, "save before last snapshot");
         } finally {
             task.signaled.complete(null);
             task.settled.complete(null);
             await(closing);
         }
-        check(task.stops.get() == 1 && task.saves == 1, "duplicate or missing stop on update");
+        check(task.stops.get() == 1 && task.submissions == 1, "duplicate or missing stop on update");
     }
 
     private static void manualRelease(Path root, DataFileReader files) throws Exception {
@@ -243,7 +253,7 @@ final class DatabaseStopCheck {
         });
         var table = db.getSystemAccount();
         var first = (Running) await(table.getDataStorage(TASK));
-        first.state = 7;
+        first.advance(7);
         var release = CompletableFuture.supplyAsync(() -> table.release(TASK));
         try {
             await(first.signaled);
@@ -252,7 +262,7 @@ final class DatabaseStopCheck {
             first.settled.complete(null);
             check(await(release), "idle release");
             var second = (Running) await(next);
-            check(first != second && second.state == 8 && first.stops.get() == 1 && first.released, "release order");
+            check(first != second && second.state == 8 && first.stops.get() == 1 && first.released(), "release order");
         } finally {
             instances.forEach(s -> s.settled.complete(null));
             ServerFixture.stop();
@@ -270,10 +280,10 @@ final class DatabaseStopCheck {
         db.registerFactory("good", () -> good);
         await(sys.getDataStorage("bad"));
         await(sys.getDataStorage("good"));
-        bad.state = 5;
+        bad.advance(5);
         db.save();
-        bad.state = 99;
-        good.state = 10;
+        bad.advance(99);
+        good.advance(10);
         bad.settled.completeExceptionally(new IllegalStateException("expected stop failure"));
         good.settled.complete(null);
         try {
@@ -304,7 +314,7 @@ final class DatabaseStopCheck {
             task.settled.complete(null);
             await(closing);
         }
-        check(task.stops.get() == 1 && task.released && !saved.snapshot().accounts().contains(owner)
+        check(task.stops.get() == 1 && task.released() && !saved.snapshot().accounts().contains(owner)
                 && saved.modules(owner).isEmpty(), "duplicate stop or resurrected destroyed account");
     }
 
@@ -313,7 +323,7 @@ final class DatabaseStopCheck {
         var db = ClientManager.getInstance();
         db.registerFactory(TASK, Running::new);
         var previous = (Running) await(db.getPlayerAccount().getDataStorage(TASK));
-        previous.state = 15;
+        previous.advance(15);
         ClientFixture.connect(ignored -> {}).close();
         var next = db.getPlayerAccount().getDataStorage(TASK).toCompletableFuture();
         try {
@@ -321,7 +331,7 @@ final class DatabaseStopCheck {
             check(!next.isDone(), "new session read stale config while stop was pending");
             previous.settled.complete(null);
             var current = (Running) await(next);
-            check(current.state == 16 && previous.released, "client stop did not publish final config");
+            check(current.state == 16 && previous.released(), "client stop did not publish final config");
             current.settled.complete(null);
         } finally {
             previous.settled.complete(null);

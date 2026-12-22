@@ -49,7 +49,6 @@ public final class GestureStorage implements DataStorage {
         }
     }
 
-    @Override public void saveOnRelease() {}
     @Override public boolean release(String key) { return false; }
     @Override public boolean has(String key, Class<?> type, Class<?>... required) {
         if (key.isBlank() || !type.isInterface() || Arrays.stream(required).anyMatch(c -> !c.isInterface()))
