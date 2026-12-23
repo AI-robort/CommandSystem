@@ -1,8 +1,8 @@
 package org.blackhuhu.commandsystem.api;
 
 import org.blackhuhu.commandsystem.api.backend.CommandFrame;
-import org.blackhuhu.commandsystem.api.backend.RegisterBackend;
-import org.blackhuhu.commandsystem.api.backend.RegisterCommand;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterBackend;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.ClientBackend;
@@ -25,7 +25,7 @@ public final class BackendCommandCheck {
     static final AtomicLong clock = new AtomicLong();
 
     static abstract class Module implements BackendMethod {
-        @Override public void init(Context context) {}
+        @Override public void init(DataObject data) {}
         @Override public void saveOnRelease() {}
         @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
         @Override public boolean release(String key) { return false; }
@@ -38,9 +38,9 @@ public final class BackendCommandCheck {
 
         Work() { constructed++; }
 
-        @Override public void init(Context context) {
+        @Override public void init(DataObject data) {
             initialized++;
-            name = text(context.data(), "name");
+            name = text(data, "name");
         }
 
         @Override public void saveOnRelease() { saved++; }

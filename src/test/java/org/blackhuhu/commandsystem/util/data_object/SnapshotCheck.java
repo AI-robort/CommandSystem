@@ -67,6 +67,17 @@ public final class SnapshotCheck {
 
         var reference = new byte[]{1, 2};
         var local = data.withLocal("runtime", reference);
+        org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject source = local;
+        var duplicateData = source.copy();
+        check(duplicateData != source && duplicateData.equals(source)
+                && duplicateData.hashCode() == source.hashCode(), "copy 应返回等值的新对象");
+        check(duplicateData.get("runtime").orElseThrow().toJava(byte[].class) == reference
+                && duplicateData.get("a").orElseThrow() != source.get("a").orElseThrow(), "复制容器或本地引用错误");
+        duplicateData.put("a.b", 99L);
+        duplicateData.get("a").orElseThrow().toJava(DataObject.class).put("b", fromJava(codec, 86));
+        check(source.get("a.b").orElseThrow().toJava(Long.class) == 12L
+                && source.get("a").orElseThrow().toJava(DataObject.class)
+                .get("b").orElseThrow().toJava(Long.class) == 7L, "copy 修改了原对象或嵌套字段");
         check(local.get("runtime").orElseThrow().toJava(byte[].class) == reference, "本地引用身份");
         expect(IllegalArgumentException.class, () -> local.get("runtime").orElseThrow().toJava(Long.class));
         var field = local.get("runtime").orElseThrow();
@@ -96,6 +107,7 @@ public final class SnapshotCheck {
         expect(IllegalArgumentException.class, () -> codec.objectCodec().encode(cycle, codec));
         expect(IllegalArgumentException.class, () -> of(self).toLua());
         expect(IllegalArgumentException.class, () -> DataObject.copyOf(cycle));
+        expect(IllegalArgumentException.class, cycle::copy);
     }
 
     private static void writes(DataCodecRegistry codec) {

@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.file_save;
 
 import net.minecraft.server.packs.resources.ResourceManager;
+import net.neoforged.neoforge.common.util.Lazy;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
@@ -19,14 +20,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Supplier;
 
-/** 直属文件模块声明和本端共享的文件索引。模块实例、当前选择均归账号表。 */
+/** 本端的文件模块和索引。配置重载与正常访问使用同一份模块，账号选择归各自的表。 */
 public final class FileRegistryImpl implements FileRegistry {
-    private record Entry(Class<? extends FileModule> type, Supplier<? extends FileModule> create) {}
+    private record Entry(Class<? extends FileModule> type, Lazy<? extends FileModule> module) {}
 
     private final Map<String, Entry> entries = new ConcurrentHashMap<>();
-    private final Map<Class<?>, Object> indexes = new ConcurrentHashMap<>();
     private final RootFiles files;
     private final ChangeSignal reloaded = new ChangeSignal();
     private BuildResources current = new BuildResources(ResourceManager.Empty.INSTANCE);
@@ -39,7 +38,7 @@ public final class FileRegistryImpl implements FileRegistry {
         return (FileRegistryImpl) table.fileRegistry();
     }
 
-    RootFiles files() { return files; }
+    public RootFiles files() { return files; }
 
     /** 全部回调完成后才发布新资源。已加载的索引收到通知，下次查询按需重建。 */
     public void reload(ResourceManager manager) {
@@ -60,7 +59,7 @@ public final class FileRegistryImpl implements FileRegistry {
         new TreeMap<>(entries).forEach((key, entry) -> {
             if (!matches(entry, Config.class)) return;
             try (var writer = new BuildWriter(files, resources, key)) {
-                ((Config) entry.create().get()).create(writer);
+                ((Config) entry.module().get()).create(writer);
             } catch (RuntimeException failure) {
                 System.getLogger(FileRegistryImpl.class.getName()).log(System.Logger.Level.WARNING,
                         "文件模块配置失败 " + key, failure);
@@ -70,14 +69,9 @@ public final class FileRegistryImpl implements FileRegistry {
         return resources;
     }
 
-    /** 仅创建索引对象。扫描由所属模块的 init 触发。 */
-    public <T> T index(Class<T> type, java.util.function.Function<RootFiles, T> create) {
-        return type.cast(indexes.computeIfAbsent(type, ignored -> create.apply(files)));
-    }
-
     @Override public void register(String key, Class<? extends FileModule> type) {
         checkKey(key);
-        var entry = new Entry(type, RegistrationFactory.factory(type.asSubclass(FileModule.class)));
+        var entry = new Entry(type, RegistrationFactory.lazy(type.asSubclass(FileModule.class)));
         if (entries.putIfAbsent(key, entry) != null) throw new IllegalArgumentException("重复的文件模块键 " + key);
     }
 
@@ -98,10 +92,10 @@ public final class FileRegistryImpl implements FileRegistry {
         return entry != null && contract.isAssignableFrom(entry.type());
     }
 
-    Supplier<? extends FileModule> factory(String key) {
+    FileModule get(String key) {
         checkKey(key);
         var entry = entries.get(key);
-        return entry == null ? null : entry.create();
+        return entry == null ? null : entry.module().get();
     }
 
     private static void checkKey(String key) {

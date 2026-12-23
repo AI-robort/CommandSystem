@@ -4,7 +4,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.modscan.ModAnnotation;
 import net.neoforged.neoforgespi.language.ModFileScanData;
 import org.blackhuhu.commandsystem.api.backend.CommandFrame;
-import org.blackhuhu.commandsystem.api.backend.RegisterCommand;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.BackendMethod;
 import org.blackhuhu.commandsystem.backend.command.CommandTree.Route;

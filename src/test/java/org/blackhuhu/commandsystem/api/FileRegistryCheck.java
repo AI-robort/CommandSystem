@@ -4,8 +4,8 @@ import net.minecraft.nbt.CompoundTag;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.util.thread.SidedThreadGroups;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
+import org.blackhuhu.commandsystem.api.database.file.AccountFileModule;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
-import org.blackhuhu.commandsystem.api.database.storage.StorageContext;
 import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.RegisterFileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.AutoRegistry.VersionedRegistryHandler;
@@ -34,7 +34,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 import static org.blackhuhu.commandsystem.api.DatabaseCheck.*;
 
@@ -49,9 +49,8 @@ final class FileRegistryCheck {
     @Version("1.9") @RegisterFileModule(PACK)
     static class Local implements FileModule {
         Local() { constructed.incrementAndGet(); }
-        @Override public void init(DataObject data, Runnable load) {
+        @Override public void init(DataObject init) {
             initialized.incrementAndGet();
-            load.run();
         }
         @Override public Optional<File> resolve(String request) {
             resolutions.incrementAndGet();
@@ -62,13 +61,8 @@ final class FileRegistryCheck {
     }
 
     @Version("1.10") @RegisterFileModule(value = PACK, side = Side.SERVER)
-    static final class Pack extends Local {
-        private DataNode node;
-        @Override public void init(StorageContext context) {
-            node = context.node();
-            super.init(context.data(), context::load);
-        }
-        @Override public Optional<File> resolve(String request) {
+    static final class Pack extends Local implements AccountFileModule {
+        @Override public Optional<File> resolve(DataNode node, String request) {
             resolutions.incrementAndGet();
             return node.get().map(data -> new File("packs/" + text(data, "controlPackKey"), request));
         }
@@ -174,10 +168,10 @@ final class FileRegistryCheck {
                 select(one, "A");
                 select(two, "B");
                 check(read(first).equals("A") && read(second).equals("B"), "账号选包必须隔离");
-                check(constructed.get() == 3 && initialized.get() == 3, "同一账号不应重复构造");
-                check(storage.release(PACK) && read(first).equals("A") && constructed.get() == 4, "下属释放、存档与重建");
+                check(constructed.get() == 2 && initialized.get() == 2, "同端不同账号应共享文件模块");
+                check(table.release(ROOT, PACK) && read(first).equals("A") && constructed.get() == 2, "只重建本账号的下属节点");
                 check(table.release(ROOT) && read(first).equals("A"), "根目录释放后原句柄不能复用");
-                check(!storage.release(PACK), "旧根实例不应能释放新树的模块");
+                check(!storage.release(PACK) && read(second).equals("B"), "共享根不能代替某个账号释放下属");
                 paths(root, one);
                 var mark = first.getBridges().get("read").getDirtyMark();
                 check(!mark.getAsBoolean(), "刷新完毕应为净");
@@ -216,9 +210,9 @@ final class FileRegistryCheck {
     private static void registerSelection() {
         ServerAccountManager.getInstance().registerHandle("select", (table, key, req) -> {
             var child = table.bridges(ROOT, RootFileStorage.class).child(PACK, Pack.class);
-            return table.handle(Map.of("set", child.write((pack, data) -> {
-                Supplier<DataObject> commit = () -> {
-                    pack.node.put(object("controlPackKey", text(data, "pack")));
+            return table.handle(Map.of("set", child.write((pack, view, data) -> {
+                Function<DataNode, DataObject> commit = node -> {
+                    node.put(object("controlPackKey", text(data, "pack")));
                     return data;
                 };
                 return CompletableFuture.completedFuture(commit);

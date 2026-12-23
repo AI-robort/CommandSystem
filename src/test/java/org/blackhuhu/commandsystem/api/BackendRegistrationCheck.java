@@ -1,8 +1,8 @@
 package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
-import org.blackhuhu.commandsystem.api.backend.RegisterBackend;
-import org.blackhuhu.commandsystem.api.backend.RegisterCommand;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterBackend;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.ClientBackend;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.ServerBackend;
@@ -50,7 +50,7 @@ final class BackendRegistrationCheck {
         static int constructed;
         static boolean saveFails = true;
         Retry() { constructed++; }
-        @Override public void init(Context context) {
+        @Override public void init(DataObject data) {
             if (constructed == 1) throw new IllegalStateException("first init");
         }
         @Override public void saveOnRelease() {

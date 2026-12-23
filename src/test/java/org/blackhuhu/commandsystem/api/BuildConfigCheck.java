@@ -5,6 +5,7 @@ import net.minecraft.server.packs.PackResources;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
+import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.ConfigWriter;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.RegisterFileModule;
@@ -60,7 +61,12 @@ final class BuildConfigCheck {
 
     @RegisterFileModule(value = "extra", side = Side.SERVER) @Version("1.1")
     static final class Extra extends Old {
+        static int constructed, initialized;
+        static Extra configured;
+        Extra() { constructed++; }
+        @Override public void init(DataObject shared) { initialized++; }
         @Override public void create(ConfigWriter writer) {
+            configured = this;
             check(writer.side() == Side.SERVER, "配置回调执行端错误");
             callbacks.incrementAndGet();
             writer.build("settings", ResourceLocation.parse("demo:extra/build.json"));
@@ -191,12 +197,18 @@ final class BuildConfigCheck {
             var table = db.getSystemAccount();
             check(table.fileRegistry().has("build") && !table.has("build", FileModule.class), "build 应挂在 root_file");
             table.fileRegistry().register("a_inspect", Inspect.class);
+            int previous = Extra.constructed;
+            int initCount = Extra.initialized;
+            check(table.fileRegistry().has("extra") && Extra.constructed == previous, "查键不应触发懒加载");
             PackIndex.reload(table, assets);
             try {
                 Inspect.expired.build("late", null);
                 throw new AssertionError("回调结束后仍能写入");
             } catch (IllegalStateException expected) {}
             check(callbacks.get() == 1 && table.getInstance().isEmpty(), "未按端执行独立配置阶段");
+            var configured = Extra.configured;
+            check(configured != null && Extra.constructed == previous + 1 && Extra.initialized == initCount,
+                    "配置只构造惰性对象，不能绑定账号或初始化读取阶段");
             check(Files.isDirectory(root.resolve("empty/shared")) && Files.isDirectory(root.resolve("also"))
                     && Files.isDirectory(root.resolve("settings/server-only")), "空目录、第三方配置");
             check(Files.readString(root.resolve("ui/page.html")).equals("<page>选择</page>\r\n")
@@ -221,6 +233,14 @@ final class BuildConfigCheck {
             check(rootStorage.has("build", FileModule.class, Config.class)
                     && rootStorage.has("control_pack", FileModule.class, Config.class)
                     && !rootStorage.has("read_only", FileModule.class, Config.class), "Config 类型匹配");
+            var playerTable = db.getDataTable(db.getAccountUuid(player));
+            var one = table.bridges("root_file", DataStorage.class).child("extra", Extra.class)
+                    .wrap((module, node, data) -> CompletableFuture.completedFuture(data), () -> true);
+            var two = playerTable.bridges("root_file", DataStorage.class).child("extra", Extra.class)
+                    .wrap((module, node, data) -> CompletableFuture.completedFuture(data), () -> true);
+            await(CompletableFuture.allOf(one.prepare().toCompletableFuture(), two.prepare().toCompletableFuture()));
+            check(table.getInstance().contains(configured) && playerTable.getInstance().contains(configured)
+                    && Extra.initialized == initCount + 1, "配置与不同账号读取应复用唯一实例");
             var rootFile = db.call(player, "root_file", object("request", "ui/gui.json"));
             check(text(await(rootFile.get("read", null)), "title").equals("menu"), "根清单默认内容");
             readPack(player, "demo", "control_pack:demo_blue/ui/page.json", "demo");
@@ -239,6 +259,7 @@ final class BuildConfigCheck {
                     """);
             assets.put("demo:broken", "recovered");
             PackIndex.reload(table, assets);
+            check(Extra.configured == configured && Extra.constructed == previous + 1, "配置重载重复构造模块");
             check(callbacks.get() == 2 && assets.reads.get(DEFAULT).get() == 1
                     && assets.reads.get("demo:selector.json").get() == 1, "重载打开了已有目标的源资源");
             check(Files.readString(root.resolve("retry.bin")).equals("recovered")

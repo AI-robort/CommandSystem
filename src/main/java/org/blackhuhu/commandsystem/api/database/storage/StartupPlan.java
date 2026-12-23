@@ -1,5 +1,7 @@
 package org.blackhuhu.commandsystem.api.database.storage;
 
+import org.blackhuhu.commandsystem.api.database.table.DataNode;
+
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -22,11 +24,11 @@ public interface StartupPlan extends DataStorage {
     }
 
     /** 重复登记同一账号、同一路径只恢复一次。 */
-    boolean require(UUID account, String... path);
+    boolean require(DataNode system, UUID account, String... path);
 
     /** 该账号已无任务需要此路径时撤销登记。 */
-    boolean remove(UUID account, String... path);
+    boolean remove(DataNode system, UUID account, String... path);
 
     /** 入口初始化完成后，数据库一次性取得本轮要恢复的目标。 */
-    List<Target> targets();
+    List<Target> targets(DataNode system);
 }

@@ -1,16 +1,14 @@
 package org.blackhuhu.commandsystem.backend;
 
-import org.blackhuhu.commandsystem.api.Context;
 import org.blackhuhu.commandsystem.api.backend.CommandFrame;
-import org.blackhuhu.commandsystem.api.backend.RegisterBackend;
-import org.blackhuhu.commandsystem.api.backend.RegisterCommand;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterBackend;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.CommandFunction;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.SystemIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
-import org.blackhuhu.commandsystem.database.ServerAccountManager;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.concurrent.CompletableFuture;
@@ -20,7 +18,7 @@ import java.util.concurrent.CompletionStage;
 abstract class BackendProbe implements BackendMethod {
     static final SystemIdentity SYSTEM = new SystemIdentity() {};
     boolean ready;
-    @Override public void init(Context context) { ready = true; }
+    @Override public void init(DataObject data) { ready = true; }
     @Override public void saveOnRelease() { ready = false; }
     @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
     @Override public boolean release(String key) { return false; }
@@ -37,7 +35,6 @@ abstract class BackendProbe implements BackendMethod {
         public CompletionStage<DataObject> function(CommandFrame frame, DataObject input) {
             if (!ready || Side.current() != Side.SERVER) throw new AssertionError("服务端初始化或线程错误");
             var identity = (PlayerIdentity) frame.getIdentity();
-            ServerAccountManager.getInstance().getAccountUuid(identity);
             long slot = input.get("slot").orElseThrow().toJava(Long.class);
             return frame.call("probe focus " + slot).thenApply(reply -> {
                 if (!reply.get("player").orElseThrow().toJava(String.class).equals(identity.playerUuid().toString()))

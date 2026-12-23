@@ -9,7 +9,7 @@ import java.lang.annotation.Target;
 
 /**
  * 将有无参构造器的 FileModule 挂到本端根目录。与类上直接声明的 @Version 配合使用。
- * value 是直属模块键，文件请求中用它作为首段。业务实例由各账号的数据表按需创建。
+ * value 是直属模块键，文件请求中用它作为首段。每个逻辑端按键懒加载一个共享模块。
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)

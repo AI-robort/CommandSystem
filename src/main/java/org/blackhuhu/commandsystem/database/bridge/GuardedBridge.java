@@ -1,231 +1,169 @@
 package org.blackhuhu.commandsystem.database.bridge;
 
+import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
-import org.blackhuhu.commandsystem.database.account.Binding;
-import org.blackhuhu.commandsystem.database.cache.BakeQueue;
+import org.blackhuhu.commandsystem.database.handle.BusinessData;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
+import org.blackhuhu.commandsystem.database.table.AccountTable;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.io.IOException;
-import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
-/** 签发时复制授权，不在表中存放当前调用者。每个等待者独立复核共享任务的结果。 */
-public final class GuardedBridge implements PermissionBridge {
-    enum Kind { READ, WATCH, WRITE }
+/** 当前桥独享授权和标记。异步阶段不占用表锁，提交前在表内验证仍持有原绑定。 */
+@ApiStatus.Internal
+public final class GuardedBridge<T extends DataStorage> implements PermissionBridge {
+    @FunctionalInterface
+    interface Action<T> {
+        CompletionStage<DataObject> apply(T storage, AccountTable.Operation operation, DataObject input,
+                                          DirtyMarkTransfer dirty);
+    }
 
-    private final StorageBridges<?> target;
+    private final AccountTable table;
+    private final List<String> path;
+    private final Class<T> type;
+    private final List<Path> sources;
     private final BooleanSupplier allowed;
     private final Predicate<DataObject> accepts;
-    private final Kind kind;
-    private final StorageBridges.Operation operation;
-    private final String variant;
-    private final Binding binding;
-    private final BakeQueue.Entry cache;
-    private final boolean reuseArguments;
+    private final Action<T> action;
+    private final boolean prepareWrite;
+    private volatile Runnable notification;
+    private final DirtyMarkTransfer mark = new DirtyMarkTransfer(this::notifyDirty);
+    private final BooleanSupplier view = mark::isDirty;
     private final ChangeSignal changes;
-    private final DirtyMarkTransfer fileMark;
-    private volatile ResolvedFile resolved;
-    private final DirtyMarkTransfer mark = new DirtyMarkTransfer();
-    private final DirtyMarkTransfer sourceNotice = new DirtyMarkTransfer(this::notifyDirty);
-    private volatile Runnable onDirty;
+    private final ChangeSignal shared;
 
-    GuardedBridge(StorageBridges<?> target, BooleanSupplier allowed, Predicate<DataObject> accepts,
-                  Kind kind, StorageBridges.Operation operation) {
-        this(target, allowed, accepts, kind, operation, null);
-    }
-
-    GuardedBridge(StorageBridges<?> target, BooleanSupplier allowed, Predicate<DataObject> accepts,
-                  Kind kind, StorageBridges.Operation operation, String variant) {
-        this(target, allowed, accepts, kind, operation, variant, new Binding(target.table(), target.table()), null, false);
-    }
-
-    private GuardedBridge(StorageBridges<?> target, BooleanSupplier allowed, Predicate<DataObject> accepts,
-                          Kind kind, StorageBridges.Operation operation, String variant, Binding binding,
-                          BakeQueue.Entry cache, boolean reuseArguments) {
-        this.target = target;
-        this.allowed = allowed;
-        this.accepts = accepts;
-        this.kind = kind;
-        this.operation = operation;
-        this.variant = variant;
-        this.binding = binding;
-        this.cache = cache;
-        this.reuseArguments = reuseArguments;
-        if (cache == null && (target.file() != null || kind == Kind.WATCH)) {
-            changes = new ChangeSignal();
-            fileMark = new DirtyMarkTransfer(this::sourceChanged);
-            target.slot().changes().watch(fileMark);
-        } else {
-            changes = cache == null ? target.slot().changes() : cache.changes();
-            fileMark = null;
-        }
-        changes.watch(mark);
-        binding.watch(mark);
-    }
-
-    public GuardedBridge issue(Binding grant, BakeQueue queue, BakeQueue.Key key, boolean reuse) {
-        if (target.table() != grant.table() || !grant.valid() || !allowed.getAsBoolean()) return null;
-        BakeQueue.Entry entry = null;
-        if (key != null && variant != null) {
-            entry = queue.dynamic(key, variant, target.slot().changes());
-        } else if (key != null && kind == Kind.READ) {
-            entry = queue.entry(key, target.slot().changes(), target.file());
-        }
-        return new GuardedBridge(target, allowed, accepts, kind, operation, variant, grant, entry, reuse);
-    }
-
-    public String variant() {
-        return variant;
+    GuardedBridge(AccountTable table, List<String> path, Class<T> type, List<Path> sources, BooleanSupplier allowed,
+                  Predicate<DataObject> accepts, boolean prepareWrite, Action<T> action) {
+        this.table = table;
+        this.path = path;
+        this.type = type;
+        this.sources = sources;
+        this.allowed = Objects.requireNonNull(allowed);
+        this.accepts = Objects.requireNonNull(accepts);
+        this.action = action;
+        this.prepareWrite = prepareWrite;
+        this.changes = table.watch(path, mark);
+        this.shared = table.sharedSignal(path);
     }
 
     public boolean authorized() {
-        return binding.valid() && allowed.getAsBoolean();
+        try { return table.valid() && allowed.getAsBoolean(); }
+        catch (RuntimeException invalid) { return false; }
     }
 
-    public boolean reading() {
-        return kind != Kind.WRITE;
-    }
+    public boolean grantedBy(AccountTable issuer) { return table == issuer && authorized(); }
+    @Override public BooleanSupplier getDirtyMark() { return view; }
 
-    public boolean accepts(DataObject data) {
-        return authorized() && accepts.test(data);
-    }
-
-    public boolean bakeable() {
-        return cache != null;
-    }
-
-    public boolean usesCache(DataObject data) {
-        return cache != null && (data == null || reuseArguments);
-    }
-
-    public BakeQueue.Product product(DataObject data) {
-        if (!usesCache(data) || !accepts(data)) return null;
-        return cache.product();
-    }
-
-    public CompletionStage<BakeQueue.Product> existingProduct() {
-        if (cache == null || !accepts(null)) return CompletableFuture.completedFuture(null);
-        if (target.file() != null) {
-            try {
-                watchFile();
-            } catch (IOException failure) {
-                return CompletableFuture.completedFuture(null);
-            }
-        }
-        return cache.existing(() -> accepts(null));
-    }
-
-    /** 只转发实际来源的变化。读取失败已通过回包告知，不能让依赖该桥的烘焙反复重试。 */
-    public void onDirty(Runnable callback) {
-        onDirty = callback;
-        changes.watch(sourceNotice);
-        if (mark.isDirty()) notifyDirty();
+    /** 跨端会话只订阅通知，不能取得可写标记。 */
+    public void onDirty(Runnable notify) {
+        notification = notify;
+        if (notify != null && mark.isDirty()) notifyDirty();
     }
 
     private void notifyDirty() {
-        Runnable callback = onDirty;
-        if (callback != null && binding.valid()) callback.run();
-    }
-
-    private void sourceChanged() {
-        fileMark.markClean();
-        changes.changed();
-    }
-
-    /** 每次定位只保留当前依赖。旧通知即使已排队，也不能污染新路径或取消别人的监听。 */
-    private final class ResolvedFile {
-        final DirtyMarkTransfer listener = new DirtyMarkTransfer(() -> {
-            if (resolved == this && binding.valid()) changes.changed();
-        });
-    }
-
-    /** 文件服务只弱引用标记，非缓存读取的标记随本桥一起释放。 */
-    private void watchFile() throws IOException {
-        if (target.watcher() == null) throw new IOException("本端文件服务未启动");
-        try {
-            if (cache != null) cache.watchFile(target.watcher());
-            else target.watcher().watch(target.file(), fileMark);
-        } catch (RuntimeException failure) {
-            throw new IOException("文件监听失败", failure);
-        }
-    }
-
-    @Override public BooleanSupplier getDirtyMark() {
-        return mark::isDirty;
+        var callback = notification;
+        if (callback != null) callback.run();
     }
 
     @Override public CompletionStage<Void> prepare() {
+        if (!authorized()) return CompletableFuture.failedStage(new IllegalStateException("REAPPLY"));
         try {
-            requireValid();
-            return target.prepare().thenRun(this::requireValid);
+            return table.prepare(path).thenAccept(storage -> {
+                if (!authorized()) throw new IllegalStateException("REAPPLY");
+                type.cast(storage);
+            });
         } catch (RuntimeException failure) {
-            return CompletableFuture.failedFuture(failure);
+            return CompletableFuture.failedStage(failure);
         }
     }
 
-    private void requireValid() {
-        if (!authorized()) throw new IllegalStateException("授权已失效，请重新申请句柄");
+    private boolean accepts(DataObject data) {
+        try { return accepts.test(data); }
+        catch (RuntimeException invalid) { return false; }
     }
 
     @Override public CompletionStage<DataObject> call(DataObject data) {
+        if (!authorized()) return IssuedHandle.failure("REAPPLY");
+        final DataObject input;
+        try { input = data == null ? null : data.copy(); }
+        catch (IllegalArgumentException invalid) { return IssuedHandle.failure("INVALID_INPUT"); }
+        if (!accepts(input)) return IssuedHandle.failure("INVALID_INPUT");
+        var result = new CompletableFuture<DataObject>();
         try {
-            if (target.slot().closed() || !accepts(data)) return denied();
-            if (kind == Kind.WRITE) return execute(data, data).thenCompose(value ->
-                    accepts(data) ? CompletableFuture.completedFuture(value) : denied());
-            mark.markClean();
-            sourceNotice.markClean();
-            var version = changes.snapshot();
-            if (target.file() != null) {
-                watchFile();
-                if (!Files.isRegularFile(target.file())) {
-                    if (cache != null) cache.invalidate();
-                    mark.markDirty();
-                    return CompletableFuture.completedFuture(IssuedHandle.error("FILE_NOT_FOUND"));
+            table.acquire(path, allowed, !prepareWrite).whenComplete((op, error) -> {
+                if (error != null) {
+                    result.complete(IssuedHandle.error(authorized() ? "LOAD_FAILED" : "REAPPLY"));
+                    return;
                 }
-            }
-            CompletionStage<DataObject> work;
-            if (cache != null && variant != null) {
-                work = cache.readWatched(() -> accepts(data), dirty ->
-                        operation.run(binding, data, () -> accepts(data), dirty));
-            } else if (usesCache(data)) {
-                work = cache.read(() -> accepts(data), () -> execute(null, data));
-            } else {
-                work = execute(data, data);
-            }
-            return work.thenCompose(value -> {
-                if (!accepts(data)) return denied();
-                if (!changes.current(version))
-                    return CompletableFuture.completedFuture(data).thenComposeAsync(this::call);
-                if (IssuedHandle.failed(value)) mark.markDirty();
-                return CompletableFuture.completedFuture(value);
-            }).whenComplete((value, failure) -> {
-                if (failure != null) mark.markDirty();
+                execute(op, input, result);
             });
-        } catch (IOException failure) {
+        } catch (RuntimeException invalid) {
+            result.complete(IssuedHandle.error("REAPPLY"));
+        }
+        return result.minimalCompletionStage();
+    }
+
+    private void execute(AccountTable.Operation op, DataObject input, CompletableFuture<DataObject> result) {
+        try {
+            if (!authorized() || !accepts(input)) {
+                op.close();
+                result.complete(IssuedHandle.error("REAPPLY"));
+                return;
+            }
+            if (!type.isInstance(op.storage())) {
+                op.close();
+                result.complete(IssuedHandle.error("TYPE_MISMATCH"));
+                return;
+            }
+            mark.markClean();
+            // 签发只关联绑定失效。首次读取后才应收到源数据变更，预加载不能污染其他新桥。
+            long version = changes.watch(mark);
+            long sharedVersion = shared.watch(mark);
+            for (var file : sources) table.watcher().watch(file, mark);
+            var stage = Objects.requireNonNull(action.apply(type.cast(op.storage()), op, input, mark));
+            stage.whenComplete((answer, error) -> deliver(op, input, version, sharedVersion, answer, error, result));
+        } catch (IOException error) {
+            op.close();
             mark.markDirty();
-            return CompletableFuture.completedFuture(IssuedHandle.error("WATCH_FAILED"));
-        } catch (RuntimeException failure) {
-            mark.markDirty();
-            return CompletableFuture.failedFuture(failure);
+            result.complete(IssuedHandle.error("WATCH_FAILED"));
+        } catch (Throwable failure) {
+            deliver(op, input, changes.version(), shared.version(), null, failure, result);
         }
     }
 
-    private CompletionStage<DataObject> execute(DataObject arguments, DataObject request) {
-        if (!accepts(request)) return denied();
-        if (kind == Kind.WATCH) {
-            var file = new ResolvedFile();
-            resolved = file;
-            return operation.run(binding, arguments, () -> accepts(request), file.listener);
+    private void deliver(AccountTable.Operation op, DataObject input, long version, long sharedVersion,
+                         DataObject answer, Throwable error,
+                         CompletableFuture<DataObject> result) {
+        DataObject output = null;
+        Throwable failure = null;
+        try (op) {
+            if (!authorized() || !accepts(input)) output = IssuedHandle.error("REAPPLY");
+            else if (error != null) failure = error;
+            else if (answer == null || !BusinessData.valid(answer, false)) output = IssuedHandle.error("INVALID_RESULT");
+            else if (IssuedHandle.failed(answer)) output = answer.copy();
+            else if (!op.modified() && (version != changes.version() || sharedVersion != shared.version()))
+                output = IssuedHandle.error("REAPPLY");
+            else {
+                output = answer.copy();
+                op.commit();
+                if (!authorized()) output = IssuedHandle.error("REAPPLY");
+            }
+        } catch (IllegalStateException stale) {
+            output = IssuedHandle.error("REAPPLY");
+        } catch (Throwable invalid) {
+            failure = invalid;
         }
-        return operation.run(binding, arguments, () -> accepts(request), null);
-    }
-
-    private static CompletionStage<DataObject> denied() {
-        return CompletableFuture.completedFuture(IssuedHandle.error("REAPPLY"));
+        if (failure != null || IssuedHandle.failed(output)) mark.markDirty();
+        if (failure != null) result.completeExceptionally(failure);
+        else result.complete(output);
     }
 }

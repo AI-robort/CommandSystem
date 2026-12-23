@@ -32,6 +32,13 @@ public final class FileWatchEvents {
         return current().watcher();
     }
 
+    /** 数据库异步回调使用管理器捕获的逻辑端，不从工作线程反推。 */
+    public static FileWatchService watcher(Side side) {
+        Services services = ACTIVE.get(side);
+        if (services == null) throw new IllegalStateException(side + " 文件服务未运行");
+        return services.watcher();
+    }
+
     /** 当前逻辑端共享的文件读写器，带脏标记的读取使用本端的监听服务。 */
     public static DataFileReader files() {
         return current().files();

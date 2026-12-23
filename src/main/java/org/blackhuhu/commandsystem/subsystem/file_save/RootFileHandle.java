@@ -1,7 +1,8 @@
 package org.blackhuhu.commandsystem.subsystem.file_save;
 
-import org.blackhuhu.commandsystem.api.database.handle.RegisterDataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
+import org.blackhuhu.commandsystem.api.database.file.AccountFileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
@@ -33,12 +34,13 @@ public final class RootFileHandle {
             if (separator < 0) return table.handle(Map.of());
             String local = request.substring(separator + 1);
             if (local.contains(":")) return table.handle(Map.of());
-            read = root.child(first, FileModule.class).watch((module, dirty) ->
-                    registry.files().read(() -> module.resolve(local), dirty), () -> true);
+            read = root.child(first, FileModule.class).watch((module, node, dirty) ->
+                    registry.files().read(() -> module instanceof AccountFileModule scoped
+                            ? scoped.resolve(node, local) : module.resolve(local), dirty), () -> true);
         } else {
             if (request.contains(":")) return table.handle(Map.of());
             // 后续如登记了同名模块，已签发的普通路径不能继续绕过它。
-            read = root.watch((storage, dirty) -> storage.read(request, dirty), () -> !registry.has(first));
+            read = root.watch((storage, node, dirty) -> storage.read(request, dirty), () -> !registry.has(first));
         }
         return table.handle(Map.of("read", read));
     }

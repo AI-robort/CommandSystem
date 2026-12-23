@@ -103,7 +103,7 @@ public final class DataObject implements org.blackhuhu.commandsystem.api.zzz_rea
 
     @Override public DataObject with(String key, Value value) {
         check(key, value);
-        var copy = copyOf(this);
+        var copy = copy();
         copy.values.put(key, copyField(ValueContainer.of(value), new IdentityHashMap<>()));
         return copy;
     }
@@ -114,9 +114,14 @@ public final class DataObject implements org.blackhuhu.commandsystem.api.zzz_rea
 
     @Override public DataObject without(String key) {
         checkKey(key);
-        var copy = copyOf(this);
+        var copy = copy();
         copy.values.remove(key);
         return copy;
+    }
+
+    /** 复制字段表、字段容器和协议子结构。普通 Java 引用保持原身份。 */
+    @Override public DataObject copy() {
+        return copyOf(this);
     }
 
     /** 宿主保存事务数据、授权依据或订阅键时隔离可写字段。本地 Java 引用保持原身份。 */

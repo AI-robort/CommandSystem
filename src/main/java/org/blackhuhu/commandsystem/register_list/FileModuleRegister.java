@@ -10,10 +10,13 @@ import org.blackhuhu.commandsystem.version.VersionManager;
 import org.blackhuhu.commandsystem.version.VersionManager.Entry;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 
-/** 扫描时按端和模块键选版。装配时只加载本端胜出的类型，实例由账号表按需创建。 */
+/** 扫描时按端和模块键选版。文件注册与数据库下属方法使用同一批胜出的类型。 */
 public final class FileModuleRegister {
+    public static final String ROOT = "root_file";
     private static final FileModuleRegister CLIENT = new FileModuleRegister(Side.CLIENT);
     private static final FileModuleRegister SERVER = new FileModuleRegister(Side.SERVER);
 
@@ -22,6 +25,14 @@ public final class FileModuleRegister {
 
     private FileModuleRegister(Side side) {
         versions = new VersionManager<>(side.directory() + "/file/module", modules);
+    }
+
+    /** 自动登记和手动登记共用同一条分段路径，不与含斜杠的顶层键混淆。 */
+    public static List<String> path(String key) {
+        if (key.isBlank() || !key.equals(key.strip()) || key.indexOf('\0') >= 0 || key.contains("/")
+                || key.contains("\\") || key.contains(":") || key.equals(".") || key.equals(".."))
+            throw new IllegalArgumentException("无效的文件模块键 " + key);
+        return List.of(ROOT, key);
     }
 
     static void onScan(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
@@ -35,13 +46,17 @@ public final class FileModuleRegister {
     }
 
     public static void install(Side side, FileRegistry registry) {
+        forEachSelected(side, registry::register);
+    }
+
+    static void forEachSelected(Side side, BiConsumer<String, Class<? extends FileModule>> register) {
         if (side != Side.CLIENT && side != Side.SERVER) throw new IllegalArgumentException("文件模块需要具体的逻辑端");
         var selected = side == Side.CLIENT ? CLIENT : SERVER;
         var loader = Thread.currentThread().getContextClassLoader();
         selected.modules.forEach((key, entry) -> {
             try {
                 var type = Class.forName(entry.member(), false, loader).asSubclass(FileModule.class);
-                registry.register(key, type);
+                register.accept(key, type);
             } catch (ClassNotFoundException e) {
                 throw new IllegalArgumentException("找不到文件模块类 " + entry.member(), e);
             }

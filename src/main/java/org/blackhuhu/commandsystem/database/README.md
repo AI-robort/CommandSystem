@@ -5,16 +5,17 @@
 | 目录 | 职责 |
 | --- | --- |
 | [register_list](../register_list/) | 数据保存工厂和句柄分别按逻辑端、键与版本选出实现 |
-| [account](account/) | 管理单端的系统账号、注册表和队列，切号时撤销旧授权 |
+| [管理器](AbstractDatabaseManager.java) | 每端持有注册表和烘焙队列。玩家切号只撤销旧绑定 |
 | [server](server/) | 将账号、玩家绑定和分层存储快照写入主世界的 `commandsystem_accounts` |
-| [subsystem/DataBase](../subsystem/DataBase/) | 提供客户端手势解析 |
-| [table](table/) | 每张表按存储键管理实例和下属工厂，统一保存已提交的节点与配置 |
+| [文件入口](file/) | 数据库的默认根清单与文件位置。控制包默认文件由独立子模块准备 |
+| [registry](registry/) | 本端运行时注册表及按完整路径懒加载的共享实例 |
+| [table](table/) | 每张表管理当前账号的节点、运行态、私有快照和下属分支，统一保存 |
 | [handle](handle/) | 调用签发方法，筛选获准的返回键并生成句柄 |
 | [bridge](bridge/) | 预加载、调用和提交前检查权限，跟踪变化并在交付前复核 |
-| [cache](cache/) | 通过系统账号预热，按账号和返回键去重，验证并保存成品 |
-| [network/database](../network/database/) | 按连接重组分段，绑定玩家入口，配对调用和回包，转发置脏与成品 |
+| [cache](cache/) | 默认文件就绪后按端检查静态数据，用独立线程执行提交的生成函数 |
+| [network](network/) | 按真实玩家连接重组分段，隔离账号绑定，配对调用和回包，转发置脏 |
 
-[DatabaseEvents](../event/data_base/DatabaseEvents.java) 注册网络协议并按方向转交分段。[ClientDatabaseEvents](../event/data_base/ClientDatabaseEvents.java) 和 [ServerDatabaseEvents](../event/data_base/ServerDatabaseEvents.java) 各自负责本端生命周期和会话。文件读取和监听复用 [FileWatchEvents](../event/FileWatchEvents.java) 创建的本端服务。
+[DatabasePayloadRegister](../register_list/DatabasePayloadRegister.java) 注册载荷。[DatabaseRegistryEvents](../event/data_base/DatabaseRegistryEvents.java) 和 [DatabaseConnections](../event/data_base/DatabaseConnections.java) 分别负责管理器和玩家连接的生命周期。文件读取和监听复用 [FileWatchEvents](../event/FileWatchEvents.java) 创建的本端服务。
 
 ## 调用
 
@@ -27,11 +28,11 @@ import org.blackhuhu.commandsystem.database.ServerAccountManager;
 
 ```java
 var client = ClientManager.getInstance();
-DataHandle handle = client.call("commandsystem:gestures", null);
-CompletionStage<DataObject> result = handle.get("resolve", input);
+DataHandle handle = client.remote().getHandle("test:profile/root", null);
+CompletionStage<DataObject> result = handle.get("read", null);
 ```
 
-[手势存储](../subsystem/DataBase/GestureStorage.java) 接收组合键到手势键的映射。用 `client.getPlayerAccount().update("commandsystem:gestures", mapping)` 设置映射，完成后传入含字符串字段 `keys` 的调用参数，例如 `Ctrl+F`。返回字段为 `gesture`。
+示例键来自[游戏检查存储](../../../../../../accountGameCheck/java/org/blackhuhu/commandsystem/database/AccountGameProbe.java)，只在测试世界注册。调用本地存储时使用 `client.call(handleKey, request)`。客户端玩家表和系统表互相独立。服务端首次登录创建账号，之后恢复绑定。切号和断线不删除服务端账号数据。
 
 - 服务端通过 `ServerAccountManager.getInstance().call(identity, handleKey, request)` 选表。无身份入口拒绝申请。系统身份只用于本端。
 - 跨端通过 `client.remote().getHandle(handleKey, request)` 申请。双方须声明对应的句柄和返回键。服务端只使用实际连接的玩家身份。
@@ -42,8 +43,8 @@ CompletionStage<DataObject> result = handle.get("resolve", input);
 
 [自动注册清单](../register_list/AutoRegistryHandler.java) 中有两条并列规则。两个类各自直接声明 `@Version`，按逻辑端独立选版。工厂键和句柄键可以同名。同类同键时高版本胜出，等价版本记录冲突并保留先登记者。
 
-- [手势存储](../subsystem/DataBase/GestureStorage.java) 用 `@RegisterDatabase` 登记无参工厂。存储类实现 `DataStorage`，由数据表管理实例。
-- [手势句柄](../subsystem/DataBase/GestureHandle.java) 用 `@RegisterDataHandle` 登记静态签发入口。每个句柄类只声明一个静态 `getHandle`，需要原句柄键时可在参数中间加上 `String key`。旧的写法需将方法上的注册注解移到独立的句柄类上，`@Bake` 仍标在签发方法上。
+- 存储类实现 `DataStorage`，通过 `@RegisterDatabase` 选版，本端注册表管理该路径的唯一实例。对账号的更新写入当前表对应的节点。
+- 句柄类通过 `@RegisterDataHandle` 独立选版。每个句柄类只声明一个静态 `getHandle`，需要原句柄键时可在参数中间加上 `String key`。`localOnly = true` 拒绝网络申请。
 
 同一个句柄可以选择多个存储。下面的 `summary` 和 `items` 各绑定一个存储的一项操作，分别检查权限、加载和置脏。
 
@@ -61,121 +62,151 @@ final class OverviewHandle {
 }
 ```
 
-`wrap` 接收未绑定的实例方法和权限条件。写操作用 `write`，异步准备只生成提交动作，真正的修改放到返回的 `Supplier<DataObject>` 中。参见 [测试存储](../../../../../../databaseGameCheck/java/org/blackhuhu/commandsystem/database/TestCounter.java) 和 [测试句柄](../../../../../../databaseGameCheck/java/org/blackhuhu/commandsystem/database/TestCounterHandle.java)。
+`wrap` 接收未绑定的实例方法和权限条件。也可以用 `profiles.wrap("value", allowed)` 选择 `@RegisterDataBridge("value")` 登记的私有方法。两类调用均自动注入授权范围内的 `DataTable`。写操作可用 `write`，异步准备只生成提交动作，真正的修改放到返回的 `Function<DataNode, DataObject>` 中。参见[账号与桥检查](../../../../../../test/java/org/blackhuhu/commandsystem/api/AccountBridgeCheck.java)。
 
-版本比较用于自动注册。运行时显式调用 `registerFactory` 和 `registerHandle` 直接替换本端对应的登记项，不参与自动选版。
+版本比较用于自动注册。手动 `registerFactory` 可替换尚未使用的声明。已经开始装配或成功发布的存储不能再替换，以免多个账号看到不同实例。`registerHandle` 可以更新本端后续的签发入口。
 
-`@Bake` 只对获准的读取桥生效。默认按账号隔离，仅无参读取命中。声明 `shared = true` 才跨账号共享。文件读取用 `source(path)` 声明依赖。无法完整编码的结果可在本地使用，跨端烘焙读取返回 `NOT_TRANSFERABLE`。
+通过 `source(path)` 声明文件依赖。需要自行监听时，在桥签名的 `DataObject` 后接收本次签发的 `DirtyMarkTransfer`，交给公共监听服务。签发和预加载都不执行业务。读取前置净，读取过程中到达的新通知保持有效。
+
+`table.markDirty(key)` 通知当前账号。`table.markSharedDirty(key)` 在本次桥调用成功提交后通知本端所有依赖者。两者都不代替节点快照保存。直接修改公共字段时，需要由存储调用 `changes.markDirty()`。
 
 ## 模块选择存储位置
 
-每个 [DataStorage](../api/database/storage/DataStorage.java) 都可覆盖 `init(StorageContext context)`。表会在首次初始化前绑定当前注册路径的 [DataNode](../api/database/table/DataNode.java)。`context.data()` 提供业务参数，`context.node()` 只允许访问本节点及其子树。
+同端相同路径只有一个 [DataStorage](../api/database/storage/DataStorage.java)。[运行时注册表](registry/DatabaseRegistryImpl.java) 合并并发创建请求，首次使用时调用一次 `init(DataObject shared)`，只交付公共依赖。账号首次绑定或释放重建调用 `load(node, initial)`。业务初值由 `table.update(key, data)` 提供，已加载时调用 `update(node, data)`。两个账号可以同时进入同一对象的方法。
+
+下面的计数器没有实例字段。用 `target.wrap(Counter::read, allowed)` 读当前表，用 `target.write(Counter::add, allowed, accepts)` 异步准备并在授权复核后取得可写的 [DataNode](../api/database/table/DataNode.java)。
 
 ```java
-private DataNode node;
-
-@Override public void init(StorageContext context) {
-    node = context.node();
+@RegisterDataBridge
+CompletionStage<DataObject> read(DataTable table, DataObject args) {
+    return table.getDataNode("counter").thenApply(node -> value(count(node)));
 }
 
-// 业务变更通过授权复核后，只提交这一个子节点
-void publish(String key, DataObject snapshot) {
-    node.put(key, snapshot);
+CompletionStage<Function<DataNode, DataObject>> add(DataNode view, DataObject args) {
+    return CompletableFuture.completedFuture(node -> {
+        DataObject next = value(count(node) + 1);
+        node.put(next);
+        return next;
+    });
+}
+
+private long count(DataNode node) {
+    return node.get().map(d -> d.get("number").orElseThrow().toJava(Long.class)).orElse(0L);
+}
+
+private DataObject value(long n) {
+    return new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("number", n));
 }
 ```
 
-节点在内存中保留独立快照，`get()` 按需解码为副本。`child(key)` 取得受限子节点，`childKeys()` 列出有快照的分支，`remove(key)` 删除分支并撤销旧入口。初始化期间的变更在成功后统一发布。释放后旧节点不可复用。服务端随世界保存，客户端节点只在当前表内有效。参见 [StorageContextCheck](../../../../../../test/java/org/blackhuhu/commandsystem/api/StorageContextCheck.java)。
+准备阶段只读 `view`。提交时应使用回调参数 `node`，不能捕获此前的只读入口。子节点继承调用的权限和有效期。可在账号加载或更新时用 `node.putLocal("name", object)` 保存运行时 Java 引用，再通过 `node.local("name")` 取出。它们在解除绑定时丢弃。世界快照只保存明确提交的可编码数据。
 
-**每次业务变更成功时提交一次，统一由表保存。** 下面的计数器在服务端随世界保存，在客户端使用本地 JSON。`increment` 在写入授权复核通过后执行。即使保存时计数器还在处理下一次请求，表也能直接使用上一次提交的值。
-
-```java
-private DataNode node;
-private long count;
-
-@Override public void init(StorageContext context) {
-    node = context.node();
-    var saved = node.hasWorld() ? node.get() : node.getConfig("ui/counter.json");
-    saved.ifPresent(data -> count = data.get("count").orElseThrow().toJava(Long.class));
-}
-
-void increment() {
-    long next = count + 1;
-    DataObject data = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("count", next));
-    if (node.hasWorld()) node.put(data);
-    else node.putConfig("ui/counter.json", data);
-    count = next;
-}
-```
+参见[存储登记检查](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseRegistrationCheck.java)和[跨端会话检查](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseChannelCheck.java)。
 
 | 提交方式 | 实际位置 |
 | --- | --- |
 | 服务端 `node.put(data)` | 主世界 `data/commandsystem_accounts.dat`，按账号 UUID 和完整存储键路径隔离 |
-| 服务端 `node.putConfig("ui/counter.json", data)` | `config/command_system/storage/server/<账号 UUID>/ui/counter.json`，系统账号使用自己的 UUID |
-| 客户端 `node.putConfig("ui/counter.json", data)` | `config/command_system/storage/client/player/ui/counter.json` 或 `client/system/ui/counter.json` |
+| 服务端 `node.putConfig("ui/counter.json", data)` | 本节点的配置快照，随账号进入主世界存档 |
+| 客户端 `node.putConfig("ui/counter.json", data)` | 本地玩家表或系统表内存，释放整张表时丢弃 |
 
-客户端玩家表的配置在本机不同连接间共用。依赖服务端账号的数据应由服务端保存。每个节点使用单独的相对路径，以 `/` 分隔，不接受绝对路径、上级目录或符号链接。格式由本端[文件读写器](../api/database/file/DataFileReader.java)按后缀选择，内置 JSON 是 UTF-8 对象。
+玩家只保存动态数据。配置名使用相对键，禁止绝对路径或上级目录。不单独生成账号目录。默认公共文件走 `ConfigWriter`，静态烘焙文件走 `build.BAKE`。
 
-- **读档。** `getConfig` 优先返回刚提交的版本。文件或快照缺失时返回 `Optional.empty()`，损坏时报告读取失败。仍可在初始化期间调用 `context.load()` 进入 [StoragePersistence](../api/database/storage/StoragePersistence.java) 的读档回调。每次新建实例最多读档一次，手动更新不重新触发回调。
-- **普通保存。** [AccountTable](table/AccountTable.java) 通过 [SnapshotTree](table/SnapshotTree.java) 合并节点变更，交给 [ConfigFiles](table/ConfigFiles.java) 写出配置。写入过程中收到的更新和写入失败的配置留待下次保存。内置 JSON 逐文件替换，多个文件和世界存档之间没有跨文件事务。
-- **释放和退出。** [StorageSlot](table/StorageSlot.java) 负责等待任务停稳并收回节点访问权。手动释放时表只写出该分支的配置，世界数据随下次世界保存写出。关闭时表统一保存剩余变更。数据库在这两种情况下都不会调用业务存储的 `saveOnRelease()`。
+- **读档。** 绑定时可在 `load(node, initial)` 中使用 `node.get()` 或 `node.getConfig(file)`。快照缺失时返回 `Optional.empty()`，手动更新不会再次触发读档。
+- **普通保存。** [AccountTable](table/AccountTable.java) 保留已编码的快照，由 [WorldAccounts](server/WorldAccounts.java) 随主世界保存。保存不唤醒未加载的存储，保存时新发生的变更留到下一轮。
+- **释放和退出。** `table.release("root_file", "control_pack")` 只撤销本账号对应分支的运行态和旧节点。分支正在使用时返回 `false`。共享实例只在本端管理器关闭时释放。
 
-参见[注册存储和配置测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseConfigCheck.java)及[世界存档与关闭测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseStorageCheck.java)。
+参见[账号生命周期检查](../../../../../../test/java/org/blackhuhu/commandsystem/api/AccountLifecycleCheck.java)。
 
 ## 恢复需要继续运行的存储
 
-服务端启动时只从系统表取得一个 [StartupPlan](../api/database/storage/StartupPlan.java)。默认实现 [StartupPlanStorage](server/StartupPlanStorage.java) 通过现有的工厂注册线登记，清单随系统账号写入世界存档。登记或撤销目标时，清单直接向系统表提交新值。各业务模块在运行过程中向各自的节点提交可恢复的数据。
+服务端启动时只从系统表取得一个 [StartupPlan](../api/database/storage/StartupPlan.java)。默认实现 [StartupStorage](server/StartupStorage.java) 通过现有的工厂注册线登记，清单随系统账号写入世界存档。登记或撤销目标时，清单直接向系统表提交新值。各业务模块在运行过程中向各自的节点提交可恢复的数据。
 
-运行帧管理方可以按下例登记一个账号下的任务。示例中的 `"lua"` 代表将来注册的脚本存储键，`accountUuid` 为服务端的账号 UUID。
+运行帧管理方可以按下例登记一个账号下的任务。示例中的 `"lua_instance"` 代表将来注册的脚本存储键，`accountUuid` 为服务端的账号 UUID。
 
 ```java
 var system = ServerAccountManager.getInstance().getSystemAccount();
 var scheduled = system.getDataStorage(StartupPlan.KEY)
         .thenApply(StartupPlan.class::cast)
-        .thenAccept(plan -> {
-            plan.require(accountUuid, "root_file", "control_pack");
-            plan.require(accountUuid, "lua");
+        .thenCombine(system.getDataNode(StartupPlan.KEY), (plan, node) -> {
+            plan.require(node, accountUuid, "root_file", "control_pack");
+            return plan.require(node, accountUuid, "lua_instance");
         });
 ```
 
-等待 `scheduled` 完成后，本次登记已进入系统表。一个路径可以被多个运行帧共用，登记会去重。最后一个依赖它的任务结束时，用同样的参数调用 `plan.remove(...)`。每层存储键单独传入，`"tree", "leaf"` 与单个键 `"tree/leaf"` 对应不同目标。
+等待 `scheduled` 完成后，本次登记已进入系统表。一个路径可以被多个运行帧共用，登记会去重。最后一个依赖它的任务结束时，用同样的参数调用 `plan.remove(node, accountUuid, ...)`。每层存储键单独传入，`"tree", "leaf"` 与单个键 `"tree/leaf"` 对应不同目标。
 
-重开世界时，[StorageStartup](table/StorageStartup.java) 先准备全部目标，再在服务端主线程各调用一次 `DataStorage.start()`。此时可以安全地取得已初始化的依赖。长任务由业务模块调度，`start()` 应及时返回。没有登记的存储保留原有懒加载行为。参见[离线恢复测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseStartupCheck.java)。
+重开世界时，[服务端管理器](ServerAccountManager.java)先准备全部目标，再在服务端主线程各调用一次 `DataStorage.start(node)`。长任务由业务模块调度。没有登记的存储保留懒加载行为。参见[离线恢复检查](../../../../../../accountGameCheck/java/org/blackhuhu/commandsystem/database/AccountClientCheck.java)。
 
 ## 停止运行任务
 
-[StorageLifecycle](../api/database/storage/StorageLifecycle.java) 定义 `void start()` 和 `CompletionStage<Void> stop()`。没有运行任务的存储沿用默认实现。下面以业务模块已有的调度器 `runner` 为例。它在安全暂停点调用传入的回调提交稳定状态，`stopAndWait()` 在最后一次提交完成且任务停稳后结束。
+[StorageLifecycle](../api/database/storage/StorageLifecycle.java) 提供 `start(DataNode node)` 和 `CompletionStage<Void> stop(DataNode node)`。任务和最后一次稳定快照都属于该账号节点。以下假设模块提供了 `Runner`，由账号绑定持有它。
 
 ```java
-private DataNode node;
-
-@Override public void init(StorageContext context) {
-    node = context.node();
+@Override public void load(DataNode node, DataObject initial) {
+    node.putLocal("runner", new Runner(node.get(), node::put));
 }
 
-@Override public void start() {
-    runner.submit(node.get().orElse(null), node::put);
+@Override public void start(DataNode node) {
+    node.local("runner").orElseThrow().toJava(Runner.class).start();
 }
 
-@Override public CompletionStage<Void> stop() {
-    return runner.stopAndWait();
+@Override public CompletionStage<Void> stop(DataNode node) {
+    return node.local("runner").orElseThrow().toJava(Runner.class).stopAndWait();
 }
 ```
 
-运行任务应发布独立的稳定快照。普通保存读取当前快照，不暂停调度器。退出时数据库在独立的虚拟线程调用各模块的 `stop()`。需要访问游戏世界的收尾操作应投递到对应主线程，执行完成后再交付结果。模块应支持没有启动任务时直接完成，以及手动释放失败后的重试。停止回调内不要等待数据库关闭或提交新桥。
+运行中按稳定进度提交快照。普通保存不暂停调度器。退出时，数据库在虚拟线程上通知每个已绑定的节点停止。需要访问游戏世界时将操作投递给逻辑端主线程。所有写入完成后再结束停止阶段，不要在回调中等待数据库关闭或申请新桥。
 
-[停止等待](table/StorageShutdown.java) 的期限是同批共用的 **5 秒**，包括停止通知、返回的异步结果和已受理的操作。超时节点保留上次成功的世界快照或配置文件，未保存过则保持缺失。同一棵树中的其他节点仍可保存。超时只结束数据库的等待，模块仍应自行退出。手动释放超时时保留实例并返回 `false`，允许重试。普通停止异常仍按树处理。参见[停止测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseStopCheck.java)和[超时测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/DatabaseStopTimeoutCheck.java)。
+[停止等待](table/TableShutdown.java)的期限是同批共用的 **5 秒**，包括停止通知、返回的异步结果和在途操作。超时或失败分支保留上次世界快照，未保存过则保持缺失。其他正常分支继续保存。超时后模块应自行退出，迟到的提交无效。
 
 ## 烘焙成品目录
 
-客户端用 `config/command_system/cache/client/`，内置服务端和独立服务端用 `config/command_system/cache/server/`。目录在首次写入时创建，下面按账号或共享范围存放 `.csb` 文件。待写快照达到 8 MiB、每隔 30 秒或正常关闭时批量写盘。只有通过完整性检查且仍有效的成品会写入。
+每端启动且默认文件就绪后，`getBake().bake()` 自动检查一次本端的 `BakeFunction` 和 `@Bake` 存储方法。需要生成时调用 `port.submit(this::generate)`。也可直接使用 `getBake().submit(this::generate)`。检查和生成都在本端独立线程执行，成品固定在 `build.BAKE.resolve(FMLPaths.CONFIGDIR.get())` 定位的 `config/command_system/cache/` 下。登录、切号和账号创建不触发烘焙。
+
+带文件依赖的存储在 `init` 中取得 [`StorageChanges`](../api/database/storage/StorageChanges.java)，并在每轮检查中登记原文件和成品。即使成品当前有效，也要保留登记。
+
+```java
+private StorageChanges changes;
+
+@Override public void init(DataObject shared) {
+    changes = shared.get(DataStorage.CHANGES).orElseThrow().toJava(StorageChanges.class);
+}
+
+@Override public void bake(BakePort port) {
+    changes.watchBake(port, source, product, this::generate);
+}
+```
+
+`product` 位于 `build.BAKE` 定位的目录。可以在生成函数后追加依赖路径。框架在输入或成品被外部修改后重新检查，自己发布的成品只通知读取者。`generate(BakePort port)` 返回前必须完成写入。详见[文件监听游戏检查](../../../../../../defaultFileGameCheck/java/org/blackhuhu/commandsystem/database/WatchedBakeGameCheck.java)。
 
 ## 复测
 
-在仓库根目录使用 JDK 21 和 Gradle 8.8。游戏检查使用独立源集和新世界，报告位于 `build/database-game-check/<本轮编号>/`。
+### 玩家句柄验收
+
+使用[玩家验收脚本](../../../../../../test/gradle/player-handle-check.gradle)启动隔离游戏。该脚本只装入验收所需的存储、注册句柄和场景，不会调用框架内部测试。
 
 ```text
-gradle --offline databaseCheck
-gradle --offline databaseCheck --args=timeout
+gradle --offline --no-configuration-cache -I src/test/gradle/player-handle-check.gradle runPlayerHandleServerCheck runPlayerHandleClientCheck
+```
+
+[客户端](../../../../../../playerHandleCheck/java/org/blackhuhu/commandsystem/database/PlayerHandleClientCheck.java)通过 `client.call` 或 `client.remote().getHandle` 申请句柄，独立服用模拟玩家身份申请。业务操作统一调用 `handle.get(key, data)`，只从 `handle.getBridges()` 返回的获准桥查询脏标记。外部文件编辑用于模拟输入，成品内容和生成次数通过句柄读取。
+
+| 测试注册键 | 验收内容 |
+| --- | --- |
+| `test:profile/root` | 本地与跨端数据隔离、只读授权、玩家写入、公共名称更新、断线重进与存档恢复 |
+| `test:local-note` | 本地文件监听、刷新置净、拒绝跨端申请 |
+| `test:watched-model` | 原文件创建与修改、外部改写及删除成品、自写防循环、重进复用 |
+
+这些注册项仅随测试运行加载。报告位于 `build/player-handle-check/<本轮编号>/client/player-handles.txt` 和 `server/bake-watch-check.txt`。
+
+### 框架内部回归
+
+在仓库根目录使用 JDK 21 和 Gradle 8.8。账号游戏检查使用独立源集和新世界，报告位于 `build/account-game-check/<本轮编号>/`。烘焙和默认文件检查复用后端的隔离游戏目录。
+
+```text
+gradle --offline accountBridgeCheck databaseChannelCheck accountLifecycleCheck
+gradle --offline databaseRegistrationCheck moduleChildrenCheck defaultFileCheck bakeQueueCheck dirtyDataCheck
 gradle --offline build
-gradle --offline --no-configuration-cache -I src/test/gradle/database-game-check.gradle runDatabaseClientCheck runDatabaseServerCheck
+gradle --offline --no-configuration-cache -I src/test/gradle/account-game-check.gradle runAccountClientCheck runAccountServerCheck
+gradle --offline --no-configuration-cache -I src/test/gradle/backend-game-check.gradle -I src/test/gradle/default-file-game-check.gradle runBackendClientCheck runBackendServerCheck
 ```

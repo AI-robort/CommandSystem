@@ -2,8 +2,8 @@ package org.blackhuhu.commandsystem.backend;
 
 import net.minecraft.client.Minecraft;
 import org.blackhuhu.commandsystem.api.backend.CommandFrame;
-import org.blackhuhu.commandsystem.api.backend.RegisterBackend;
-import org.blackhuhu.commandsystem.api.backend.RegisterCommand;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterBackend;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;

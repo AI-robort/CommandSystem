@@ -1,6 +1,6 @@
 package org.blackhuhu.commandsystem.subsystem.file_save.defaults;
 
-import org.blackhuhu.commandsystem.subsystem.file_save.RootFiles;
+import org.blackhuhu.commandsystem.database.file.build;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,21 +20,33 @@ final class BuildFiles {
     BuildFiles(Path root, String folder) {
         this.root = root;
         directory = folder.isEmpty() ? root : resolve(root, folder);
+        if (!folder.isEmpty() && first(directory).equalsIgnoreCase(build.BAKE.directory()))
+            throw new IllegalArgumentException("默认文件不能访问烘焙目录 " + folder);
+    }
+
+    static boolean relativeFile(String name) {
+        if (name.isBlank() || name.indexOf(':') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0)
+            return false;
+        for (String part : name.split("/", -1)) {
+            if (part.isBlank() || part.endsWith(".") || !part.equals(part.strip())) return false;
+        }
+        return true;
     }
 
     private static Path resolve(Path parent, String name) {
-        if (!RootFiles.relativeFile(name))
-            throw new IllegalArgumentException("无效的相对路径 " + name);
-        for (String part : name.split("/")) {
-            if (part.endsWith(".")) throw new IllegalArgumentException("无效的文件名 " + part);
-        }
+        if (!relativeFile(name)) throw new IllegalArgumentException("无效的相对路径 " + name);
         return parent.resolve(name);
+    }
+
+    private String first(Path target) {
+        return root.relativize(target).getName(0).toString();
     }
 
     private Path target(String name) {
         Path target = resolve(directory, name);
-        if (directory.equals(root) && root.relativize(target).getName(0).toString().equalsIgnoreCase("custom"))
-            throw new IllegalArgumentException("根清单不能写入控制包目录 " + name);
+        if (directory.equals(root) && (first(target).equalsIgnoreCase(build.CONTROL_PACK.directory())
+                || first(target).equalsIgnoreCase(build.BAKE.directory())))
+            throw new IllegalArgumentException("根清单不能写入控制包或烘焙目录 " + name);
         return target;
     }
 
@@ -64,8 +76,7 @@ final class BuildFiles {
     }
 
     private boolean parents(Path path, boolean create) throws IOException {
-        if (create && Files.notExists(root.getParent())) Files.createDirectories(root.getParent());
-        if (!directory(root, create)) return false;
+        if (!directory(root.getParent(), create) || !directory(root, create)) return false;
         if (!root.equals(path)) {
             Path current = root;
             for (Path part : root.relativize(path)) {

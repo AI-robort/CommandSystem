@@ -1,0 +1,149 @@
+package org.blackhuhu.commandsystem.database.registry;
+
+import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
+import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
+import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry.Bridge;
+import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.database.table.DataTable;
+import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.ModuleHandle;
+import org.blackhuhu.commandsystem.register_list.StorageDeclaration;
+
+import java.lang.invoke.MethodHandle;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
+
+/** 本端每条完整路径一个句柄。各入口只捕获句柄，不捕获实例、账号、写入头或端口。 */
+final class LazyStorage implements DatabaseRegistry.Storage {
+    private final ModuleHandle<? extends DataStorage> module;
+    private final RegisteredChildren children;
+    private final Map<String, BakeFunction> bakes;
+    private final Map<String, Config> defaults;
+    private final Map<String, Bridge> bridges;
+    private boolean used;
+    private volatile boolean closed;
+
+    LazyStorage(StorageDeclaration declaration, RegisteredChildren children) {
+        this.children = children;
+        module = new ModuleHandle<>(declaration.type());
+        module.init(children.initData());
+        bakes = entries(declaration.bakes(), method -> port -> run(method, Objects.requireNonNull(port)));
+        defaults = entries(declaration.defaults(), method -> writer -> run(method, Objects.requireNonNull(writer)));
+        bridges = entries(declaration.bridges(), RegisteredBridge::new);
+    }
+
+    private static <D, T> Map<String, T> entries(Map<String, D> methods, Function<D, T> wrap) {
+        var result = new LinkedHashMap<String, T>();
+        methods.forEach((key, method) -> result.put(key, wrap.apply(method)));
+        return Collections.unmodifiableMap(result);
+    }
+
+    @Override public Class<? extends DataStorage> type() { return module.type(); }
+    @Override public Map<String, BakeFunction> bakes() { return bakes; }
+    @Override public Map<String, Config> defaultFiles() { return defaults; }
+    @Override public Map<String, Bridge> bridges() { return bridges; }
+
+    @Override public <T> List<T> children(Class<T> type, Class<?>... required) {
+        requireOpen();
+        return children.children(type, required);
+    }
+
+    @Override public DataStorage get() {
+        if (!acquire()) throw new IllegalStateException("存储已关闭 " + type().getName());
+        synchronized (module) {
+            requireOpen();
+            return module.get();
+        }
+    }
+
+    private synchronized boolean acquire() {
+        if (closed) return false;
+        used = true;
+        return true;
+    }
+
+    synchronized boolean retireUnused() {
+        if (used) return false;
+        closed = true;
+        return true;
+    }
+
+    private void requireOpen() {
+        if (closed) throw new IllegalStateException("存储已关闭 " + type().getName());
+    }
+
+    private void run(MethodHandle method, Object argument) {
+        // 两类同步入口在方法返回时即解除占用，不等待端口提交的后台工作。
+        invoke(storage -> {
+            try {
+                method.invoke(storage, argument);
+                return CompletableFuture.completedFuture(null);
+            } catch (RuntimeException | Error e) {
+                throw e;
+            } catch (Throwable failure) {
+                throw new IllegalStateException("执行存储方法失败 " + type().getName(), failure);
+            }
+        }).toCompletableFuture().join();
+    }
+
+    private final class RegisteredBridge implements Bridge {
+        private final StorageDeclaration.Bridge declaration;
+
+        RegisteredBridge(StorageDeclaration.Bridge declaration) {
+            this.declaration = declaration;
+        }
+
+        @Override public boolean needsDirtyMark() { return declaration.needsDirtyMark(); }
+
+        @Override public CompletionStage<DataObject> call(DataTable table, DataObject data, DirtyMarkTransfer mark) {
+            Objects.requireNonNull(table, "table");
+            if (needsDirtyMark()) Objects.requireNonNull(mark, "dirty");
+            return invoke(storage -> {
+                try {
+                    @SuppressWarnings("unchecked")
+                    var result = (CompletionStage<DataObject>) declaration.method().invoke(storage, table, data, mark);
+                    return Objects.requireNonNull(result, "数据桥未返回异步结果");
+                } catch (RuntimeException | Error e) {
+                    throw e;
+                } catch (Throwable failure) {
+                    return CompletableFuture.failedFuture(failure);
+                }
+            });
+        }
+    }
+
+    private <R> CompletionStage<R> invoke(Function<DataStorage, CompletionStage<R>> action) {
+        if (!acquire()) return CompletableFuture.failedFuture(new IllegalStateException("存储已关闭 " + type().getName()));
+        var result = module.invoke(storage -> {
+            requireOpen();
+            return action.apply(storage);
+        });
+        // 清理只跟随真实方法完成。取消外部等待不能取消这里的回调。
+        result.whenComplete((ignored, error) -> {
+            if (closed) release();
+        });
+        return result.toCompletableFuture().minimalCompletionStage();
+    }
+
+    void close() {
+        closed = true;
+        release();
+    }
+
+    private void release() {
+        try {
+            module.release();
+        } catch (RuntimeException failure) {
+            System.getLogger(LazyStorage.class.getName()).log(System.Logger.Level.WARNING,
+                    "关闭数据库存储失败 " + type().getName(), failure);
+        }
+    }
+}

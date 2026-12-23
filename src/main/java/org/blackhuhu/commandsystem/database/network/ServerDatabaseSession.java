@@ -1,0 +1,159 @@
+package org.blackhuhu.commandsystem.database.network;
+
+import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
+import org.blackhuhu.commandsystem.api.database.handle.CrossSideHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
+import org.blackhuhu.commandsystem.database.ServerAccountManager;
+import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
+import org.blackhuhu.commandsystem.database.handle.BusinessData;
+import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
+import org.jetbrains.annotations.ApiStatus;
+
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+/** 每条玩家连接一份。只接受服务端选定的玩家绑定，不从请求中读取身份或账号。 */
+@ApiStatus.Internal
+public final class ServerDatabaseSession extends DatabaseSession {
+    private final UUID player;
+    private CrossSideHandle issuer;
+    private final Map<Long, Binding> bridges = new LinkedHashMap<>();
+    private final Set<Long> recent = new HashSet<>();
+    private long highest;
+    private int pending;
+
+    private static final class Binding {
+        final PermissionBridge bridge;
+        final Set<Long> seen = new HashSet<>();
+        long last;
+        long replySeq;
+        DataObject reply;
+
+        Binding(PermissionBridge bridge) { this.bridge = bridge; }
+
+        boolean valid() { return !(bridge instanceof GuardedBridge<?> guarded) || guarded.authorized(); }
+
+        void detach() {
+            if (bridge instanceof GuardedBridge<?> guarded) guarded.onDirty(null);
+        }
+    }
+
+    public ServerDatabaseSession(UUID player, Executor main, BooleanSupplier connected, Consumer<Part> output) {
+        super(main, connected, output);
+        this.player = player;
+        session = UUID.randomUUID();
+    }
+
+    public UUID player() { return player; }
+
+    public void bind() {
+        if (!live()) return;
+        reset();
+        issuer = ServerAccountManager.Lifecycle.remote(player);
+        epoch++;
+        send(message("bind", 0, 0));
+    }
+
+    private void reset() {
+        bridges.values().forEach(Binding::detach);
+        bridges.clear();
+        recent.clear();
+        pending = 0;
+        highest = 0;
+    }
+
+    @Override void receive(String kind, long id, long seq, DataObject data) {
+        if (issuer == null) return;
+        if (kind.equals("release")) {
+            var old = bridges.remove(id);
+            if (old != null) old.detach();
+            return;
+        }
+        if (seq <= 0 || !(kind.equals("prepare") || kind.equals("call"))) return;
+        var binding = bridges.get(id);
+        if (binding == null) {
+            if (id <= highest - MAX_BRIDGES || !recent.add(id)) {
+                reject(id, seq, "REAPPLY");
+                return;
+            }
+            highest = Math.max(highest, id);
+            recent.removeIf(n -> n <= highest - MAX_BRIDGES);
+            if (bridges.size() >= MAX_BRIDGES) { reject(id, seq, "BUSY"); return; }
+            var issued = issuer.getHandle(field(data, "handle", String.class), optional(data, "request"));
+            var selected = issued.getBridges().get(field(data, "operation", String.class));
+            if (selected == null) { reject(id, seq, "FORBIDDEN"); return; }
+            binding = new Binding(selected);
+            bridges.put(id, binding);
+            if (selected instanceof GuardedBridge<?> guarded)
+                guarded.onDirty(() -> main.execute(() -> {
+                    var current = bridges.get(id);
+                    if (live() && current != null && current.bridge == selected) send(message("dirty", id, 0));
+                }));
+        }
+        if (!binding.valid()) { reject(id, seq, "REAPPLY"); return; }
+        if (seq <= binding.last - MAX_PENDING || !binding.seen.add(seq)) {
+            if (binding.replySeq == seq && binding.reply != null) send(binding.reply);
+            return;
+        }
+        binding.last = Math.max(binding.last, seq);
+        long cutoff = binding.last - MAX_PENDING;
+        binding.seen.removeIf(n -> n <= cutoff);
+        if (pending >= MAX_PENDING) { reject(id, seq, "BUSY"); return; }
+        invoke(binding, id, seq, kind, data);
+    }
+
+    private void invoke(Binding binding, long id, long seq, String kind, DataObject data) {
+        CompletionStage<DataObject> stage;
+        try {
+            stage = kind.equals("prepare")
+                    ? binding.bridge.prepare().thenApply(ignored -> new org.blackhuhu.commandsystem.util.data_object.DataObject())
+                    : binding.bridge.call(optional(data, "input"));
+        } catch (RuntimeException invalid) {
+            stage = CompletableFuture.failedStage(invalid);
+        }
+        long version = epoch;
+        pending++;
+        stage.whenComplete((answer, error) -> main.execute(() -> {
+            if (!live() || version != epoch) return;
+            pending--;
+            if (bridges.get(id) != binding) return;
+            if (!binding.valid()) { reject(id, seq, "REAPPLY"); return; }
+            if (error != null || answer == null) { reject(id, seq, "CALL_FAILED"); return; }
+            if (!BusinessData.valid(answer, true, ServerAccountManager.Lifecycle::accountId)) {
+                reject(id, seq, "UNSUPPORTED_DATA");
+                return;
+            }
+            var reply = message("result", id, seq);
+            reply.put("result", answer);
+            binding.replySeq = seq;
+            binding.reply = reply;
+            if (!send(reply)) {
+                binding.reply = null;
+                reject(id, seq, "UNSUPPORTED_DATA");
+            }
+        }));
+    }
+
+    private void reject(long id, long seq, String code) {
+        var reply = message("result", id, seq);
+        reply.put("result", IssuedHandle.error(code));
+        send(reply);
+    }
+
+    @Override public void close() {
+        if (closed) return;
+        super.close();
+        reset();
+        issuer = null;
+        ServerAccountManager.Lifecycle.disconnect(player);
+    }
+}

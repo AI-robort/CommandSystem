@@ -1,0 +1,68 @@
+package org.blackhuhu.commandsystem.database.registry;
+
+import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
+import org.blackhuhu.commandsystem.api.database.cache.BakePort;
+import org.blackhuhu.commandsystem.api.database.storage.StorageChanges;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
+import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
+import org.blackhuhu.commandsystem.database.cache.BakeQueue;
+import org.jetbrains.annotations.ApiStatus;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+
+/** 一条完整存储路径的公共通知，生命周期与本端注册表一致。 */
+@ApiStatus.Internal
+public final class SharedChanges implements StorageChanges {
+    private final DatabaseRegistryImpl registry;
+    private final List<String> path;
+    private final Supplier<FileWatchService> watcher;
+    private final ChangeSignal readers = new ChangeSignal();
+    private volatile DirtyMarkTransfer files = new DirtyMarkTransfer(this::fileChanged);
+    private volatile boolean resources;
+
+    SharedChanges(DatabaseRegistryImpl registry, List<String> path, Supplier<FileWatchService> watcher) {
+        this.registry = registry;
+        this.path = path;
+        this.watcher = watcher;
+    }
+
+    public ChangeSignal readers() { return readers; }
+    boolean usesResources() { return resources; }
+    void close() { files = null; }
+
+    @Override public void markDirty() { registry.changed(path); }
+    @Override public void watch(DirtyMarkTransfer reader) { readers.watch(Objects.requireNonNull(reader)); }
+    @Override public void watchResources() { resources = true; }
+
+    @Override public void watchFile(Path file) {
+        var mark = files;
+        if (mark == null) throw new IllegalStateException("本端存储已关闭");
+        try {
+            watcher.get().watch(file, mark);
+        } catch (IOException failure) {
+            throw new UncheckedIOException("监听公共文件失败 " + file, failure);
+        }
+    }
+
+    private void fileChanged() {
+        var mark = files;
+        if (mark != null && mark.markClean()) markDirty();
+    }
+
+    @Override public void watchBake(BakePort port, Path source, Path product, BakeFunction generate, Path... dependencies) {
+        watchBake(port, source, product, () -> true, generate, dependencies);
+    }
+
+    @Override public void watchBake(BakePort port, Path source, Path product, BooleanSupplier valid,
+                                    BakeFunction generate, Path... dependencies) {
+        if (!(port instanceof BakeQueue queue)) throw new IllegalArgumentException("请使用所属管理器传入的烘焙端口");
+        queue.watch(this, source, product, valid, generate, dependencies);
+    }
+}

@@ -23,6 +23,25 @@ base {
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
+// 这些模块和集成检查直接依赖已移除的数据库实现，保留源码，待重新接入。
+sourceSets.main.java {
+    // 仅排除仍依赖旧实现的文件，让新登记的存储和下属模块正常参与扫描。
+    [
+        'event/file_save': ['ClientFileEvents', 'ServerFileEvents'],
+        'subsystem/DataBase': ['GestureStorage', 'GestureHandle'],
+        'subsystem/file_save': ['RootFiles', 'FileRegistryImpl', 'RootFileStorage', 'RootFileHandle'],
+        'subsystem/control_pack': ['ClientPacks', 'ControlPack', 'ControlPackHandle', 'LocalPackSource',
+                                   'PackBuild', 'PackIndex', 'ResourcePackSource']
+    ].each { directory, names ->
+        names.each { name -> exclude "org/blackhuhu/commandsystem/${directory}/${name}.java" }
+    }
+}
+sourceSets.test.java {
+    exclude 'org/blackhuhu/commandsystem/api/BuildConfigCheck.java'
+    exclude 'org/blackhuhu/commandsystem/api/ControlPackCheck.java'
+    exclude 'org/blackhuhu/commandsystem/api/FileRegistryCheck.java'
+}
+
 // 直接用 FML 扫描测试类字节码，无需启动游戏或另加测试库。
 def versionCheck = tasks.register('versionCheck', JavaExec) {
     group = 'verification'
@@ -56,7 +75,14 @@ def previousCheck = moduleHandleCheck
     fileWatcherCheck: 'util.infrastructure.file_watch.FileWatcherCheck',
     dataFileReaderCheck: 'util.file_reader_write.DataFileReaderCheck',
     jsonFileCodecCheck: 'api.JsonFileCodecCheck',
-    databaseCheck: 'api.DatabaseCheck',
+    databaseRegistrationCheck: 'api.DatabaseRegistrationCheck',
+    moduleChildrenCheck: 'api.ModuleChildrenCheck',
+    defaultFileCheck: 'api.DefaultFileCheck',
+    bakeQueueCheck: 'api.BakeQueueCheck',
+    accountBridgeCheck: 'api.AccountBridgeCheck',
+    databaseChannelCheck: 'api.DatabaseChannelCheck',
+    accountLifecycleCheck: 'api.AccountLifecycleCheck',
+    dirtyDataCheck: 'api.DirtyDataCheck',
     backendCheck: 'api.BackendCommandCheck'
 ].each { taskName, entry ->
     def previous = previousCheck

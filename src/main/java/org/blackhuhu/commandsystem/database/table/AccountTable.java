@@ -1,217 +1,298 @@
 package org.blackhuhu.commandsystem.database.table;
 
-import org.blackhuhu.commandsystem.api.Context;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.database.bridge.BridgeFactory;
-import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
+import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileRegistry;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
-import org.blackhuhu.commandsystem.database.bridge.StorageBridges;
+import org.blackhuhu.commandsystem.database.bridge.BridgeBuilder;
+import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
+import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
-import org.blackhuhu.commandsystem.register_list.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.database.registry.DatabaseRegistryImpl;
+import org.jetbrains.annotations.ApiStatus;
 
-import java.nio.file.Path;
-import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
-import java.util.stream.Stream;
+import java.util.function.Supplier;
 
-/** 表在整个账号生命周期内稳定，不存放当前玩家或本次请求的授权。 */
+/** 一个账号共享一份表状态。签发视图固定玩家绑定，调用视图进一步限制到目标分支和本次事务。 */
+@ApiStatus.Internal
 public final class AccountTable implements DataTable {
-    /** 本端各表共享声明和文件服务，账号实例、存档及授权不进入这里。 */
-    public record Resources(DatabaseRegistryImpl registry, FileRegistry modules, DataFileReader files,
-                            FileWatchService watcher, Path storageDirectory, Consumer<BooleanSupplier> pump) {}
+    final TableState state;
+    private final AccountBinding binding;
+    private final Operation operation;
 
-    private final Resources resources;
-    private final String scope;
-    private final CompletableFuture<Void> previousClose;
-    private final Map<String, StorageSlot> roots = new ConcurrentHashMap<>();
-    private volatile boolean active = true;
-    private final SnapshotTree snapshots;
-    private CompletableFuture<Void> drained;
-    private CompletionStage<Void> closing;
-
-    public AccountTable(Resources resources, String scope, CompletableFuture<Void> previousClose) {
-        this.resources = resources;
-        this.scope = scope;
-        this.snapshots = new SnapshotTree(new ConfigFiles(resources.storageDirectory().resolve(scope), resources.files()));
-        this.previousClose = previousClose;
+    public AccountTable(DatabaseRegistryImpl registry, UUID account, boolean system, Map<List<String>, NodeSnapshot> initial,
+                        Runnable changed, Supplier<FileWatchService> watcher) {
+        state = new TableState(registry, account, system, initial, changed, watcher);
+        binding = state.lifetime;
+        operation = null;
     }
 
-    public String scope() {
-        return scope;
+    private AccountTable(AccountTable owner, AccountBinding binding, Operation operation) {
+        this.state = owner.state;
+        this.binding = binding;
+        this.operation = operation;
     }
 
-    /** 服务端表的存储范围即账号 UUID。客户端只有本地作用域，不接收服务端账号。 */
-    @Override public UUID getAccount() {
-        return snapshots.hasWorld() ? UUID.fromString(scope) : null;
+    public AccountTable bind() {
+        requireOwner();
+        return new AccountTable(this, new AccountBinding(), null);
     }
 
-    public boolean active() {
-        return active;
+    /** 先在原表上撤销资格。回调由管理器退出绑定锁后执行。 */
+    public Runnable revoke() {
+        if (binding == state.lifetime || operation != null) throw new IllegalStateException("只能撤销玩家绑定");
+        synchronized (state) { return binding.revoke(); }
     }
 
-    @Override public FileRegistry fileRegistry() {
-        if (!active) throw new IllegalStateException("数据表已关闭");
-        return resources.modules();
+    public boolean valid() {
+        return state.lifetime.live && binding.live && (operation == null || operation.valid());
     }
 
-    /** 仅服务端在新表发布之前绑定本账号的存档。未知及未加载的模块保留原始快照。 */
-    public synchronized void restore(Map<List<String>, StorageSnapshot> saved, Runnable changed) {
-        if (snapshots.hasWorld() || !roots.isEmpty() || drained != null) throw new IllegalStateException("只能装入新表");
-        snapshots.restore(saved, changed);
+    private void require() {
+        if (!valid()) throw new IllegalStateException("账号表或本次授权已失效");
     }
 
-    SnapshotTree.Access bind(List<String> path) { return snapshots.bind(path); }
-    void discard(List<String> path) { snapshots.discard(path); }
-    void beginRelease(List<String> path) { snapshots.hold(path); }
-    void endRelease(List<String> path) { snapshots.resume(path); }
-    void flushFiles(List<String> path) { snapshots.checkpoint(path); }
-
-    /** 普通保存只处理已提交的变更。不会遍历、初始化或调用任何业务存储。 */
-    public void checkpoint() {
-        snapshots.checkpoint(List.of());
+    private void requireOwner() {
+        if (operation != null || binding != state.lifetime) throw new IllegalStateException("需要账号表管理权限");
+        require();
     }
 
-    public Map<List<String>, StorageSnapshot> snapshots() {
-        return snapshots.saved();
+    private void requireIssuer() {
+        require();
+        if (state.stopping) throw new IllegalStateException("账号表已停止接收调用");
+        if (operation != null) throw new IllegalStateException("调用视图不能再次签发句柄");
     }
 
-    private synchronized StorageSlot root(String key) {
-        if (drained != null) throw new IllegalStateException("数据表已关闭");
-        if (key.isBlank()) throw new IllegalArgumentException("存储键为空");
-        return roots.computeIfAbsent(key, name -> new StorageSlot(this, name,
-                () -> previousClose.thenCompose(ignored -> resources.registry().get(name))));
+    @Override public UUID getAccount() { require(); return state.account; }
+    @Override public FileRegistry fileRegistry() { requireIssuer(); return state.registry.fileRegistry(); }
+
+    @Override public void init(DataObject input) {
+        requireOwner();
+        Objects.requireNonNull(input).values().forEach((key, value) ->
+                update(key, value.toJava(DataObject.class)).toCompletableFuture().join());
     }
 
-    /** 用与句柄相同的存储树定位恢复目标，保留各级注册键的原始边界。 */
-    StorageSlot slot(List<String> path) {
-        var slot = root(path.getFirst());
-        for (int i = 1; i < path.size(); i++) slot = slot.child(path.get(i));
-        return slot;
+    @Override public boolean has(String key, Class<?> type, Class<?>... required) {
+        if (!type.isInterface()) throw new IllegalArgumentException("需要接口类型");
+        for (var additional : required)
+            if (!additional.isInterface()) throw new IllegalArgumentException("需要接口类型");
+        var entry = state.registry.storages().get(path(key));
+        return entry != null && type.isAssignableFrom(entry.type())
+                && Arrays.stream(required).allMatch(contract -> contract.isAssignableFrom(entry.type()));
+    }
+
+    private List<String> path(String key) {
+        require();
+        if (operation == null) return TableState.child(List.of(), key);
+        var bound = operation.slot.path;
+        if (!bound.getFirst().equals(key) && !bound.getLast().equals(key))
+            throw new IllegalArgumentException("数据桥不能跨分支访问");
+        return bound;
     }
 
     @Override public CompletionStage<DataStorage> getDataStorage(String key) {
         try {
-            return root(key).invoke(CompletableFuture::completedFuture);
-        } catch (RuntimeException error) {
-            return CompletableFuture.failedFuture(error);
+            var path = path(key);
+            if (operation != null) return CompletableFuture.completedStage(operation.storage());
+            return state.load(path).thenApply(storage -> { require(); return storage; }).minimalCompletionStage();
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedStage(failure);
+        }
+    }
+
+    @Override public CompletionStage<DataNode> getDataNode(String key) {
+        try {
+            var path = path(key);
+            if (operation != null) return CompletableFuture.completedStage(operation.node());
+            return getDataStorage(key).thenApply(storage -> {
+                synchronized (state) {
+                    require();
+                    var slot = state.slots.get(path);
+                    if (slot == null || slot.storage != storage) throw new IllegalStateException("分支已释放");
+                    return new AccountNode(state, slot, null, this::valid);
+                }
+            });
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedStage(failure);
         }
     }
 
     @Override public List<DataStorage> getInstance() {
-        return roots.values().stream().flatMap(StorageSlot::instances).toList();
+        require();
+        if (operation != null) return List.of(operation.storage());
+        synchronized (state) {
+            return state.slots.values().stream().map(slot -> slot.storage).filter(Objects::nonNull).toList();
+        }
     }
 
-    @Override public <T extends DataStorage> BridgeFactory<T> bridges(String key, Class<T> type) {
-        return new StorageBridges<>(this, root(key), type, resources.watcher(), null);
+    @Override public boolean owns(DataNode node) {
+        return valid() && node instanceof AccountNode value && value.state == state && value.live()
+                && (operation == null || TableState.under(value.slot.path, operation.slot.path));
     }
 
-    @Override public DataHandle handle(Map<String, ? extends PermissionBridge> bridges) {
-        return new IssuedHandle(bridges);
-    }
+    @Override public boolean release(String key) { return release(key, new String[0]); }
 
-    @Override public CompletionStage<Void> update(String key, DataObject data) {
-        return root(key).update(data);
-    }
-
-    /** 表的初始化快照按直属存储键分组。单项更新也可直接使用 update。 */
-    @Override public void init(Context context) {
-        context.data().values().forEach((key, value) -> update(key, value.toJava(DataObject.class)).toCompletableFuture().join());
-    }
-
-    @Override public void markDirty(String key) {
-        root(key).markDirty();
-    }
-
-    @Override public boolean has(String key, Class<?> type, Class<?>... required) {
-        if (key.isBlank()) throw new IllegalArgumentException("存储键为空");
-        var contracts = Stream.concat(Stream.of(type), Stream.of(required)).toList();
-        for (Class<?> contract : contracts)
-            if (!contract.isInterface()) throw new IllegalArgumentException("需要接口类型");
-        var slot = roots.get(key);
-        var instance = slot == null ? null : slot.instance();
-        var declared = instance == null ? resources.registry().storageType(key) : instance.getClass();
-        return active && declared != null && contracts.stream().allMatch(c -> c.isAssignableFrom(declared));
-    }
-
-    @Override public boolean release(String key) {
-        if (!active) return false;
-        var slot = roots.get(key);
-        return slot != null && slot.release();
+    @Override public boolean release(String root, String... children) {
+        requireOwner();
+        var target = path(root);
+        for (String key : children) target = TableState.child(target, key);
+        return state.release(target);
     }
 
     @Override public void saveOnRelease() {
-        checkpoint();
+        requireOwner();
+        state.changed.run();
     }
 
-    /** 只读 Module.release 是同步契约。等待异步停止期间不能占用树锁或阻塞游戏线程的任务队列。 */
-    void awaitRelease(CompletableFuture<Void> stopped) {
-        if (!stopped.isDone()) resources.pump().accept(stopped::isDone);
-        try {
-            stopped.join();
-        } catch (CompletionException failure) {
-            throw new IllegalStateException("释放前停止失败 " + scope, failure.getCause());
+    @Override public CompletionStage<Void> update(String key, DataObject data) {
+        requireOwner();
+        return state.update(path(key), data, binding);
+    }
+
+    @Override public void markDirty(String key) {
+        var target = path(key);
+        if (operation != null) {
+            operation.edit.touch(target);
+            return;
+        }
+        Runnable notify;
+        synchronized (state) { notify = state.advance(List.of(target)); }
+        notify.run();
+    }
+
+    @Override public void markSharedDirty(String key) {
+        var target = path(key);
+        if (operation != null) operation.notifyShared = true;
+        else state.registry.changes(target).markDirty();
+    }
+
+    public ChangeSignal sharedSignal(List<String> path) {
+        requireIssuer();
+        return state.registry.changes(path).readers();
+    }
+
+    @Override public <T extends DataStorage> BridgeFactory<T> bridges(String key, Class<T> type) {
+        requireIssuer();
+        return new BridgeBuilder<>(this, path(key), type);
+    }
+
+    @Override public DataHandle handle(Map<String, ? extends PermissionBridge> bridges) {
+        requireIssuer();
+        var granted = new LinkedHashMap<String, PermissionBridge>();
+        bridges.forEach((key, bridge) -> {
+            if (key == null || key.isBlank()) throw new IllegalArgumentException("空的桥操作键");
+            if (bridge instanceof GuardedBridge<?> guarded && guarded.grantedBy(this)) granted.put(key, bridge);
+        });
+        return IssuedHandle.of(granted);
+    }
+
+    public DatabaseRegistry.Storage declaration(List<String> path) {
+        requireIssuer();
+        return state.registry.storages().get(path);
+    }
+
+    public FileWatchService watcher() { requireIssuer(); return state.watcher.get(); }
+
+    public ChangeSignal watch(List<String> path, DirtyMarkTransfer dirty) {
+        requireIssuer();
+        binding.watch(dirty);
+        if (binding != state.lifetime) state.lifetime.watch(dirty);
+        return state.signal(path);
+    }
+
+    public CompletionStage<DataStorage> prepare(List<String> path) {
+        requireIssuer();
+        return path.size() == 1 ? getDataStorage(path.getFirst()) : state.load(path).minimalCompletionStage();
+    }
+
+    public CompletionStage<Operation> acquire(List<String> path, BooleanSupplier allowed, boolean writable) {
+        requireIssuer();
+        return state.acquire(path).thenApply(slot -> new Operation(slot, allowed, writable));
+    }
+
+    /** 占用直到实际业务阶段完成，取消外部等待不会提前释放。 */
+    public final class Operation implements AutoCloseable {
+        private final TableState.Slot slot;
+        private final BooleanSupplier allowed;
+        private final TableEdit edit;
+        private final AccountTable view;
+        private volatile boolean done;
+        private volatile boolean notifyShared;
+
+        private Operation(TableState.Slot slot, BooleanSupplier allowed, boolean writable) {
+            this.slot = slot;
+            this.allowed = allowed;
+            this.edit = new TableEdit(state, this::valid, writable);
+            this.view = new AccountTable(AccountTable.this, binding, this);
+        }
+
+        private boolean valid() { return !done && binding.live && state.lifetime.live; }
+        public DataStorage storage() { return slot.storage; }
+        public DataTable table() { return view; }
+        public DataNode node() { return new AccountNode(state, slot, edit, this::valid); }
+        public void enableWrites() {
+            if (!valid() || !allowed.getAsBoolean()) throw new IllegalStateException("写入授权已失效");
+            edit.enableWrites();
+        }
+        public boolean modified() { synchronized (state) { return edit.modified() || notifyShared; } }
+        public void commit() {
+            if (!valid() || !allowed.getAsBoolean()) throw new IllegalStateException("提交授权已失效");
+            edit.commit();
+            if (notifyShared) state.registry.changes(slot.path).markDirty();
+        }
+        @Override public void close() {
+            done = true;
+            edit.discard();
+            state.finish(slot);
         }
     }
 
-    /** 所有表先封闭再统一通知各实例 stop。通知之间不互相等待，也不持有表锁。 */
-    public static CompletableFuture<Void> drainAll(Iterable<AccountTable> tables) {
-        var shutdown = new StorageShutdown();
-        var pending = new ArrayList<CompletableFuture<Void>>();
-        for (var table : tables) pending.add(table.drain(shutdown));
-        return shutdown.begin(pending);
+    public Map<List<String>, NodeSnapshot> snapshots() {
+        if (binding != state.lifetime || operation != null) throw new IllegalStateException("需要账号表管理权限");
+        return state.snapshots();
     }
 
-    private synchronized CompletableFuture<Void> drain(StorageShutdown shutdown) {
-        if (drained == null) {
-            snapshots.hold(List.of());
-            var pending = CompletableFuture.allOf(roots.values().stream().map(slot -> slot.drain(shutdown))
-                    .toArray(CompletableFuture[]::new));
-            // 超时由各节点单独回退。其他停止异常仍由 finishClose 按树上报。
-            drained = CompletableFuture.allOf(previousClose, pending.handle((unused, failure) -> null));
-        }
-        return drained;
+    public CompletionStage<Runnable> prepareStart(List<String> path) {
+        requireOwner();
+        return state.load(path).thenApply(storage -> {
+            var node = new AccountNode(state, state.slot(path), null, this::valid);
+            return () -> {
+                if (state.stopping || !owns(node)) return;
+                TableEdit.initialize(state, node.slot, this::valid, storage::start);
+            };
+        });
     }
 
-    public CompletionStage<Void> close() {
-        var done = drainAll(List.of(this));
-        synchronized (this) {
-            if (closing == null) closing = done.thenRun(this::finishClose);
-            return closing;
-        }
-    }
+    public void close() { freeze(); }
 
-    /** 先结算所有停止结果并收回节点，再统一保存，避免配置写入异常掩盖停止异常。 */
-    private void finishClose() {
-        active = false;
-        IllegalStateException failures = null;
-        for (var slot : roots.values()) {
-            try {
-                slot.finishClose();
-            } catch (RuntimeException failure) {
-                if (failures == null) failures = new IllegalStateException("关闭账号数据表失败 " + scope);
-                failures.addSuppressed(failure);
-            }
+    Map<List<String>, NodeSnapshot> freeze() {
+        if (operation != null || binding != state.lifetime) throw new IllegalStateException("需要账号表管理权限");
+        Runnable notify;
+        Map<List<String>, NodeSnapshot> snapshots;
+        synchronized (state) {
+            if (!state.lifetime.live) return Map.of();
+            state.stopping = true;
+            snapshots = state.snapshots();
+            notify = state.lifetime.revoke();
+            state.slots.clear();
         }
-        snapshots.close();
-        try {
-            checkpoint();
-        } catch (RuntimeException failure) {
-            if (failures == null) throw failure;
-            failures.addSuppressed(failure);
-        }
-        if (failures != null) throw failures;
+        notify.run();
+        return snapshots;
     }
 }

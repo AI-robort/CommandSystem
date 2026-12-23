@@ -28,14 +28,9 @@ public final class PackIndex {
     private final ChangeSignal changes = new ChangeSignal();
     private volatile Scan current = new Scan();
 
-    private PackIndex(RootFiles root, FileRegistryImpl registry) {
-        this.root = root;
+    PackIndex(FileRegistryImpl registry) {
+        this.root = registry.files();
         this.registry = registry;
-    }
-
-    static PackIndex of(DataTable table) {
-        var registry = FileRegistryImpl.of(table);
-        return registry.index(PackIndex.class, files -> new PackIndex(files, registry));
     }
 
     /** 保留原手动重载入口。文件注册表统一发布资源，控制包和其他索引按需订阅。 */

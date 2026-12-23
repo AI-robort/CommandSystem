@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.backend;
 
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
-import org.blackhuhu.commandsystem.api.backend.RegisterCommand;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.BackendMethod;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
@@ -75,7 +75,7 @@ public abstract sealed class BackendRegistryImpl implements BackendRegistry perm
         requireOpen();
         var handle = modules.get(key);
         if (handle == null) throw new NoSuchElementException(key);
-        handle.init(org.blackhuhu.commandsystem.util.data_object.DataObject.copyOf(data));
+        handle.init(data.copy());
     }
 
     @Override public final synchronized boolean release(String key) {

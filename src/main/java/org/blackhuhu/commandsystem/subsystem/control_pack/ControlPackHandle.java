@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.control_pack;
 
-import org.blackhuhu.commandsystem.api.database.cache.Bake;
-import org.blackhuhu.commandsystem.api.database.handle.RegisterDataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
@@ -35,8 +35,8 @@ public final class ControlPackHandle {
 
         // 正常读取使用执行端。补取桥只读服务端当前包的 client 分区，不允许传入任意分区名。
         return table.handle(Map.of(
-                "read", pack.snapshot(feature, (storage, dirty) -> storage.read(feature, dirty), () -> true),
-                "client", pack.snapshot(feature, (storage, dirty) -> storage.readClient(feature, dirty), () -> true)));
+                "read", pack.snapshot(feature, (storage, node, dirty) -> storage.read(node, feature, dirty), () -> true),
+                "client", pack.snapshot(feature, (storage, node, dirty) -> storage.readClient(node, feature, dirty), () -> true)));
     }
 
     private static String single(DataObject data, String name) {

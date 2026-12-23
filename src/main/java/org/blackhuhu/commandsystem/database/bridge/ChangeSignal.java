@@ -1,36 +1,34 @@
 package org.blackhuhu.commandsystem.database.bridge;
 
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.stamp.Stamp;
 import org.blackhuhu.commandsystem.util.infrastructure.ProducerStamp;
 
 import java.util.List;
 import java.util.WeakHashMap;
 
-/** 变化次数由数据源记录，是否需要刷新由每个读取者独立记录。 */
+/** 数据源只弱引用包装的标记。通知前先固定收件人，回调不占用数据源的锁。 */
 public final class ChangeSignal {
-    private final ProducerStamp stamp = new ProducerStamp();
-    private final WeakHashMap<DirtyMarkTransfer, Boolean> listeners = new WeakHashMap<>();
+    private final WeakHashMap<DirtyMarkTransfer, Boolean> marks = new WeakHashMap<>();
+    private final ProducerStamp version = new ProducerStamp();
 
-    /** 登记新依赖时返回它尚未观察到的变化，已登记的依赖由 changed 正常通知。 */
-    public synchronized boolean watch(DirtyMarkTransfer mark) {
-        return listeners.put(mark, true) == null && stamp.value() != 0;
+    /** 父层和子层互相影响；同一层的不同兄弟分支互不影响。按段比较，键可包含斜杠。 */
+    public static boolean related(List<String> left, List<String> right) {
+        int shared = Math.min(left.size(), right.size());
+        return left.subList(0, shared).equals(right.subList(0, shared));
     }
 
-    public Stamp snapshot() {
-        return stamp.snapshot();
+    public synchronized long watch(DirtyMarkTransfer mark) {
+        marks.put(mark, Boolean.TRUE);
+        return version.value();
     }
 
-    public boolean current(Stamp version) {
-        return stamp.same(version);
+    public long version() { return version.value(); }
+
+    public synchronized Runnable advance() {
+        version.now();
+        var targets = List.copyOf(marks.keySet());
+        return () -> targets.forEach(DirtyMarkTransfer::markDirty);
     }
 
-    public void changed() {
-        List<DirtyMarkTransfer> marks;
-        synchronized (this) {
-            stamp.now();
-            marks = List.copyOf(listeners.keySet());
-        }
-        marks.forEach(DirtyMarkTransfer::markDirty);
-    }
+    public void changed() { advance().run(); }
 }

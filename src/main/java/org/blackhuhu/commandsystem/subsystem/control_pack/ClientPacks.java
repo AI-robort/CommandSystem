@@ -1,6 +1,6 @@
 package org.blackhuhu.commandsystem.subsystem.control_pack;
 
-import org.blackhuhu.commandsystem.api.database.table.DataTable;
+import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
@@ -15,20 +15,20 @@ import java.util.concurrent.CompletionStage;
 
 /** 只属于当前客户端玩家表。持有实际使用的跨端桥，让服务端的置脏通知能到达本地成品。 */
 final class ClientPacks {
-    private final DataTable owner;
+    private final DataNode owner;
     private final Map<String, PermissionBridge> content = new HashMap<>();
     private PermissionBridge current;
     private volatile String selected;
 
-    ClientPacks(DataTable owner) {
+    ClientPacks(DataNode owner) {
         this.owner = owner;
     }
 
     private PermissionBridge bridge(DataObject request, String operation) {
         var client = ClientManager.getInstance();
-        if (client.getPlayerAccount() != owner) return null;
+        if (!client.getPlayerAccount().owns(owner)) return null;
         var handle = client.remote().getHandle(ControlPack.KEY, request);
-        return client.getPlayerAccount() == owner ? handle.getBridges().get(operation) : null;
+        return client.getPlayerAccount().owns(owner) ? handle.getBridges().get(operation) : null;
     }
 
     synchronized String knownSelection() {

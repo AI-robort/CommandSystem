@@ -1,5 +1,7 @@
 package org.blackhuhu.commandsystem.util.infrastructure;
 
+import net.neoforged.neoforge.common.util.Lazy;
+
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Modifier;
 import java.util.function.Supplier;
@@ -7,6 +9,11 @@ import java.util.function.Supplier;
 /** 沿用旧项目 RegistrarSupport 的无参构造工厂，登记时校验，调用时才创建实例。 */
 public final class RegistrationFactory {
     private RegistrationFactory() {}
+
+    /** 注册时校验无参构造器，首次使用时才构造并缓存本次登记的唯一实例。 */
+    public static <T> Lazy<T> lazy(Class<T> type) {
+        return Lazy.of(factory(type));
+    }
 
     public static <T> Supplier<T> factory(Class<T> type) {
         if (type.isInterface() || Modifier.isAbstract(type.getModifiers())) {

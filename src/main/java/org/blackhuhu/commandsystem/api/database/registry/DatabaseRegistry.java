@@ -1,17 +1,40 @@
 package org.blackhuhu.commandsystem.api.database.registry;
 
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.handle.CrossSideHandle;
 import org.blackhuhu.commandsystem.api.database.handle.DataHandleProvider;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
+import org.blackhuhu.commandsystem.api.database.storage.ModuleChildren;
+import org.blackhuhu.commandsystem.api.database.table.DataTable;
+import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileRegistry;
 
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
-/** 本逻辑端的数据库注册表。工厂键和句柄键分别登记，注册时不执行方法。 */
-public interface DatabaseRegistry {
-    /** 手动登记数据存储工厂，直接替换本端同键工厂。各数据表按需创建自己的实例。 */
+/**
+ * 本逻辑端的数据库注册表。工厂键和句柄键分别登记，查询声明不构造业务实例。
+ * 下属入口供本地管理代码及权限包装使用，不能直接交给网络调用方。
+ */
+public interface DatabaseRegistry extends ModuleChildren {
+    /** 顶层路径只有一段，文件模块为 root_file 和模块键两段。 */
+    Map<List<String>, Storage> storages();
+
+    /** 句柄键与存储键独立选版。 */
+    Map<String, Handle> handles();
+
+    /** 手动登记本端存储类及其直接声明的下属方法，不替换已有声明。 */
+    void registerStorage(String key, Class<? extends DataStorage> type);
+
+    /** 文件模块的手动登记也使用同一套方法扫描和懒加载规则。 */
+    FileRegistry fileRegistry();
+
+    /** 手动登记仅供 get 查询的工厂，允许替换未使用的声明。需要登记下属方法时使用 registerStorage。 */
     void registerFactory(String key, Supplier<? extends DataStorage> factory);
 
     /** 手动登记句柄签发方法，直接替换本端同键句柄。自动注册由句柄类独立选版。 */
@@ -27,13 +50,37 @@ public interface DatabaseRegistry {
     DataHandle call(String key, DataObject data);
 
     /**
-     * 按工厂键异步创建数据存储实例，立即返回。每次调用由对应工厂创建新实例，交由数据表初始化和复用。
+     * 按注册键取得本端已经初始化的共享实例。同键的并发请求合并，不绑定任何账号。
      *
      * @param key 工厂注册键
-     * @return 新实例的异步结果，工厂未注册或创建失败时异常完成
+     * @return 共享实例的异步结果，工厂未注册或创建失败时异常完成
      */
     CompletionStage<DataStorage> get(String key);
 
     /** 客户端取得玩家跨端入口。服务端无此入口。 */
     CrossSideHandle remote();
+
+    record Handle(DataHandleProvider provider, boolean localOnly) {}
+
+    /** 单条存储声明。children 只查询该路径下一层，不创建当前存储。 */
+    interface Storage extends ModuleChildren {
+        Class<? extends DataStorage> type();
+
+        /** 按声明的方法名查找，不需为烘焙指定任务名。 */
+        Map<String, BakeFunction> bakes();
+
+        Map<String, Config> defaultFiles();
+
+        Map<String, Bridge> bridges();
+
+        /** 仅显式预加载或调用下属方法时才初始化。 */
+        DataStorage get();
+    }
+
+    interface Bridge {
+        boolean needsDirtyMark();
+
+        /** 权限包装传入本次授权的表、业务参数和本次签发的标记。普通桥忽略标记。 */
+        CompletionStage<DataObject> call(DataTable table, DataObject data, DirtyMarkTransfer dirty);
+    }
 }

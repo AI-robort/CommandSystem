@@ -1,7 +1,6 @@
 package org.blackhuhu.commandsystem.api.zzz_read_only_interface.module;
 
 import net.neoforged.neoforge.common.util.Lazy;
-import org.blackhuhu.commandsystem.api.Context;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.util.infrastructure.RegistrationFactory;
 
@@ -26,11 +25,11 @@ public final class ModuleHandle<T extends Module> {
     // 由句柄锁保护。单独记录状态，避免为了判断是否可释放而触发 Lazy.get()。
     private State state = State.EMPTY;
     private int activeCalls;
-    private Context initData;
+    private DataObject initData = new org.blackhuhu.commandsystem.util.data_object.DataObject();
 
     /**
      * 登记时校验无参构造器，不构造模块。首次访问和释放后重建时，
-     * 使用空快照或上级通过 {@link #init(Context)} 设置的最新上下文初始化，成功后才缓存实例。
+     * 使用空快照或上级通过 {@link #init} 设置的最新快照初始化，成功后才缓存实例。
      *
      * @param type 注册类，供注册表检查接口匹配
      * @throws IllegalArgumentException 注册类不可实例化或没有可访问的无参构造器
@@ -38,8 +37,6 @@ public final class ModuleHandle<T extends Module> {
     public ModuleHandle(Class<T> type) {
         this.type = Objects.requireNonNull(type, "type");
         Supplier<T> factory = RegistrationFactory.factory(type);
-        var empty = new org.blackhuhu.commandsystem.util.data_object.DataObject();
-        initData = () -> empty;
         this.instance = Lazy.of(() -> {
             T module = factory.get();
             module.init(initData);
@@ -75,24 +72,18 @@ public final class ModuleHandle<T extends Module> {
         }
     }
 
-    /** 兼容只传初始化数据的调用方。 */
-    public void init(DataObject data) {
-        Objects.requireNonNull(data, "data");
-        init(() -> data);
-    }
-
     /**
-     * 未加载时只保留最新上下文。已加载时同步刷新原实例，成功后保留完整的上下文，
-     * 供释放后重建使用。上级提供的上下文应当可复用，不能包含仅本次回调有效的对象。
+     * 上级按注册键更新初始化数据。未加载时仅保留最新快照，不触发构造。
+     * 已加载时同步刷新原实例，成功后保留这份快照，供释放后重建使用。
      * 刷新期间阻止新的查询和桥接调用取得实例，已在执行的业务由模块自行协调。
      *
-     * @param context 新的初始化上下文
+     * @param data 新的初始化数据快照
      * @throws IllegalStateException 生命周期重入或刷新失败。失败时不替换句柄中原有的快照
      */
-    public synchronized void init(Context context) {
-        Objects.requireNonNull(context, "context");
+    public synchronized void init(DataObject data) {
+        Objects.requireNonNull(data, "data");
         if (state == State.EMPTY) {
-            initData = context;
+            initData = data;
             return;
         }
         if (state != State.READY) {
@@ -100,8 +91,8 @@ public final class ModuleHandle<T extends Module> {
         }
         state = State.INITIALIZING;
         try {
-            instance.get().init(context);
-            initData = context;
+            instance.get().init(data);
+            initData = data;
         } catch (RuntimeException failure) {
             throw new IllegalStateException("模块刷新失败: " + type.getName(), failure);
         } finally {

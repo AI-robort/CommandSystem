@@ -32,4 +32,6 @@ public interface DataObject {
 
     /** 派生字段表并移除指定字段。 */
     DataObject without(String key);
+
+    DataObject copy();
 }

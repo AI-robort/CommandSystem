@@ -1,9 +1,9 @@
 package org.blackhuhu.commandsystem.api.subsystem.file_save;
 
 /**
- * 文件注册类可选实现。每轮资源就绪后，只对本端选版胜出的注册项调用一次。
- * 回调使用独立的无参实例，不依赖玩家、账号上下文、attach 或 init。
- * 同步声明本模块的默认文件，返回后不能继续使用写入器。
+ * 默认文件构建入口。存储可选择直接实现此接口，也可用 @RegisterDefaultFile 登记独立入口。
+ * 事件为本端每个注册入口单独提供写入头。只准备本模块的默认文件，不向子模块重复转发。
+ * 与其他下属方法共用本端首次调用时初始化的对象，不依赖账号，不保留本轮写入头。
  */
 @FunctionalInterface
 public interface Config {
