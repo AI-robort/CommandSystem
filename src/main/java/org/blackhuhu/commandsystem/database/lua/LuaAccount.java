@@ -18,6 +18,8 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Semaphore;
 import java.util.function.Supplier;
 
@@ -34,6 +36,7 @@ final class LuaAccount {
     }
 
     private final DataNode root;
+    private final LuaCodeLibrary library;
     private final StartupPlan startup;
     private final DataNode plan;
     private final Map<String, LuaInstance> held = new HashMap<>();
@@ -44,8 +47,9 @@ final class LuaAccount {
     private final Semaphore gate = new Semaphore(1);
     private volatile boolean closed;
 
-    LuaAccount(DataNode root) {
+    LuaAccount(DataNode root, LuaCodeLibrary library) {
         this.root = root;
+        this.library = library;
         if (!root.hasWorld()) {
             startup = null;
             plan = null;
@@ -62,13 +66,17 @@ final class LuaAccount {
         }
     }
 
-    void start(LuaCodeLibrary library) {
+    CompletionStage<Program> load(AccountTable issuer, String path) {
+        return library.load(new LuaCodeLibrary.Source(issuer, path), null);
+    }
+
+    void start() {
         if (startup == null) return;
         var owner = (AccountTable) ServerAccountManager.getInstance().getDataTable(root.getAccount());
         for (var ref : locked(() -> new ArrayList<>(held.values()))) {
-            var source = new LuaCodeLibrary.Source(owner, ref.path);
-            library.load(source, null).thenAccept(program -> locked(() -> {
-                if (held.get(ref.id) == ref && !ref.destroyed) ref.attach(program);
+            load(owner, ref.path).thenAccept(program -> locked(() -> {
+                if (held.get(ref.id) == ref && !ref.destroyed && program.current().getAsBoolean())
+                    ref.prepareRestore(program).run();
                 return null;
             })).exceptionally(failure -> {
                 if (!closed) LOG.log(System.Logger.Level.WARNING, "重建 Lua 代码页失败，保留待恢复记录 " + ref.path, failure);
@@ -87,7 +95,7 @@ final class LuaAccount {
         return strong != null ? strong : weak == null ? null : weak.get();
     }
 
-    private void retain(LuaInstance ref) {
+    void retain(LuaInstance ref) {
         if (ref.creation == luaRef.Creation.MANUAL || !ref.calls.isEmpty()) {
             idle.remove(ref.id);
             held.put(ref.id, ref);
@@ -114,12 +122,36 @@ final class LuaAccount {
         }
     }
 
-    DataObject select(AccountTable active, DataNode transaction, LuaStorage.Request request, Program program,
-                      DirtyMarkTransfer dirty) {
+    /** 失效分支也要收尾等待中的调用。停止账号时 retire 已统一接管所有完成通知。 */
+    void finishRefresh(Supplier<Runnable> apply) {
+        Runnable notify;
+        gate.acquireUninterruptibly();
+        try {
+            if (closed) return;
+            notify = apply.get();
+        } finally {
+            gate.release();
+        }
+        if (notify != null) notify.run();
+    }
+
+    CompletionStage<DataObject> read(AccountTable active, DataNode transaction, LuaStorage.Request request,
+                                     DirtyMarkTransfer dirty) {
+        if (request.id != null) {
+            var existing = select(active, transaction, request, null, dirty);
+            if (existing != null) return CompletableFuture.completedStage(existing);
+        }
+        return library.load(request.source, dirty).thenApply(program ->
+                select(active, transaction, request, program, dirty));
+    }
+
+    /** 未加载代码时只允许原授权取回待刷新的同一实例，其他申请必须先校验文件网。 */
+    private DataObject select(AccountTable active, DataNode transaction, LuaStorage.Request request, Program program,
+                              DirtyMarkTransfer dirty) {
         gate.acquireUninterruptibly();
         boolean registered = false;
         try {
-            if (closed || !active.valid() || !program.current().getAsBoolean())
+            if (closed || !active.valid() || (program != null && !program.current().getAsBoolean()))
                 throw new IllegalStateException("Lua 申请已过期");
             clean();
             String id = request.id;
@@ -128,10 +160,12 @@ final class LuaAccount {
             }
             var old = find(id);
             boolean replace = old != null && !old.path.equals(request.source.path());
+            if (program == null && (old == null || replace || !old.needsRefresh(request.issuer))) return null;
             var ref = old == null || replace ? new LuaInstance(this, id, request.source.path(), request.creation) : old;
-            ref.validate(program);
+            var restore = program == null ? null : ref.prepareRestore(program);
             var access = active.access();
-            var result = LuaData.object(Map.of("ref", ref.view(request.issuer, access)));
+            var view = ref.view(request.issuer, access);
+            var result = LuaData.object(Map.of("ref", view));
             if (replace && saved.contains(id)) transaction.remove(id);
             // 完成授权复核和数据库提交后才能换实例。失败时原 Ref、私有值和帧保持原样。
             active.afterCall(committed -> {
@@ -142,13 +176,17 @@ final class LuaAccount {
                             notify = old.retire("luaRef已销毁");
                             forgetSaved(old.id);
                         }
-                        ref.attach(program);
+                        if (restore != null) {
+                            restore.run();
+                            view.program = program;
+                        }
                         retain(ref);
                         request.observe(ref, access, dirty);
                     }
                 } finally {
                     gate.release();
                 }
+                if (committed && program == null) dirty.markDirty();
                 if (notify != null) notify.run();
             });
             registered = true;
@@ -161,7 +199,7 @@ final class LuaAccount {
     /** 帧和私有值始终在同一个子节点一次提交。空闲时保留运行态，撤销恢复记录。 */
     void changed(LuaInstance ref) {
         if (startup != null) {
-            if (ref.calls.isEmpty()) removeSaved(ref.id);
+            if (!ref.hasRecoverableCalls()) removeSaved(ref.id);
             else {
                 var image = ref.snapshot();
                 boolean added = saved.isEmpty() && startup.require(plan, root.getAccount(), LuaStorage.KEY);

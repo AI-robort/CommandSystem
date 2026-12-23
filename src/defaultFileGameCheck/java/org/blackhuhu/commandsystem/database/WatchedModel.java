@@ -30,6 +30,7 @@ public final class WatchedModel implements DataStorage, BakeFunction {
     private final Path source = Path.of("bake-input.txt").toAbsolutePath();
     private final Path product = build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve("watched/model.txt");
     private StorageChanges changes;
+    private long generated;
     private volatile long checks, writes;
 
     @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
@@ -40,12 +41,13 @@ public final class WatchedModel implements DataStorage, BakeFunction {
     @Override public void bake(BakePort port) {
         if (Side.current() != Side.SERVER) return;
         checks++;
-        changes.watchBake(port, source, product, ignored -> {
+        changes.watchBake(port, source, product, queue -> {
             if (Side.current() != Side.SERVER) throw new AssertionError("烘焙端错误");
             try {
-                long revision = writes + 1;
+                long revision = ++generated;
                 Files.writeString(product, Files.readString(source) + "-" + revision);
-                writes = revision;
+                // 框架在生成函数返回后才发布成品并通知读取桥。按队列顺序交付计数，避免把发布通知误判为下一轮修改。
+                queue.submit(ignored -> writes = revision);
             } catch (IOException error) {
                 throw new UncheckedIOException(error);
             }

@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.database;
 
 import org.blackhuhu.commandsystem.api.backend.CommandFrame;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
+import org.blackhuhu.commandsystem.api.database.file.RegisterFileCodec;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
@@ -12,16 +13,46 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMar
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
+import org.blackhuhu.commandsystem.subsystem.file_reader_write.TextFileReader;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** 仅测试源集加载。模拟持有 Ref 的本端业务，按键读取并由权限桥持有脏标记。 */
 @Version("1")
 @RegisterDatabase("test:lua-value")
 public final class LuaValueProbe implements DataStorage {
     @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
+
+    /** 保留原来的 Lua 文本读取，仅让指定测试依赖暂停。计数和放行也通过 command_system 读取。 */
+    @Version("2.0") @RegisterFileCodec("lua")
+    public static final class ReloadReader extends TextFileReader {
+        private static final class Gate {
+            final AtomicInteger reads = new AtomicInteger();
+            final CompletableFuture<Void> resume = new CompletableFuture<>();
+        }
+        private final Map<Path, Gate> gates = new ConcurrentHashMap<>();
+
+        @Override public DataObject read(Path file) throws IOException {
+            var data = super.read(file);
+            var dir = file.toAbsolutePath().getParent();
+            if (!dir.getParent().endsWith("lua-check")) return data;
+            var gate = gates.computeIfAbsent(dir, ignored -> new Gate());
+            if (file.endsWith("paused.lua")
+                    && data.get("content").orElseThrow().toJava(String.class).startsWith("-- pause")) {
+                gate.reads.incrementAndGet();
+                gate.resume.orTimeout(10, TimeUnit.SECONDS).join();
+            } else if (file.endsWith("count.lua")) data.put("reads", (long) gate.reads.get());
+            else if (file.endsWith("resume.lua")) gate.resume.complete(null);
+            return data;
+        }
+    }
 
     @RegisterDataBridge
     private CompletionStage<DataObject> read(DataTable table, DataObject request, DirtyMarkTransfer dirty) {

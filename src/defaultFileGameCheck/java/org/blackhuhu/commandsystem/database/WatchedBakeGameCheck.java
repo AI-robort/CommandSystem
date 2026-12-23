@@ -63,8 +63,8 @@ public final class WatchedBakeGameCheck {
         }
     }
 
-    // GameTestServer 连续推进 tick，预留真实文件系统通知的等待时间。
-    @GameTest(template = "village/plains/houses/plains_small_house_1", timeoutTicks = 30000)
+    // 加速测试服约 4 秒就能推进 30000 tick。为多轮真实文件通知留出时间，各场景仍独立限制等待秒数。
+    @GameTest(template = "village/plains/houses/plains_small_house_1", timeoutTicks = 120000)
     public static void watchBake(GameTestHelper test) {
         var primary = login(test, "HandleReader");
         boolean checkFiles = System.getProperty("commandsystem.playerHandleCheck") != null;
@@ -72,7 +72,8 @@ public final class WatchedBakeGameCheck {
         var files = checkFiles ? new BuildHandleScenario(primary::call, false) : null;
         if (files != null) files.secondPlayer(peer::call);
         var lua = checkFiles ? new LuaHandleScenario(primary::call) : null;
-        var scripts = checkFiles ? lua.run(new LuaHandleScenario(peer::call)) : null;
+        var otherLua = checkFiles ? new LuaHandleScenario(peer::call) : null;
+        var scripts = checkFiles ? lua.run(otherLua) : null;
         var scenario = new WatchedModelScenario(() ->
                 primary.call("test:watched-model", null));
         var logout = new AtomicReference<CompletableFuture<Void>>();
@@ -94,7 +95,11 @@ public final class WatchedBakeGameCheck {
                 if (logout.get() == null) {
                     test.assertTrue(scenario.tick(), "等待注册句柄观察到最新成品");
                     if (files == null) primary.close();
-                    else logout.set(files.disconnectDuringLoad(primary::close, test.getLevel().getServer()));
+                    else {
+                        var server = test.getLevel().getServer();
+                        logout.set(lua.disconnectDuringRefresh(otherLua,
+                                () -> files.disconnectDuringLoad(primary::close, server)));
+                    }
                 }
                 if (files != null) {
                     test.assertTrue(logout.get().isDone(), "等待建网中的账号退出");
@@ -112,6 +117,8 @@ public final class WatchedBakeGameCheck {
                                 + "Nested pack isolation, in-pack parent paths and custom in-memory resource parser verified\n"
                                 + "get_build/read: server key isolation, direct root node, raw file, player identity, reload and dirty propagation\n"
                                 + "lua_instance/read: two players with the same ID, private data, compiled imports, frame cancellation, hot reload and logout verified\n"
+                                + "Lua: deferred refresh on frame request, one dependency read across accounts, alias change, failed compile recovery, pending cancel and destroy\n"
+                                + "Lua: superseded refresh retried, next change observed, logout rejected the in-flight result\n"
                                 + "Lua: versioned lazy hosts, per-key dirty marks, retention with active calls, concurrent cancel and destroy verified\n"
                                 + "Lua public frame views: command context hidden, direct and nested command frame results rejected\n"
                                 + "Initiator disconnected during graph assembly, old result rejected with REAPPLY and second player completed\n")

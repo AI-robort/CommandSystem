@@ -48,14 +48,14 @@ public final class LuaStorage implements DataStorage {
     }
 
     @Override public void load(DataNode node, DataObject initial) {
-        node.putLocal(ACCOUNT, new LuaAccount(node));
+        node.putLocal(ACCOUNT, new LuaAccount(node, library));
     }
 
     private static LuaAccount account(DataNode node) {
         return node.local(ACCOUNT).orElseThrow().toJava(LuaAccount.class);
     }
 
-    @Override public void start(DataNode node) { account(node).start(library); }
+    @Override public void start(DataNode node) { account(node).start(); }
 
     @Override public CompletionStage<Void> stop(DataNode node) {
         account(node).stop();
@@ -64,15 +64,18 @@ public final class LuaStorage implements DataStorage {
 
     @Override public void saveOnRelease() { library.clear(); }
 
+    static Throwable cause(Throwable error) {
+        while (error instanceof CompletionException && error.getCause() != null) error = error.getCause();
+        return error;
+    }
+
     @RegisterDataBridge
     private CompletionStage<DataObject> read(DataTable table, DataObject input, DirtyMarkTransfer dirty) {
         var request = input.get("request").orElseThrow().toJava(Request.class);
         var active = (AccountTable) table;
-        return library.load(request.source, dirty).thenCompose(program ->
-                active.getDataNode(KEY).thenApply(node -> account(node).select(active, node, request, program, dirty)))
+        return active.getDataNode(KEY).thenCompose(node -> account(node).read(active, node, request, dirty))
                 .exceptionally(failure -> {
-                    Throwable cause = failure;
-                    while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
+                    Throwable cause = cause(failure);
                     if (cause instanceof LuaCodeLibrary.Failure error)
                         return IssuedHandle.error(error.code).withLocal("detail", error.getMessage());
                     if (cause instanceof IllegalStateException || !active.valid()) return IssuedHandle.error("REAPPLY");

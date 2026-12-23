@@ -20,22 +20,27 @@ final class LuaCall {
     final CompletableFuture<List<ValueContainer>> result = new CompletableFuture<>();
     // 既有存档中的来源信息只做内部往返保存，不能由玩家提供或读取。
     private final DataObject origin;
+    // 重启恢复的帧已有有效记录。新调用必须等代码页绑定成功才能写入世界。
+    private final boolean restored;
     Page page;
 
     LuaCall(List<String> imports, String function, List<ValueContainer> args) {
-        this(UUID.randomUUID(), null, imports, function, LuaData.copyArgs(args));
+        this(UUID.randomUUID(), null, imports, function, LuaData.copyArgs(args), false);
     }
 
     private LuaCall(UUID id, DataObject origin, List<String> imports, String function,
-                    List<ValueContainer> args) {
+                    List<ValueContainer> args, boolean restored) {
         this.id = id;
         this.origin = origin;
+        this.restored = restored;
         this.imports = List.copyOf(imports);
         if (function.isBlank() || imports.stream().anyMatch(String::isBlank))
             throw new IllegalArgumentException("函数名和导入别名不能为空");
         this.function = function;
         arguments = List.copyOf(args);
     }
+
+    boolean recoverable() { return restored || page != null; }
 
     /** 独立视图不捕获 LuaCall、参数、代码页或宿主上下文。 */
     private record FrameView(UUID id, luaRef owner) implements LuaFrame {
@@ -58,6 +63,6 @@ final class LuaCall {
         return new LuaCall(data.get("id").orElseThrow().toJava(UUID.class),
                 data.get("origin").map(v -> v.toJava(DataObject.class)).orElse(null),
                 LuaData.values(LuaData.child(data, "imports")).stream().map(v -> v.toJava(String.class)).toList(),
-                LuaData.text(data, "function"), LuaData.values(LuaData.child(data, "args")));
+                LuaData.text(data, "function"), LuaData.values(LuaData.child(data, "args")), true);
     }
 }

@@ -147,6 +147,8 @@ public final class PlayerHandleClientCheck {
                 }
                 case LUA -> {
                     log("lua_instance/read: compiled code pages, aliases, cycle rejection, ID reuse, weak/strong retention, frame cancellation, dirty refresh");
+                    log("Lua: deferred refresh on frame request, one dependency read, alias change, failed compile recovery, pending cancel and destroy");
+                    log("Lua: superseded refresh retried, next change observed on the original Ref");
                     log("Lua: per-side lazy host binding, private key dirtiness, automatic retention with pending calls, concurrent cancel and destroy");
                     log("Lua public frame views: command context hidden, direct and nested command frame results rejected");
                     step = Step.PROFILE;
@@ -233,6 +235,7 @@ public final class PlayerHandleClientCheck {
                 case DONE -> {
                     log("Reconnect rejected old handle with REAPPLY, new handles recovered 41 and reused the cached model");
                     log("Reopened world: pending manual and automatic refs restored with frame IDs and private values, idle manual ref absent");
+                    log("Reopened world: refreshed alias survived, rejected alias left no frame");
                     cleared = true;
                     step = Step.LEAVE;
                     game.level.disconnect();

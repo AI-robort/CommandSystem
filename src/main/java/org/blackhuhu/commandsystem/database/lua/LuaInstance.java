@@ -7,8 +7,11 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContain
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
+import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary.Program;
 
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,7 +37,6 @@ final class LuaInstance {
     private final Map<String, DataObject> values = new LinkedHashMap<>();
     private final Map<String, ChangeSignal> readers = new HashMap<>();
     private final Map<AccountTable, View> views = new WeakHashMap<>();
-    private Program program;
     volatile boolean destroyed;
 
     LuaInstance(LuaAccount account, String id, String path, luaRef.Creation creation) {
@@ -58,25 +60,33 @@ final class LuaInstance {
         return instance;
     }
 
+    boolean hasRecoverableCalls() {
+        return calls.values().stream().anyMatch(LuaCall::recoverable);
+    }
+
     DataObject snapshot() {
         return LuaData.object(Map.of("luaID", id, "path", path, "creation", creation.name(),
                 "values", LuaData.object(values),
-                "frames", LuaData.positions(calls.values().stream().map(LuaCall::snapshot).toList())));
+                "frames", LuaData.positions(calls.values().stream().filter(LuaCall::recoverable)
+                        .map(LuaCall::snapshot).toList())));
     }
 
-    void validate(Program next) {
-        for (var call : calls.values()) if (call.page == null) next.root().resolve(call.imports);
+    /** 一次校验所有待恢复帧，授权提交后再补页。旧帧和正在刷新的新调用都不换页。 */
+    Runnable prepareRestore(Program next) {
+        var pages = new HashMap<LuaCall, LuaCodeLibrary.Page>();
+        for (var call : calls.values())
+            if (call.recoverable() && call.page == null) pages.put(call, next.root().resolve(call.imports));
+        return () -> pages.forEach((call, page) -> call.page = page);
     }
 
-    void attach(Program next) {
-        validate(next);
-        // 只给恢复的帧补代码页。热更新前已经创建的调用保留原来的整份代码版本。
-        for (var call : calls.values()) if (call.page == null) call.page = next.root().resolve(call.imports);
-        program = next;
+    View view(AccountTable issuer, BooleanSupplier access) {
+        return views.computeIfAbsent(issuer, key -> new View(key, access));
     }
 
-    luaRef view(AccountTable issuer, BooleanSupplier access) {
-        return views.computeIfAbsent(issuer, ignored -> new View(access));
+    boolean needsRefresh(AccountTable issuer) {
+        var view = views.get(issuer);
+        return view != null && view.program != null && !view.program.current().getAsBoolean()
+                && view.access.getAsBoolean();
     }
 
     Runnable retire(String reason) {
@@ -86,8 +96,11 @@ final class LuaInstance {
         calls.clear();
         readers.clear();
         values.clear();
+        for (var view : views.values()) {
+            view.waiting.clear();
+            view.program = null;
+        }
         views.clear();
-        program = null;
         return () -> {
             updates.changed();
             marks.forEach(Runnable::run);
@@ -95,11 +108,18 @@ final class LuaInstance {
         };
     }
 
-    private final class View implements luaRef {
+    final class View implements luaRef {
+        // 不通过 WeakHashMap 的值反向保活旧账号授权。每个绑定分别复核新增的文件依赖。
+        private final WeakReference<AccountTable> issuer;
         private final BooleanSupplier access;
         private final Map<DirtyMarkTransfer, DirtyMarkTransfer.Link> listeners = new WeakHashMap<>();
+        private final List<UUID> waiting = new ArrayList<>();
+        Program program;
 
-        View(BooleanSupplier access) { this.access = access; }
+        View(AccountTable issuer, BooleanSupplier access) {
+            this.issuer = new WeakReference<>(issuer);
+            this.access = access;
+        }
 
         private void check() {
             if (!access.getAsBoolean()) throw new IllegalStateException("Lua 授权已失效");
@@ -127,7 +147,14 @@ final class LuaInstance {
                 check();
                 // 在账号许可外复制参数，避免宿主代码重入时阻塞本账号。
                 var call = new LuaCall(imports, function, args);
-                use(() -> {
+                boolean first = use(() -> {
+                    if (!program.current().getAsBoolean()) {
+                        // 立即按调用顺序登记，先不保存。只有首帧发起读取，其他帧共用这次刷新。
+                        calls.put(call.id, call);
+                        waiting.add(call.id);
+                        account.retain(LuaInstance.this);
+                        return waiting.size() == 1;
+                    }
                     call.page = program.root().resolve(call.imports);
                     calls.put(call.id, call);
                     try { account.changed(LuaInstance.this); }
@@ -135,13 +162,72 @@ final class LuaInstance {
                         calls.remove(call.id);
                         throw failure;
                     }
-                    return null;
+                    return false;
                 });
+                if (first) refresh(true);
                 updates.changed();
                 return call.result.minimalCompletionStage();
             } catch (RuntimeException failure) {
                 return CompletableFuture.failedStage(failure);
             }
+        }
+
+        /** 在账号许可外用原绑定读取文件网。读取期间又发生修改时允许重新取得一次完整版本。 */
+        private void refresh(boolean retry) {
+            CompletionStage<Program> load;
+            try {
+                check();
+                var signed = issuer.get();
+                if (signed == null) throw new IllegalStateException("Lua 授权已失效");
+                load = account.load(signed, path);
+            } catch (RuntimeException failure) {
+                load = CompletableFuture.failedStage(failure);
+            }
+            load.whenComplete((next, error) -> account.finishRefresh(() ->
+                    bindWaiting(next, LuaStorage.cause(error), retry)));
+        }
+
+        /** 只处理仍在等待的帧，返回的重试或通知在账号许可外执行。 */
+        private Runnable bindWaiting(Program next, Throwable error, boolean retry) {
+            var batch = waiting.stream().map(calls::get).filter(Objects::nonNull).toList();
+            if (batch.isEmpty()) {
+                waiting.clear();
+                return null;
+            }
+            if (!access.getAsBoolean()) error = new IllegalStateException("Lua 授权已失效");
+            else if (error == null && !next.current().getAsBoolean()) error = new LuaCodeLibrary.Failure("REAPPLY", path);
+            if (retry && error instanceof LuaCodeLibrary.Failure stale && "REAPPLY".equals(stale.code))
+                return () -> refresh(false);
+            waiting.clear();
+            var failures = new LinkedHashMap<LuaCall, Throwable>();
+            if (error == null) {
+                try { bindPages(next, batch, failures); }
+                catch (RuntimeException failure) { error = failure; }
+            }
+            if (error != null) {
+                for (var call : batch) {
+                    calls.remove(call.id);
+                    failures.putIfAbsent(call, error);
+                }
+            }
+            if (failures.size() == batch.size()) account.retain(LuaInstance.this);
+            return () -> {
+                updates.changed();
+                failures.forEach((call, problem) -> call.result.completeExceptionally(problem));
+            };
+        }
+
+        private void bindPages(Program next, List<LuaCall> batch, Map<LuaCall, Throwable> failures) {
+            for (var call : batch) {
+                try {
+                    call.page = next.root().resolve(call.imports);
+                } catch (LuaCodeLibrary.Failure invalid) {
+                    calls.remove(call.id);
+                    failures.put(call, invalid);
+                }
+            }
+            if (failures.size() < batch.size()) account.changed(LuaInstance.this);
+            program = next;
         }
 
         @Override public List<LuaFrame> getFrames() {
@@ -157,8 +243,10 @@ final class LuaInstance {
                     check();
                     var call = calls.remove(Objects.requireNonNull(callId));
                     if (call != null) {
-                        try { account.changed(LuaInstance.this); }
-                        catch (RuntimeException failure) {
+                        try {
+                            if (call.recoverable()) account.changed(LuaInstance.this);
+                            else account.retain(LuaInstance.this);
+                        } catch (RuntimeException failure) {
                             calls.put(call.id, call);
                             throw failure;
                         }
@@ -202,7 +290,7 @@ final class LuaInstance {
                 var notification = use(() -> {
                     var previous = values.put(key, next);
                     try {
-                        if (!calls.isEmpty()) account.changed(LuaInstance.this);
+                        if (hasRecoverableCalls()) account.changed(LuaInstance.this);
                     } catch (RuntimeException failure) {
                         if (previous == null) values.remove(key);
                         else values.put(key, previous);

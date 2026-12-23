@@ -15,12 +15,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 
 /** 玩家只经已注册的句柄获取实例，业务只使用返回的 luaRef 和只读帧视图。 */
 final class LuaHandleScenario {
@@ -41,7 +43,7 @@ final class LuaHandleScenario {
 
     private static void write(String name, String text) {
         try {
-            Files.createDirectories(DIR.resolve("lib"));
+            Files.createDirectories(DIR.resolve(name).getParent());
             Files.writeString(DIR.resolve(name), text);
         } catch (IOException failure) { throw new UncheckedIOException(failure); }
     }
@@ -85,9 +87,13 @@ final class LuaHandleScenario {
     }
 
     private static void waitDirty(DataHandle handle) {
+        waitFor(() -> dirty(handle), "未收到依赖通知");
+    }
+
+    private static void waitFor(BooleanSupplier ready, String message) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
-        while (!dirty(handle)) {
-            check(System.nanoTime() < deadline, "未收到依赖通知");
+        while (!ready.getAsBoolean()) {
+            check(System.nanoTime() < deadline, message);
             try { Thread.sleep(20); }
             catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
         }
@@ -218,20 +224,148 @@ final class LuaHandleScenario {
         var handle = open(MAIN, "reload", null);
         var original = ref(handle);
         set(original, 31);
+        var previous = original.call(List.of("left", "shared"), "value", List.of());
+        var before = original.getFrames();
         check(ref(handle) == original && !dirty(handle), "初次代码页不稳定");
         write("common.lua", "function value( broken");
         waitDirty(handle);
-        error(handle, "LUA_COMPILE_ERROR");
-        check(number(original) == 31, "编译失败破坏了私有状态");
+        var problem = failed(original.call("main", List.of()));
+        check(problem.getMessage().contains("common.lua") && original.getFrames().equals(before)
+                && number(original) == 31 && !previous.toCompletableFuture().isDone(), "编译失败回退到旧代码或损坏原帧");
+        check(ref(handle) == original && dirty(handle), "重取旧实例应保留脏状态");
+        error(open(MAIN, "invalid-new", null), "LUA_COMPILE_ERROR");
+        var dependency = issue.apply("file_web", data(Map.of("root", MAIN)));
+        check(await(dependency.get("read", null)).get("root").isPresent(), "缺少待修复的文件网");
         write("common.lua", "function value() return 2 end");
-        var dependency = open("lua-check/common.lua", null, null);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
-        while (await(dependency.get("read", null)).get("errorCode").isPresent()) {
-            check(System.nanoTime() < deadline, "修复的依赖未重新编译");
-            try { Thread.sleep(20); }
-            catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
-        }
+        waitDirty(dependency);
+        var recovered = original.call(List.of("left", "shared"), "value", List.of());
+        check("unknown".equals(failed(original.call(List.of("unknown"), "main", List.of())).getMessage()),
+                "文件修复后没有通过原 Ref 重新解析别名");
+        check(original.getFrames().size() == 2 && original.getFrames().getFirst().equals(before.getFirst())
+                && !recovered.toCompletableFuture().isDone(), "修复后旧帧或新帧丢失");
         check(ref(handle) == original && number(original) == 31 && !dirty(handle), "热更新没有保留 Ref");
+        for (var frame : original.getFrames()) check(await(original.cancel(frame.getCallId())), "热更新帧无法取消");
+        check(failed(previous) instanceof CancellationException && failed(recovered) instanceof CancellationException,
+                "热更新破坏原调用的完成通知");
+    }
+
+    private DataHandle file(String name) {
+        return issue.apply("command_system", data(Map.of("request", "lua-check/" + name)));
+    }
+
+    private static long reads(DataHandle count) {
+        return await(count.get("read", null)).get("reads").orElseThrow().toJava(Long.class);
+    }
+
+    private DataHandle counter(String dir) {
+        write(dir + "/count.lua", "return 0");
+        write(dir + "/resume.lua", "return true");
+        return file(dir + "/count.lua");
+    }
+
+    private void resume(String dir) {
+        check(await(file(dir + "/resume.lua").get("read", null)).get("content").isPresent(), "未放行 " + dir);
+    }
+
+    private void lazyRefresh(LuaHandleScenario peer) {
+        write("lazy.lua", "import lib/paused.lua as lib\nreturn lib");
+        write("lib/paused.lua", "import ../common.lua as prior\nreturn prior");
+        var count = counter("lib");
+        String path = "lua-check/lazy.lua";
+        var handle = open(path, "lazy", null);
+        var ref = ref(handle);
+        var other = peer == null ? ref(open(path, "other", null)) : ref(peer.open(path, "lazy", null));
+        var disposable = ref(open(path, "drop", null));
+        var prior = ref.call(List.of("lib", "prior"), "value", List.of());
+        var oldId = ref.getFrames().getFirst().getCallId();
+        check(ref(handle) == ref && !dirty(handle), "置脏前的调用未登记");
+        write("lib/paused.lua", "-- pause\nimport ../common.lua as fresh\nreturn fresh");
+        waitDirty(handle);
+        set(ref, 73);
+        check(number(ref) == 73 && ref(handle) == ref && dirty(handle) && reads(count) == 0,
+                "没有新帧时提前读取了代码");
+        var next = ref.call(List.of("lib", "fresh"), "value", List.of());
+        waitFor(() -> reads(count) == 1, "首帧未触发文件刷新");
+        var removedAlias = ref.call(List.of("lib", "prior"), "value", List.of());
+        var concurrent = other.call(List.of("lib", "fresh"), "value", List.of());
+        var otherAlias = other.call(List.of("lib", "prior"), "value", List.of());
+        try {
+            var cancelled = ref.call("main", List.of());
+            var queued = ref.getFrames();
+            check(queued.size() == 4 && await(ref.cancel(queued.getLast().getCallId()))
+                    && failed(cancelled) instanceof CancellationException, "等待刷新时不能单独取消");
+            var discarded = disposable.call("main", List.of());
+            await(disposable.destroy());
+            check("luaRef已销毁".equals(failed(discarded).getMessage()), "等待刷新时销毁未结束调用");
+            set(ref, 74);
+            check(number(ref) == 74 && await(other.get("score")).isEmpty(), "刷新阻塞私有数据或隔离失败");
+        } finally {
+            resume("lib");
+        }
+        check("prior".equals(failed(removedAlias).getMessage()) && "prior".equals(failed(otherAlias).getMessage()),
+                "新调用仍在旧版本中解析已移除的别名");
+        var frames = ref.getFrames();
+        check(frames.size() == 2 && frames.getFirst().getCallId().equals(oldId) && other.getFrames().size() == 1
+                && disposable.getFrames().isEmpty() && !prior.toCompletableFuture().isDone()
+                && !next.toCompletableFuture().isDone() && !concurrent.toCompletableFuture().isDone(),
+                "刷新影响既有帧、复活取消帧或未绑定新别名");
+        check(ref(handle) == ref && !dirty(handle) && reads(count) == 1 && number(ref) == 74,
+                "并发刷新没有复用新版本或丢失私有状态");
+        await(ref.destroy());
+        await(other.destroy());
+    }
+
+    private void editedDuringRefresh() {
+        var count = counter("race");
+        write("race/entry.lua", "import paused.lua as old\nreturn old");
+        write("race/paused.lua", "return 1");
+        var handle = open("lua-check/race/entry.lua", "race", null);
+        var ref = ref(handle);
+        var root = file("race/entry.lua");
+        await(root.get("read", null));
+        write("race/paused.lua", "-- pause\nreturn 2");
+        waitDirty(handle);
+        var latest = ref.call(List.of("latest"), "run", List.of());
+        var old = ref.call(List.of("old"), "run", List.of());
+        try {
+            waitFor(() -> reads(count) == 1, "未进入依赖刷新");
+            write("race/entry.lua", "import paused.lua as latest\nreturn latest");
+            waitDirty(root);
+        } finally {
+            resume("race");
+        }
+        check("old".equals(failed(old).getMessage()) && ref.getFrames().size() == 1
+                && !latest.toCompletableFuture().isDone(), "使用了刷新期间已过期的版本");
+        // 不重读 lua_instance，继续在原 Ref 上检查第二次变化。
+        await(root.get("read", null));
+        write("race/entry.lua", "import paused.lua as finalName\nreturn finalName");
+        waitDirty(root);
+        var current = ref.call(List.of("finalName"), "run", List.of());
+        check("latest".equals(failed(ref.call(List.of("latest"), "run", List.of())).getMessage())
+                && !current.toCompletableFuture().isDone() && ref.getFrames().size() == 2, "刷新后丢失下一轮监听");
+        await(ref.destroy());
+    }
+
+    CompletableFuture<Void> disconnectDuringRefresh(LuaHandleScenario peer, Callable<CompletableFuture<Void>> logout) {
+        return CompletableFuture.runAsync(() -> {
+            var count = counter("logout");
+            write("logout/paused.lua", "return 1");
+            var handle = open("lua-check/logout/paused.lua", "logout", null);
+            var ref = ref(handle);
+            write("logout/paused.lua", "-- pause\nreturn 2");
+            waitDirty(handle);
+            var pending = ref.call("main", List.of());
+            try {
+                waitFor(() -> reads(count) == 1, "登出前未进入文件读取");
+                await(logout.call());
+            } catch (Exception failure) {
+                throw new CompletionException(failure);
+            } finally {
+                peer.resume("logout");
+            }
+            check(ref.isDestroyed() && "Lua 授权已失效".equals(failed(pending).getMessage()),
+                    "退出账号后迟到的刷新仍能创建帧");
+        }, Thread::startVirtualThread);
     }
 
     private void concurrentFrames() {
@@ -282,6 +416,8 @@ final class LuaHandleScenario {
             frames();
             concurrentFrames();
             code();
+            lazyRefresh(peer);
+            editedDuringRefresh();
             oldHandle = open(MAIN, "same-player-id", null);
             old = ref(oldHandle);
             set(old, 47);
@@ -302,15 +438,21 @@ final class LuaHandleScenario {
 
     void savePending() {
         functions(false, 1);
-        var automatic = ref(open(MAIN, "fixed-auto", luaRef.Creation.AUTOMATIC));
+        var handle = open(MAIN, "fixed-auto", luaRef.Creation.AUTOMATIC);
+        var automatic = ref(handle);
+        write("lib/b.lua", "import ../common.lua as updated\nreturn updated");
+        waitDirty(handle);
+        set(automatic, 51);
+        var updated = automatic.call(List.of("right", "updated"), "value", List.of());
+        var removed = automatic.call(List.of("right", "another"), "value", List.of());
+        check("another".equals(failed(removed).getMessage()) && !updated.toCompletableFuture().isDone()
+                && automatic.getFrames().size() == 1, "应只保存按新别名绑定的帧");
+        autoFrame = automatic.getFrames().getFirst().getCallId();
         var manual = ref(open(MAIN, null, luaRef.Creation.MANUAL));
         generated = manual.getLuaID();
-        automatic.call(List.of("right", "another"), "value", List.of());
         var arguments = await(issue.apply("command_system", data(Map.of("request", "lua-check/args.json"))).get("read", null));
         manual.call("main", List.of(arguments.get("number").orElseThrow(), arguments.get("nil").orElseThrow()));
-        set(automatic, 51);
         set(manual, 52);
-        autoFrame = automatic.getFrames().getFirst().getCallId();
         manualFrame = manual.getFrames().getFirst().getCallId();
         var idle = ref(open(MAIN, "idle-manual", luaRef.Creation.MANUAL));
         set(idle, 53);
