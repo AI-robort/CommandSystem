@@ -75,7 +75,7 @@ public abstract sealed class BackendRegistryImpl implements BackendRegistry perm
         var handle = modules.get(LuaKernel.KEY);
         if (handle == null || !LuaKernel.class.isAssignableFrom(handle.type()))
             throw new IllegalStateException("本端未登记兼容的 Lua 核心");
-        var library = new LuaCodeLibrary((LuaKernel) handle.get(), side);
+        var library = new LuaCodeLibrary((LuaKernel) handle.get(), side, dispatcher);
         // 后端先收到停止事件。数据库释放本端代码库前，模块句柄一直被占用。
         handle.invoke(ignored -> released).whenComplete((ignored, failure) -> {
             if (closed) releaseOnStop(handle);

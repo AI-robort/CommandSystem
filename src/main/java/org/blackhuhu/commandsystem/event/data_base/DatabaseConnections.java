@@ -89,7 +89,7 @@ public final class DatabaseConnections {
             close();
             connection = event.getConnection();
             channel = new ClientDatabaseSession(Minecraft.getInstance(), connection::isConnected,
-                    part -> PacketDistributor.sendToServer(new Payload(part)), System::nanoTime);
+                    part -> PacketDistributor.sendToServer(new Payload(part)), System::nanoTime, event.getPlayer().getUUID());
         }
 
         public static void receive(Connection source, Part part) {

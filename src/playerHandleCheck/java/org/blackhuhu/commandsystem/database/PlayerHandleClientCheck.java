@@ -138,10 +138,10 @@ public final class PlayerHandleClientCheck {
                     log("file_web/read: aliases, cycles, scoped parents, shared refresh, removal, recovery and resource reload verified");
                     log("Nested pack isolation, in-pack parent paths and custom in-memory resource parser verified");
                     log("get_build/read: client key isolation, direct root node, raw file, player identity, reload and dirty propagation");
-                    localLua = new LuaHandleScenario(client::call);
                     var id = game.player.getUUID();
+                    localLua = new LuaHandleScenario(client::call, id);
                     serverLua = new LuaHandleScenario((key, input) ->
-                            ServerAccountManager.getInstance().call((PlayerIdentity) () -> id, key, input));
+                            ServerAccountManager.getInstance().call((PlayerIdentity) () -> id, key, input), id);
                     work = localLua.run(null).thenRun(() -> serverLua.savePending(localLua));
                     step = Step.LUA;
                 }
@@ -152,6 +152,7 @@ public final class PlayerHandleClientCheck {
                     log("Empty results, nil positions, async errors, pcall, shared rollback on error and budget exhaustion, UTF-8 verified");
                     log("Lua kernel reused an imported page across roots, switched code versions and rejected late replies");
                     log("Versioned Lua hosts exposed only annotated methods, with aliases, side filtering and non-callable groups");
+                    log("command.exec forwarded client to server to original client, validated server to client, restricted system to local calls");
                     log("lua_instance/read: compiled code pages, aliases, cycle rejection, ID reuse, weak/strong retention, frame cancellation, dirty refresh");
                     log("Lua: deferred refresh on frame request, one dependency read, alias change, failed compile recovery, pending cancel and destroy");
                     log("Lua: superseded refresh retried, next change observed on the original Ref");
@@ -243,6 +244,7 @@ public final class PlayerHandleClientCheck {
                     log("Reopened world: pending manual and automatic refs restored with frame IDs and private values, idle manual ref absent");
                     log("Reopened world: refreshed alias survived, rejected alias left no frame");
                     log("Reopened world ran a queued invocation once and did not replay a previously started host operation");
+                    log("Restored Lua invocation did not inherit command privileges");
                     log("Lua stop checkpoint 42, per-page state and trailing nil restored from the world");
                     cleared = true;
                     step = Step.LEAVE;

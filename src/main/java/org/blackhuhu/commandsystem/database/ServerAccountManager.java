@@ -72,7 +72,7 @@ public final class ServerAccountManager extends AbstractDatabaseManager
         synchronized (this) {
             var id = players.get(player);
             if (stopping || id == null || id.equals(system)) return (key, data) -> IssuedHandle.reject("REAPPLY");
-            view = selected.computeIfAbsent(player, ignored -> accounts.get(id).bind());
+            view = selected.computeIfAbsent(player, ignored -> accounts.get(id).bind(player));
         }
         return (key, data) -> !stopping && view.valid()
                 ? IssuedHandle.issue(getRegistry(), view, key, data, remote) : IssuedHandle.reject("REAPPLY");

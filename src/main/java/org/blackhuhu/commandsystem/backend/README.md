@@ -10,6 +10,8 @@
 
 [帧调度器](../subsystem/lua/LuaScheduler.java)由本端代码库持有。`ref.call()` 自动提交就绪帧，普通执行按 Ref 使用工作池，共享上值操作移交串行线程。宿主异步返回时，只有原调用仍有效才能唤醒它。脚本与结果处理见[按 Ref 公平调度](../../../../../../../docs/提示词/下级方法/lua.md#按-ref-公平调度)。
 
+[Lua 脚本通过 `command.exec(text)` 调用指令](../../../../../../../docs/提示词/下级方法/lua.md#从-lua-调用指令)。界面脚本使用原玩家连接，系统脚本只能调用本端，指令启动的脚本沿用原指令链。指令方法应返回包含 `ref.call(...)` 的异步阶段，使脚本发起子调用时父帧仍然有效。
+
 ```java
 import org.blackhuhu.commandsystem.backend.ClientBackend;
 import org.blackhuhu.commandsystem.backend.ServerBackend;

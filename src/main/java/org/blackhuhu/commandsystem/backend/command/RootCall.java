@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 
 import static org.blackhuhu.commandsystem.backend.command.CommandResults.error;
 import static org.blackhuhu.commandsystem.backend.command.CommandResults.reject;
@@ -57,6 +58,7 @@ final class RootCall implements CommandExchange.Receiver {
     }
 
     CallIdentity identity() { return identity; }
+    CommandSession connection() { return session; }
     boolean active() { return active; }
     boolean belongsTo(CommandSession connection) { return session == connection; }
 
@@ -72,9 +74,11 @@ final class RootCall implements CommandExchange.Receiver {
         return result;
     }
 
-    void child(int parent, int depth, String input, CompletableFuture<DataObject> child) {
+    void child(int parent, int depth, String input, CompletableFuture<DataObject> child, BooleanSupplier permitted) {
         host.submit(child, () -> {
             if (!active) return reject("FRAME_CLOSED");
+            if (!permitted.getAsBoolean()) return reject("REAPPLY");
+            if (session != null && !session.live()) return reject("DISCONNECTED");
             if (depth >= MAX_DEPTH) return reject("DEPTH_LIMIT");
             return host.dispatch(this, parent, depth + 1, input, null);
         });

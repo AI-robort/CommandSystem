@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.subsystem.lua;
 import net.neoforged.fml.util.thread.SidedThreadGroups;
 import org.blackhuhu.commandsystem.api.subsystem.lua.LuaSlice;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
+import org.blackhuhu.commandsystem.backend.command.CommandScope;
 import org.blackhuhu.commandsystem.util.Side;
 import org.jetbrains.annotations.ApiStatus;
 import org.squiddev.cobalt.LuaError;
@@ -61,10 +62,10 @@ public final class LuaScheduler implements AutoCloseable {
         private Lane() {}
 
         /** prepare 在每次进 VM 前取得账号快照。commit 在退出 VM 后提交，并返回锁外投递的通知。 */
-        public synchronized Job submit(Supplier<LuaSlice> prepare,
+        public synchronized Job submit(CommandScope commands, Supplier<LuaSlice> prepare,
                                        BiFunction<List<ValueContainer>, Throwable, Runnable> commit) {
             if (stopping || closed) throw new IllegalStateException("Lua 调度器已停止");
-            var job = new Job(this, prepare, commit);
+            var job = new Job(this, commands, prepare, commit);
             ready.add(job);
             dispatch();
             return job;
@@ -100,7 +101,10 @@ public final class LuaScheduler implements AutoCloseable {
                     job.slice = slice;
                     entered = true;
                 }
-                var result = slice.resume(WORKER_SLICE);
+                List<ValueContainer> result;
+                try (var ignored = job.commands.enter()) {
+                    result = slice.resume(WORKER_SLICE);
+                }
                 notify = job.commit.apply(result, null);
                 again = result == null;
                 if (again) pending = slice.suspension();
@@ -144,15 +148,17 @@ public final class LuaScheduler implements AutoCloseable {
     /** 生命周期由所属 Ref 的调用记录持有。外部异步对象只弱引用一次等待。 */
     public static final class Job {
         private final Lane lane;
+        private final CommandScope commands;
         private final Supplier<LuaSlice> prepare;
         private final BiFunction<List<ValueContainer>, Throwable, Runnable> commit;
         private LuaSlice slice;
         private boolean cancelled;
         private Object waitId;
 
-        private Job(Lane lane, Supplier<LuaSlice> prepare,
+        private Job(Lane lane, CommandScope commands, Supplier<LuaSlice> prepare,
                     BiFunction<List<ValueContainer>, Throwable, Runnable> commit) {
             this.lane = lane;
+            this.commands = commands;
             this.prepare = prepare;
             this.commit = commit;
         }

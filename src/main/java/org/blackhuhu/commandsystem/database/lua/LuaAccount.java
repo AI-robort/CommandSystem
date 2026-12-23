@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.backend.command.CommandScope;
 import org.blackhuhu.commandsystem.database.ServerAccountManager;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary;
@@ -77,6 +78,7 @@ final class LuaAccount {
     }
 
     LuaScheduler.Lane newLane() { return library.newLane(); }
+    CommandScope signer(AccountTable issuer) { return library.signer(issuer.commandIdentity()); }
 
     void start() {
         if (startup == null) return;

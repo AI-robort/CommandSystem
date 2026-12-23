@@ -71,8 +71,8 @@ public final class WatchedBakeGameCheck {
         var peer = checkFiles ? login(test, "OtherReader") : null;
         var files = checkFiles ? new BuildHandleScenario(primary::call, false) : null;
         if (files != null) files.secondPlayer(peer::call);
-        var lua = checkFiles ? new LuaHandleScenario(primary::call) : null;
-        var otherLua = checkFiles ? new LuaHandleScenario(peer::call) : null;
+        var lua = checkFiles ? new LuaHandleScenario(primary::call, primary.player.getUUID()) : null;
+        var otherLua = checkFiles ? new LuaHandleScenario(peer::call, peer.player.getUUID()) : null;
         var scripts = checkFiles ? lua.run(otherLua) : null;
         var scenario = new WatchedModelScenario(() ->
                 primary.call("test:watched-model", null));
@@ -125,6 +125,9 @@ public final class WatchedBakeGameCheck {
                                 + "Empty results, nil positions, async errors, pcall, shared rollback on error and budget exhaustion, UTF-8 verified\n"
                                 + "Lua kernel reused an imported page across roots, switched code versions and rejected late replies\n"
                                 + "Versioned Lua hosts exposed only annotated methods, with aliases, side filtering and non-callable groups\n"
+                                + "command.exec verified arguments, business errors, rejected opaque, unconvertible and imprecise fields\n"
+                                + "command.exec verified async depth 32/33, 1024/1025 quota and closed parent\n"
+                                + "command.exec verified player and system identities, rejected borrowed system Ref even in async error recovery, post-logout requests and late replies\n"
                                 + "Lua: versioned lazy hosts, per-key dirty marks, retention with active calls, concurrent cancel and destroy verified\n"
                                 + "Lua public frame views: command context hidden, direct and nested command frame results rejected\n"
                                 + "Initiator disconnected during graph assembly, old result rejected with REAPPLY and second player completed\n")

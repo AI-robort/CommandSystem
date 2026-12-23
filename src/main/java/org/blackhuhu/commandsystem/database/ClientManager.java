@@ -13,6 +13,7 @@ import org.jetbrains.annotations.ApiStatus;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /** 逻辑客户端的数据库入口。 */
 public final class ClientManager extends AbstractDatabaseManager
@@ -21,7 +22,7 @@ public final class ClientManager extends AbstractDatabaseManager
     private record Player(AccountTable owner, AccountTable signed, CrossSideHandle connection) {}
     private final BlockableEventLoop<?> main;
     private final AccountTable system = local(true);
-    private volatile Player player = player(null);
+    private volatile Player player = player(null, null);
 
     private ClientManager(BlockableEventLoop<?> main) {
         super(Side.CLIENT);
@@ -36,9 +37,9 @@ public final class ClientManager extends AbstractDatabaseManager
 
     private AccountTable local(boolean system) { return table(null, system, Map.of(), () -> {}); }
 
-    private Player player(CrossSideHandle connection) {
+    private Player player(CrossSideHandle connection, UUID playerId) {
         var table = local(false);
-        return new Player(table, table.bind(), connection);
+        return new Player(table, table.bind(playerId), connection);
     }
 
     @Override public DataTable getPlayerAccount() { return player.owner; }
@@ -70,11 +71,15 @@ public final class ClientManager extends AbstractDatabaseManager
 
         /** 连接、换号与断连都换掉本地玩家表，不影响本端系统表和公共实例。 */
         public static void bind(CrossSideHandle session) {
+            bind(session, null);
+        }
+
+        public static void bind(CrossSideHandle session, UUID playerId) {
             var current = instance;
             if (current == null) return;
             var previous = current.player;
             var notify = previous.signed.revoke();
-            current.player = current.player(session);
+            current.player = current.player(session, playerId);
             notify.run();
             TableShutdown.finish(List.of(previous.owner), current.main, Map.of());
         }

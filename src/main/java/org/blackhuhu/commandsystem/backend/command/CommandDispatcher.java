@@ -38,8 +38,6 @@ public final class CommandDispatcher {
     record Player(UUID playerUuid) implements CallIdentity.PlayerIdentity {}
     private static final System.Logger LOG = System.getLogger(CommandDispatcher.class.getName());
     private static final CallIdentity.SystemIdentity SYSTEM = new CallIdentity.SystemIdentity() {};
-    // 只标记同步进入业务的区间，身份和额度始终由显式传递的帧持有。
-    private static final ThreadLocal<Boolean> IN_COMMAND = new ThreadLocal<>();
     private final Side side;
     private final Executor main;
     private final LongSupplier clock;
@@ -96,21 +94,37 @@ public final class CommandDispatcher {
 
     public CompletionStage<DataObject> execute(CallIdentity source, String input) {
         if (closed) return reject("UNAVAILABLE");
-        if (IN_COMMAND.get() != null || source == SYSTEM || source instanceof Player) return reject("FORBIDDEN");
-        CallIdentity identity;
-        CommandSession connection;
+        if (CommandScope.active() || source == SYSTEM || source instanceof Player) return reject("FORBIDDEN");
         if (source instanceof CallIdentity.PlayerIdentity player && !(source instanceof CallIdentity.SystemIdentity)) {
             var id = player.playerUuid();
-            if (id == null || (connection = sessions.get(id)) == null) return reject("FORBIDDEN");
-            identity = new Player(id);
-        } else if (source instanceof CallIdentity.SystemIdentity && !(source instanceof CallIdentity.PlayerIdentity)) {
-            identity = SYSTEM;
-            connection = null;
-        } else return reject("FORBIDDEN");
+            var connection = id == null ? null : sessions.get(id);
+            return connection == null ? reject("FORBIDDEN") : start(connection, input, () -> true);
+        }
+        if (source instanceof CallIdentity.SystemIdentity && !(source instanceof CallIdentity.PlayerIdentity))
+            return start(null, input, () -> true);
+        return reject("FORBIDDEN");
+    }
+
+    /** 仅供本端数据库签发 Lua 视图时固定原连接。账号所有者或离线玩家不能取得系统权限。 */
+    public CommandScope luaSigner(CallIdentity source) {
+        if (closed) return CommandScope.UNBOUND;
+        if (source instanceof CallIdentity.PlayerIdentity player && !(source instanceof CallIdentity.SystemIdentity)) {
+            var id = player.playerUuid();
+            var connection = id == null ? null : sessions.get(id);
+            if (connection != null) return CommandScope.signer(this, connection);
+        }
+        if (source instanceof CallIdentity.SystemIdentity && !(source instanceof CallIdentity.PlayerIdentity))
+            return CommandScope.signer(this, null);
+        return CommandScope.UNBOUND;
+    }
+
+    CompletionStage<DataObject> start(CommandSession connection, String input, BooleanSupplier permitted) {
         var answer = new CompletableFuture<DataObject>();
         submit(answer, () -> {
+            if (!permitted.getAsBoolean()) return reject("REAPPLY");
             if (connection != null && (!connection.live() || sessions.get(connection.player()) != connection))
                 return reject("DISCONNECTED");
+            CallIdentity identity = connection == null ? SYSTEM : new Player(connection.player());
             var root = new RootCall(this, identity, connection);
             roots.add(root);
             return root.start(input);
@@ -168,12 +182,8 @@ public final class CommandDispatcher {
         }
         var frame = new CommandFrameImpl(root, id, depth);
         CompletionStage<DataObject> work;
-        boolean outermost = IN_COMMAND.get() == null;
-        if (outermost) IN_COMMAND.set(true);
-        try {
+        try (var ignored = CommandScope.command(this, root.connection(), frame).enter()) {
             work = modules.invoke(target.route().key(), instance -> frame.invoke(target.method().bind(instance), args));
-        } finally {
-            if (outermost) IN_COMMAND.remove();
         }
         var answer = new CompletableFuture<DataObject>();
         work.whenComplete((value, failure) -> main.execute(() -> {

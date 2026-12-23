@@ -66,10 +66,12 @@ final class FileWebScenario {
     }
 
     private static CompletableFuture<FileWebHandle> read(DataHandle handle) {
-        return handle.get("read", null).thenApply(answer -> {
-            if (answer.get("errorCode").isPresent()) throw new AssertionError("file_web " + text(answer, "errorCode"));
-            return answer.get("root").orElseThrow().toJava(FileWebHandle.class);
-        }).toCompletableFuture().orTimeout(10, TimeUnit.SECONDS);
+        return handle.get("read", null).thenApply(FileWebScenario::web).toCompletableFuture().orTimeout(10, TimeUnit.SECONDS);
+    }
+
+    private static FileWebHandle web(DataObject answer) {
+        if (answer.get("errorCode").isPresent()) throw new AssertionError("file_web " + text(answer, "errorCode"));
+        return answer.get("root").orElseThrow().toJava(FileWebHandle.class);
     }
 
     private static void error(DataHandle handle, String code) {
@@ -244,8 +246,12 @@ final class FileWebScenario {
             }
             case 7 -> {
                 write("common.lua", "return 3");
-                work = read(other).thenAccept(g -> check(text(g.get("common.lua").orElseThrow(), "content").equals("return 3")
-                        && !dirty(other), "依赖恢复失败"));
+                // 文件重建通知可能恰好在解析期间到达，只对这次未交付的读取沿原授权重读一次。
+                work = other.get("read", null).thenCompose(answer ->
+                        answer.get("errorCode").isPresent() && "REAPPLY".equals(text(answer, "errorCode"))
+                                ? read(other) : CompletableFuture.completedFuture(web(answer)))
+                        .thenAccept(g -> check(text(g.get("common.lua").orElseThrow(), "content").equals("return 3")
+                                && !dirty(other), "依赖恢复失败")).toCompletableFuture().orTimeout(10, TimeUnit.SECONDS);
             }
             case 8, 10 -> { return true; }
             case 9 -> check(!dirty(resource) && !dirty(main) && !dirty(unrelated), "资源重载污染了本地根");

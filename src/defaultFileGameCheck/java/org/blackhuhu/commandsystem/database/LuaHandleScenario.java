@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.Lua
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 
 import java.io.IOException;
@@ -34,13 +35,17 @@ final class LuaHandleScenario {
     private static final String OTHER = "lua-check/other.lua";
     private static final String KERNEL = "lua-check/kernel.lua";
     private final BiFunction<String, DataObject, DataHandle> issue;
+    private final UUID player;
     private String generated;
     private UUID manualFrame, autoFrame;
     private UUID kernelId;
     private luaRef old, second, control;
     private DataHandle oldHandle;
 
-    LuaHandleScenario(BiFunction<String, DataObject, DataHandle> issue) { this.issue = issue; }
+    LuaHandleScenario(BiFunction<String, DataObject, DataHandle> issue, UUID player) {
+        this.issue = issue;
+        this.player = player;
+    }
 
     private static void check(boolean test, String message) {
         if (!test) throw new AssertionError("Lua " + message);
@@ -139,6 +144,77 @@ final class LuaHandleScenario {
         set(ref, 72);
         ref.call("park", List.of());
         return ref.getFrames().getFirst().getCallId();
+    }
+
+    private static DataObject result(CompletionStage<List<ValueContainer>> call) {
+        var values = await(call);
+        check(values.size() == 1, "指令必须交付一张结果表");
+        return values.getFirst().toJava(DataObject.class);
+    }
+
+    private static DataObject exec(luaRef ref, String text) {
+        return result(ref.call("send", args(text)));
+    }
+
+    private static void denied(DataObject reply, String code) {
+        check(reply.get("errorCode").isPresent() && code.equals(text(reply, "errorCode"))
+                && reply.values().size() == 1, "指令未返回预期错误 " + code + " / " + reply.values());
+    }
+
+    private void commands(boolean client, boolean integrated) {
+        var ref = ref(open("lua-check/commands.lua", "commands", null));
+        var who = result(ref.call("delayed", args("lua-check who")));
+        check(text(who, "actor").equals(player.toString()) && text(who, "side").equals(client ? "CLIENT" : "SERVER"),
+                "指令来源或逻辑端错误");
+        denied(exec(ref, "lua-check missing"), "UNKNOWN_COMMAND");
+        denied(exec(ref, "  "), "INVALID_ARGUMENT");
+        denied(result(ref.call("send", args(5L))), "INVALID_ARGUMENT");
+        denied(result(ref.call("send", List.of())), "INVALID_ARGUMENT");
+        denied(result(ref.call("send", args("lua-check who", UUID.randomUUID().toString()))), "INVALID_ARGUMENT");
+        if (client) {
+            var round = exec(ref, "lua-check ask 23");
+            check(text(round, "actor").equals(player.toString()) && text(round, "side").equals("CLIENT")
+                    && round.get("server").orElseThrow().toJava(Boolean.class)
+                    && round.get("n").orElseThrow().toJava(Long.class) == 23,
+                    "Lua 指令没有经服务端脚本回到原玩家");
+            return;
+        }
+        var structured = exec(ref, "lua-check args 42 {\"title\":\"中文 测试\"} [7, 9]");
+        check(structured.get("n").orElseThrow().toJava(Long.class) == 42
+                && "中文 测试".equals(text(structured.get("options").orElseThrow().toJava(DataObject.class), "title"))
+                && structured.get("items").orElseThrow().toJava(List.class).size() == 2, "指令参数或返回结构丢失");
+        denied(exec(ref, "lua-check args incorrect {} []"), "INVALID_ARGUMENT");
+        denied(exec(ref, "lua-check private"), "NOT_TRANSFERABLE");
+        denied(exec(ref, "lua-check position"), "NOT_TRANSFERABLE");
+        denied(exec(ref, "lua-check args 1 {\"id\":9007199254740993} []"), "NOT_TRANSFERABLE");
+        var failure = exec(ref, "lua-check failure");
+        check("TEST_BUSINESS".equals(text(failure, "errorCode")) && "业务拒绝".equals(text(failure, "reason")),
+                "指令失败的业务字段丢失");
+        denied(exec(ref, "lua-check borrowed"), "FORBIDDEN");
+        denied(exec(ref, "lua-check fallback"), "FORBIDDEN");
+        check(exec(ref, "lua-check empty").values().isEmpty(), "空指令结果没有返回空表");
+
+        var system = ref(ServerAccountManager.getInstance().call(new CallIdentity.SystemIdentity() {},
+                "lua_instance", data(Map.of("path", "lua-check/commands.lua", "luaID", "commands"))));
+        check("system".equals(text(exec(system, "lua-check who"), "actor")), "系统脚本没有保持系统身份");
+        denied(exec(system, "lua-check client 11"), "FORBIDDEN");
+        if (integrated) {
+            var clientReply = exec(ref, "lua-check client 12");
+            check(player.toString().equals(text(clientReply, "actor"))
+                    && clientReply.get("n").orElseThrow().toJava(Long.class) == 12,
+                    "服务端脚本不能调用该玩家的客户端指令");
+        } else {
+            check(player.toString().equals(text(exec(ref, "lua-check depth 32"), "actor")), "深度 32 未执行");
+            denied(exec(ref, "lua-check depth 33"), "DEPTH_LIMIT");
+            denied(exec(ref, "lua-check remaining"), "CALL_LIMIT");
+            check(exec(ref, "lua-check detached").values().isEmpty(), "父指令提前结束用例失败");
+            parked("orphan");
+            check(player.toString().equals(text(exec(ref, "lua-check who"), "actor")), "同一个 Ref 的其他调用串用了父指令");
+            check(signal("release", "orphan"), "未找到挂起的孤立帧");
+            waitFor(() -> await(ref.get("orphanReply")).isPresent(), "父指令结束后子帧未返回");
+            check("FRAME_CLOSED".equals(await(ref.get("orphanReply")).orElseThrow().toJava(String.class)),
+                    "父指令关闭后重新开了根指令");
+        }
     }
 
     private void references() {
@@ -642,6 +718,12 @@ final class LuaHandleScenario {
 
     CompletableFuture<Void> disconnectDuringRefresh(LuaHandleScenario peer, Callable<CompletableFuture<Void>> logout) {
         return CompletableFuture.runAsync(() -> {
+            var script = ref(open("lua-check/commands.lua", "commands", null));
+            var late = script.call("send", args("lua-check hold"));
+            waitFor(() -> exec(script, "lua-check pending").get("waiting").orElseThrow().toJava(Boolean.class),
+                    "登出前指令未挂起");
+            var revoked = script.call("afterLogout", List.of());
+            parked("logout-command");
             var count = counter("logout");
             write("logout/paused.lua", "return 1");
             var handle = open("lua-check/logout/paused.lua", "logout", null);
@@ -657,6 +739,14 @@ final class LuaHandleScenario {
             } finally {
                 peer.resume("logout");
             }
+            var peerScript = ref(peer.open("lua-check/commands.lua", "commands", null));
+            check(exec(peerScript, "lua-check release").get("released").orElseThrow().toJava(Boolean.class),
+                    "未完成原玩家已发出的指令");
+            var reply = result(late);
+            check(reply.values().size() == 1 && Set.of("REAPPLY", "DISCONNECTED").contains(text(reply, "errorCode")),
+                    "玩家登出后脚本收到了失效会话的指令数据");
+            check(peer.signal("release", "logout-command"), "未唤醒登出前调用");
+            denied(result(revoked), "REAPPLY");
             check(ref.isDestroyed() && "Lua 授权已失效".equals(failed(pending).getMessage()),
                     "退出账号后迟到的刷新仍能创建帧");
         }, Thread::startVirtualThread);
@@ -700,6 +790,26 @@ final class LuaHandleScenario {
 
     CompletableFuture<Void> run(LuaHandleScenario peer) {
         return CompletableFuture.runAsync(() -> {
+            write("commands.lua", """
+                    function send(...) return command.exec(...) end
+                    function delayed(text)
+                        local input = gate.later(text)
+                        return command.exec(input)
+                    end
+                    function lastTwo(text)
+                        local first = command.exec(text)
+                        assert(first.actor)
+                        return command.exec(text)
+                    end
+                    function orphan()
+                        gate.hold('orphan')
+                        orphanReply = command.exec('lua-check who').errorCode or 'opened'
+                    end
+                    function afterLogout()
+                        gate.hold('logout-command')
+                        return command.exec('lua-check who')
+                    end
+                    """);
             write("main.lua", """
                     import lib/a.lua as left
                     import lib/b.lua as right
@@ -710,7 +820,11 @@ final class LuaHandleScenario {
                         checkpoint = number * 6
                         isolation.stopGate()
                     end
-                    function queued(...) assert(select('#', ...) == 2) recovered = (recovered or 0) + 1 end
+                    function queued(...)
+                        assert(select('#', ...) == 2)
+                        restoreAuth = command.exec("lua-check who").errorCode or "granted"
+                        recovered = (recovered or 0) + 1
+                    end
                     """);
             write("control.lua", """
                     function waiting(...) return gate.waiting(...) end
@@ -735,6 +849,12 @@ final class LuaHandleScenario {
             String side = peer == null ? "CLIENT" : "SERVER";
             check(await(control().call("worker", List.of())).getFirst().toJava(String.class)
                     .startsWith(side + "/CommandSystem-Lua-" + side + "-worker-"), "Lua 工作线程所属逻辑端错误");
+            commands(peer == null, false);
+            if (peer != null) {
+                var secondActor = ref(peer.open("lua-check/commands.lua", "commands", null));
+                check(peer.player.toString().equals(text(exec(secondActor, "lua-check who"), "actor")),
+                        "同 ID 的另一个玩家串用身份");
+            }
             kernel(peer);
             frames();
             concurrentFrames();
@@ -761,6 +881,7 @@ final class LuaHandleScenario {
 
     void savePending(LuaHandleScenario client) {
         functions(false, 1);
+        commands(false, true);
         kernelId = vm();
         check(value(ref(open(KERNEL, "server-core", null)).call("increment", List.of())) == 1 && !kernelId.equals(client.kernelId),
                 "内置服务端和客户端复用了同一个 VM");
@@ -817,6 +938,8 @@ final class LuaHandleScenario {
         waitFor(() -> await(manual.get("recovered")).isPresent(), "排队且未运行的帧没有自动恢复");
         check(await(manual.get("recovered")).orElseThrow().toJava(Long.class) == 1 && !signal("atStop"),
                 "错误地重放了已开始的宿主或重复启动了排队帧");
+        check("FORBIDDEN".equals(await(manual.get("restoreAuth")).orElseThrow().toJava(String.class)),
+                "读档帧借用了登录玩家或系统身份");
         check(await(manual.get("checkpoint")).orElseThrow().toJava(Long.class) == 42
                 && value(manual.call(List.of("left"), "remember", List.of())) == 2,
                 "关服安全点写入或依赖页私有字段丢失");

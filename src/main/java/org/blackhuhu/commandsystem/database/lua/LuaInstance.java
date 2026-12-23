@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.lua
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.backend.command.CommandScope;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary;
@@ -27,6 +28,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+
+import static org.blackhuhu.commandsystem.backend.command.CommandScope.follow;
 
 /** 一个账号内的实例。所有修改由所属账号串行提交，等待结果和通知调用方时不持有账号许可。 */
 final class LuaInstance {
@@ -106,7 +109,7 @@ final class LuaInstance {
 
     private void enqueue(LuaCall call) {
         if (call.job != null || call.page == null) return;
-        call.job = lane.submit(() -> prepare(call), (result, failure) -> finish(call, result, failure));
+        call.job = lane.submit(call.commands, () -> prepare(call), (result, failure) -> finish(call, result, failure));
     }
 
     /** 只在短事务里取快照。编译、顶层初始化、宿主回调和实际执行都不占用账号许可。 */
@@ -182,6 +185,7 @@ final class LuaInstance {
         // 不通过 WeakHashMap 的值反向保活旧账号授权。每个绑定分别复核新增的文件依赖。
         private final WeakReference<AccountTable> issuer;
         private final BooleanSupplier access;
+        private final CommandScope signer;
         private final Map<DirtyMarkTransfer, DirtyMarkTransfer.Link> listeners = new WeakHashMap<>();
         private final List<UUID> waiting = new ArrayList<>();
         Program program;
@@ -189,6 +193,7 @@ final class LuaInstance {
         View(AccountTable issuer, BooleanSupplier access) {
             this.issuer = new WeakReference<>(issuer);
             this.access = access;
+            signer = account.signer(issuer);
         }
 
         private void check() {
@@ -217,6 +222,7 @@ final class LuaInstance {
                 check();
                 // 在账号许可外复制参数，避免宿主代码重入时阻塞本账号。
                 var call = new LuaCall(imports, function, args);
+                call.commands = signer.script(() -> call.active() && !destroyed && account.live() && access.getAsBoolean());
                 boolean first = use(() -> {
                     if (!program.current().getAsBoolean()) {
                         // 立即按调用顺序登记，先不保存。只有首帧发起读取，其他帧共用这次刷新。
@@ -238,9 +244,9 @@ final class LuaInstance {
                 });
                 if (first) refresh(true);
                 updates.changed();
-                return call.result.minimalCompletionStage();
+                return follow(call.result.minimalCompletionStage());
             } catch (RuntimeException failure) {
-                return CompletableFuture.failedStage(failure);
+                return follow(CompletableFuture.failedStage(failure));
             }
         }
 
@@ -333,9 +339,9 @@ final class LuaInstance {
                     updates.changed();
                     removed.result.completeExceptionally(new CancellationException("Lua 调用已取消 " + callId));
                 }
-                return CompletableFuture.completedStage(removed != null);
+                return follow(CompletableFuture.completedStage(removed != null));
             } catch (RuntimeException failure) {
-                return CompletableFuture.failedStage(failure);
+                return follow(CompletableFuture.failedStage(failure));
             }
         }
 
@@ -343,7 +349,7 @@ final class LuaInstance {
 
         @Override public CompletionStage<Optional<ValueContainer>> get(String key, DirtyMarkTransfer dirty) {
             try {
-                return CompletableFuture.completedStage(use(() -> {
+                return follow(CompletableFuture.completedStage(use(() -> {
                     if (key.isEmpty()) throw new IllegalArgumentException("私有数据键为空");
                     if (dirty != null) {
                         var link = listeners.computeIfAbsent(dirty, target -> new DirtyMarkTransfer.Link(target, access));
@@ -353,9 +359,9 @@ final class LuaInstance {
                     var root = fields.get(path);
                     var value = root == null ? null : root.get(key).orElse(null);
                     return value == null ? Optional.empty() : LuaData.object(Map.of(key, value)).copy().get(key);
-                }));
+                })));
             } catch (RuntimeException failure) {
-                return CompletableFuture.failedStage(failure);
+                return follow(CompletableFuture.failedStage(failure));
             }
         }
 
@@ -379,9 +385,9 @@ final class LuaInstance {
                 });
                 if (notification != null) notification.run();
                 updates.changed();
-                return CompletableFuture.completedStage(null);
+                return follow(CompletableFuture.completedStage(null));
             } catch (RuntimeException failure) {
-                return CompletableFuture.failedStage(failure);
+                return follow(CompletableFuture.failedStage(failure));
             }
         }
 
@@ -394,9 +400,9 @@ final class LuaInstance {
                     return retire("luaRef已销毁");
                 });
                 if (notify != null) notify.run();
-                return CompletableFuture.completedStage(null);
+                return follow(CompletableFuture.completedStage(null));
             } catch (RuntimeException failure) {
-                return CompletableFuture.failedStage(failure);
+                return follow(CompletableFuture.failedStage(failure));
             }
         }
     }

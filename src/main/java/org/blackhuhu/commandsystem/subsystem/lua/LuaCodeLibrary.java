@@ -3,10 +3,13 @@ package org.blackhuhu.commandsystem.subsystem.lua;
 import org.blackhuhu.commandsystem.api.database.file.FileWebParser;
 import org.blackhuhu.commandsystem.api.subsystem.lua.LuaKernel;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
+import org.blackhuhu.commandsystem.backend.command.CommandDispatcher;
+import org.blackhuhu.commandsystem.backend.command.CommandScope;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
 import org.blackhuhu.commandsystem.database.file_web.FileWebStorage;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
@@ -76,9 +79,11 @@ public final class LuaCodeLibrary {
     private final LuaKernel kernel;
     private final LuaFunctions functions;
     private final LuaScheduler scheduler;
+    private final CommandDispatcher dispatcher;
 
-    public LuaCodeLibrary(LuaKernel kernel, Side side) {
+    public LuaCodeLibrary(LuaKernel kernel, Side side, CommandDispatcher dispatcher) {
         this.kernel = kernel;
+        this.dispatcher = dispatcher;
         functions = new LuaFunctions(side);
         kernel.bind(side, functions.bindings());
         scheduler = new LuaScheduler(kernel.side());
@@ -89,6 +94,7 @@ public final class LuaCodeLibrary {
     public LuaEnvironment newEnvironment() { return new LuaEnvironment(kernel); }
 
     public LuaScheduler.Lane newLane() { return scheduler.newLane(); }
+    public CommandScope signer(CallIdentity identity) { return dispatcher.luaSigner(identity); }
 
     /** 文件网的签发和本端视图随本次调用方保留，绝不放进跨账号的缓存。 */
     public static final class Source {

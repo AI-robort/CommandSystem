@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.subsystem.lua.LuaSlice;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
+import org.blackhuhu.commandsystem.backend.command.CommandScope;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary.Page;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaEnvironment;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaScheduler;
@@ -23,6 +24,9 @@ final class LuaCall {
     final CompletableFuture<List<ValueContainer>> result = new CompletableFuture<>();
     // 既有存档中的来源信息只做内部往返保存，不能由玩家提供或读取。
     private final DataObject origin;
+    // 仅本次运行的能力，不参与 snapshot。重建的待执行帧没有旧连接或旧指令的授权。
+    CommandScope commands = CommandScope.UNBOUND;
+    private volatile boolean cancelled;
     // 重启恢复的帧已有有效记录。新调用必须等代码页绑定成功才能写入世界。
     private final boolean restored;
     boolean started;
@@ -62,7 +66,10 @@ final class LuaCall {
 
     Map<String, DataObject> changes() { return slice.changes(); }
 
+    boolean active() { return !cancelled && !result.isDone(); }
+
     void cancelSlice() {
+        cancelled = true;
         if (job != null) job.cancel();
     }
 

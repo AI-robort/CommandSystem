@@ -33,6 +33,7 @@ public final class ClientDatabaseSession extends DatabaseSession implements Cros
     private static final long TIMEOUT = TimeUnit.SECONDS.toNanos(30);
     private final LongSupplier clock;
     private final AtomicLong ids = new AtomicLong();
+    private final UUID playerId;
     private final Map<Long, WeakReference<Mirror>> bridges = new LinkedHashMap<>();
     private final Map<Call, Waiting> pending = new LinkedHashMap<>();
 
@@ -46,8 +47,14 @@ public final class ClientDatabaseSession extends DatabaseSession implements Cros
     }
 
     public ClientDatabaseSession(Executor main, BooleanSupplier connected, Consumer<Part> output, LongSupplier clock) {
+        this(main, connected, output, clock, null);
+    }
+
+    public ClientDatabaseSession(Executor main, BooleanSupplier connected, Consumer<Part> output, LongSupplier clock,
+                                 UUID playerId) {
         super(main, connected, output);
         this.clock = clock;
+        this.playerId = playerId;
     }
 
     @Override void bind(UUID token, long generation) {
@@ -55,7 +62,7 @@ public final class ClientDatabaseSession extends DatabaseSession implements Cros
         session = token;
         epoch = generation;
         reset("REAPPLY");
-        ClientManager.Lifecycle.bind(this);
+        ClientManager.Lifecycle.bind(this, playerId);
     }
 
     private void reset(String code) {

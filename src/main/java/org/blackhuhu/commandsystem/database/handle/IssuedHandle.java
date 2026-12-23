@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
+import org.blackhuhu.commandsystem.backend.command.CommandScope;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.util.Collections;
@@ -54,12 +55,13 @@ public final class IssuedHandle implements DataHandle {
 
     @Override public CompletionStage<DataObject> get(String key, DataObject data) {
         var bridge = operations.get(key);
-        if (bridge == null) return failure(rejection == null ? "UNKNOWN_BRIDGE" : rejection);
+        CompletionStage<DataObject> reply;
         try {
-            return bridge.call(data);
+            reply = bridge != null ? bridge.call(data) : failure(rejection == null ? "UNKNOWN_BRIDGE" : rejection);
         } catch (RuntimeException failure) {
-            return CompletableFuture.failedStage(failure);
+            reply = CompletableFuture.failedStage(failure);
         }
+        return CommandScope.follow(reply);
     }
 
     public static DataObject error(String code) {

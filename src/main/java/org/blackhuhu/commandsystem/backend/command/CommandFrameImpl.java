@@ -7,6 +7,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIden
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 
 import static org.blackhuhu.commandsystem.backend.command.CommandResults.reject;
 
@@ -32,6 +33,10 @@ final class CommandFrameImpl implements CommandFrame {
     @Override public CallIdentity getIdentity() { return identity; }
 
     @Override public CompletionStage<DataObject> call(String input) {
+        return CommandScope.follow(call(input, () -> true));
+    }
+
+    CompletionStage<DataObject> call(String input, BooleanSupplier permitted) {
         RootCall current;
         synchronized (this) {
             if (sealed || !root.active()) return reject("FRAME_CLOSED");
@@ -39,7 +44,7 @@ final class CommandFrameImpl implements CommandFrame {
             children++;
         }
         var child = new CompletableFuture<DataObject>();
-        current.child(id, depth, input, child);
+        current.child(id, depth, input, child, permitted);
         child.whenComplete((data, error) -> {
             synchronized (this) { children--; }
             completeIfReady();

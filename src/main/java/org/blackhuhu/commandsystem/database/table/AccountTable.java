@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
@@ -52,8 +53,20 @@ public final class AccountTable implements DataTable {
     }
 
     public AccountTable bind() {
+        return bind(null);
+    }
+
+    public AccountTable bind(UUID player) {
         requireOwner();
-        return new AccountTable(this, new AccountBinding(), null);
+        return new AccountTable(this, new AccountBinding(player), null);
+    }
+
+    /** 只取签发时核验的玩家。账号 UUID 不代表玩家，未绑定的普通账号没有指令身份。 */
+    public CallIdentity commandIdentity() {
+        requireIssuer();
+        if (state.system && binding == state.lifetime) return new CallIdentity.SystemIdentity() {};
+        UUID player = binding.player;
+        return player == null ? null : (CallIdentity.PlayerIdentity) () -> player;
     }
 
     /** 先在原表上撤销资格。回调由管理器退出绑定锁后执行。 */
