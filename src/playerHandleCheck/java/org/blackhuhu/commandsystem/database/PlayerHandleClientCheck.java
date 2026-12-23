@@ -146,8 +146,10 @@ public final class PlayerHandleClientCheck {
                     step = Step.LUA;
                 }
                 case LUA -> {
-                    log("Cobalt shared one VM and one closure across 8 workers with 1024 cross-thread resumes, targeted interrupt, shared rollback and separate integrated server VM");
-                    log("Nested coroutine resumed on another thread, write-only shared access, table rollback on error and budget exhaustion, UTF-8 diagnostics verified");
+                    log("ref.call completed 1024 async waits across 8 Refs on one VM, with targeted interrupt and separate integrated server VM");
+                    log("Lua scheduler ran B second behind A with 100 pending frames on one available worker, maintained FIFO and isolated private updates");
+                    log("Lua waiting frame resumed with 42 after a sibling updated the table, dirty notice, Java override, long-loop yield and cancellation verified");
+                    log("Empty results, nil positions, async errors, pcall, shared rollback on error and budget exhaustion, UTF-8 verified");
                     log("Lua kernel reused an imported page across roots, switched code versions and rejected late replies");
                     log("Versioned Lua hosts exposed only annotated methods, with aliases, side filtering and non-callable groups");
                     log("lua_instance/read: compiled code pages, aliases, cycle rejection, ID reuse, weak/strong retention, frame cancellation, dirty refresh");
@@ -240,6 +242,8 @@ public final class PlayerHandleClientCheck {
                     log("Reconnect rejected old handle with REAPPLY, new handles recovered 41 and reused the cached model");
                     log("Reopened world: pending manual and automatic refs restored with frame IDs and private values, idle manual ref absent");
                     log("Reopened world: refreshed alias survived, rejected alias left no frame");
+                    log("Reopened world ran a queued invocation once and did not replay a previously started host operation");
+                    log("Lua stop checkpoint 42, per-page state and trailing nil restored from the world");
                     cleared = true;
                     step = Step.LEAVE;
                     game.level.disconnect();

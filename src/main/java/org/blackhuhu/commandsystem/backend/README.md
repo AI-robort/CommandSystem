@@ -8,6 +8,8 @@
 
 [`lua` 后端模块](../subsystem/lua/LuaKernelImpl.java)由本端 `lua_instance` 代码库按需取得，复用一个 Cobalt VM。它不注册玩家指令。三个 [Mixin](../../../../../resources/commandsystem.mixins.json) 将协程和中断定位到当前片段，并在共享上值读写前让出控制权。详见 [Lua 单核心与执行片段](../../../../../../../docs/提示词/下级方法/lua.md#单核心与执行片段)。
 
+[帧调度器](../subsystem/lua/LuaScheduler.java)由本端代码库持有。`ref.call()` 自动提交就绪帧，普通执行按 Ref 使用工作池，共享上值操作移交串行线程。宿主异步返回时，只有原调用仍有效才能唤醒它。脚本与结果处理见[按 Ref 公平调度](../../../../../../../docs/提示词/下级方法/lua.md#按-ref-公平调度)。
+
 ```java
 import org.blackhuhu.commandsystem.backend.ClientBackend;
 import org.blackhuhu.commandsystem.backend.ServerBackend;

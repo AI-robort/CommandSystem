@@ -75,16 +75,20 @@ public final class LuaCodeLibrary {
     private final Map<String, Compiled> files = new ConcurrentHashMap<>();
     private final LuaKernel kernel;
     private final LuaFunctions functions;
+    private final LuaScheduler scheduler;
 
     public LuaCodeLibrary(LuaKernel kernel, Side side) {
         this.kernel = kernel;
         functions = new LuaFunctions(side);
         kernel.bind(side, functions.bindings());
+        scheduler = new LuaScheduler(kernel.side());
     }
 
     public LuaFunctions functions() { return functions; }
 
     public LuaEnvironment newEnvironment() { return new LuaEnvironment(kernel); }
+
+    public LuaScheduler.Lane newLane() { return scheduler.newLane(); }
 
     /** 文件网的签发和本端视图随本次调用方保留，绝不放进跨账号的缓存。 */
     public static final class Source {
@@ -188,6 +192,7 @@ public final class LuaCodeLibrary {
     }
 
     public void clear() {
+        scheduler.close();
         programs.clear();
         files.clear();
     }

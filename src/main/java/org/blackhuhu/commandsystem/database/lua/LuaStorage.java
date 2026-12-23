@@ -60,8 +60,7 @@ public final class LuaStorage implements DataStorage {
     @Override public void start(DataNode node) { account(node).start(); }
 
     @Override public CompletionStage<Void> stop(DataNode node) {
-        account(node).stop();
-        return CompletableFuture.completedStage(null);
+        return account(node).stop();
     }
 
     @Override public void saveOnRelease() {

@@ -10,6 +10,7 @@ import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary.Program;
+import org.blackhuhu.commandsystem.subsystem.lua.LuaScheduler;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -35,13 +36,16 @@ final class LuaInstance {
     final Map<UUID, LuaCall> calls = new LinkedHashMap<>();
     final ChangeSignal updates = new ChangeSignal();
     private final LuaAccount account;
-    private final Map<String, DataObject> values = new LinkedHashMap<>();
+    private final LuaScheduler.Lane lane;
+    // 发布后不再就地修改。根字段仍用原存档键 values，依赖页按规范化路径各自保存。
+    private Map<String, DataObject> fields = Map.of();
     private final Map<String, ChangeSignal> readers = new HashMap<>();
     private final Map<AccountTable, View> views = new WeakHashMap<>();
     volatile boolean destroyed;
 
     LuaInstance(LuaAccount account, String id, String path, luaRef.Creation creation) {
         this.account = account;
+        this.lane = account.newLane();
         this.id = id;
         this.path = path;
         this.creation = creation;
@@ -51,8 +55,11 @@ final class LuaInstance {
         if (!id.equals(LuaData.text(data, "luaID"))) throw new IllegalArgumentException("Lua 存档标识不一致");
         var instance = new LuaInstance(account, id, LuaData.text(data, "path"),
                 luaRef.Creation.valueOf(LuaData.text(data, "creation")));
-        LuaData.child(data, "values").values().forEach((key, field) ->
-                instance.values.put(key, field.toJava(DataObject.class)));
+        var fields = new LinkedHashMap<String, DataObject>();
+        data.get("pages").ifPresent(pages -> pages.toJava(DataObject.class).values().forEach((key, value) ->
+                fields.put(key, value.toJava(DataObject.class))));
+        fields.put(instance.path, LuaData.child(data, "values"));
+        instance.fields = Map.copyOf(fields);
         for (var field : LuaData.values(LuaData.child(data, "frames"))) {
             var call = LuaCall.restore(field.toJava(DataObject.class));
             if (instance.calls.putIfAbsent(call.id, call) != null) throw new IllegalArgumentException("重复的 Lua 帧");
@@ -66,18 +73,25 @@ final class LuaInstance {
     }
 
     DataObject snapshot() {
-        return LuaData.object(Map.of("luaID", id, "path", path, "creation", creation.name(),
-                "values", LuaData.object(values),
+        var pages = new LinkedHashMap<>(fields);
+        var root = pages.remove(path);
+        var data = LuaData.object(Map.of("luaID", id, "path", path, "creation", creation.name(),
+                "values", root == null ? LuaData.object(Map.of()) : root,
                 "frames", LuaData.positions(calls.values().stream().filter(LuaCall::recoverable)
                         .map(LuaCall::snapshot).toList())));
+        if (!pages.isEmpty()) data.put("pages", LuaData.object(pages));
+        return data;
     }
 
     /** 一次校验所有待恢复帧，授权提交后再补页。旧帧和正在刷新的新调用都不换页。 */
     Runnable prepareRestore(Program next) {
-        var pages = new HashMap<LuaCall, LuaCodeLibrary.Page>();
+        var pages = new LinkedHashMap<LuaCall, LuaCodeLibrary.Page>();
         for (var call : calls.values())
-            if (call.recoverable() && call.page == null) pages.put(call, next.root().resolve(call.imports));
-        return () -> pages.forEach((call, page) -> call.page = page);
+            if (account.recoveryReady && call.needsRestore()) pages.put(call, next.root().resolve(call.imports));
+        return () -> pages.forEach((call, page) -> {
+            call.page = page;
+            enqueue(call);
+        });
     }
 
     View view(AccountTable issuer, BooleanSupplier access) {
@@ -90,14 +104,68 @@ final class LuaInstance {
                 && view.access.getAsBoolean();
     }
 
+    private void enqueue(LuaCall call) {
+        if (call.job != null || call.page == null) return;
+        call.job = lane.submit(() -> prepare(call), (result, failure) -> finish(call, result, failure));
+    }
+
+    /** 只在短事务里取快照。编译、顶层初始化、宿主回调和实际执行都不占用账号许可。 */
+    private LuaSlice prepare(LuaCall call) {
+        var snapshot = account.locked(() -> {
+            if (destroyed || calls.get(call.id) != call) throw new CancellationException();
+            if (!call.started) {
+                call.started = true;
+                account.changed(this);
+            }
+            return fields;
+        });
+        return call.prepare(account.environment, snapshot);
+    }
+
+    /** 调度器仍独占本 Ref。失败时丢弃未提交的工作副本，取消、换入口和销毁优先于迟到结果。 */
+    private Runnable finish(LuaCall call, List<ValueContainer> result, Throwable failure) {
+        var writes = failure == null ? call.changes() : Map.<String, DataObject>of();
+        boolean done = failure != null || result != null;
+        if (!done && writes.isEmpty()) return null;
+        return account.checkpoint(() -> {
+            if (destroyed || calls.get(call.id) != call) return null;
+            var old = fields;
+            if (!writes.isEmpty()) fields = LuaData.merge(fields, call.fields, writes);
+            if (done) calls.remove(call.id);
+            try {
+                account.changed(this);
+            } catch (RuntimeException error) {
+                fields = old;
+                if (failure == null) {
+                    if (done) calls.put(call.id, call);
+                    throw error;
+                }
+                failure.addSuppressed(error);
+                account.retain(this);
+            }
+            var root = writes.get(path);
+            var marks = root == null ? List.<Runnable>of() : root.values().keySet().stream().map(readers::get).filter(Objects::nonNull)
+                    .map(ChangeSignal::advance).toList();
+            return () -> {
+                marks.forEach(Runnable::run);
+                updates.changed();
+                if (failure != null) call.result.completeExceptionally(failure);
+                else if (done) call.result.complete(result);
+            };
+        });
+    }
+
+    CompletionStage<Void> stop() { return lane.stop(); }
+
     Runnable retire(String reason) {
         destroyed = true;
+        lane.stop();
         var pending = List.copyOf(calls.values());
         pending.forEach(LuaCall::cancelSlice);
         var marks = readers.values().stream().map(ChangeSignal::advance).toList();
         calls.clear();
         readers.clear();
-        values.clear();
+        fields = Map.of();
         for (var view : views.values()) {
             view.waiting.clear();
             view.program = null;
@@ -140,25 +208,6 @@ final class LuaInstance {
         @Override public String getCreation() { return creation.name(); }
         @Override public boolean isDestroyed() { return destroyed || !access.getAsBoolean() || !account.live(); }
 
-        /** 按原绑定取得本次调用的现场。构造闭包和转换参数期间不持有账号许可。 */
-        LuaSlice prepare(AccountTable signed, UUID callId) {
-            record Capture(LuaCall call, DataObject fields) {}
-            var capture = use(() -> {
-                if (!issuer.refersTo(signed)) throw new IllegalStateException("Lua 调用不属于当前绑定");
-                var call = calls.get(callId);
-                if (call == null || call.page == null) throw new IllegalStateException("Lua 帧尚未就绪或已结束");
-                return new Capture(call, LuaData.object(values).copy());
-            });
-            var slice = capture.call.prepare(account.environment, capture.fields);
-            return use(() -> {
-                if (calls.get(callId) != capture.call) {
-                    slice.cancel();
-                    throw new IllegalStateException("Lua 帧已结束");
-                }
-                return slice;
-            });
-        }
-
         @Override public CompletionStage<List<ValueContainer>> call(String function, List<ValueContainer> args) {
             return call(List.of(), function, args);
         }
@@ -178,8 +227,10 @@ final class LuaInstance {
                     }
                     call.page = program.root().resolve(call.imports);
                     calls.put(call.id, call);
-                    try { account.changed(LuaInstance.this); }
-                    catch (RuntimeException failure) {
+                    try {
+                        account.changed(LuaInstance.this);
+                        enqueue(call);
+                    } catch (RuntimeException failure) {
                         calls.remove(call.id);
                         throw failure;
                     }
@@ -247,7 +298,10 @@ final class LuaInstance {
                     failures.put(call, invalid);
                 }
             }
-            if (failures.size() < batch.size()) account.changed(LuaInstance.this);
+            if (failures.size() < batch.size()) {
+                account.changed(LuaInstance.this);
+                for (var call : batch) if (call.page != null) enqueue(call);
+            }
             program = next;
         }
 
@@ -296,8 +350,9 @@ final class LuaInstance {
                         readers.computeIfAbsent(key, ignored -> new ChangeSignal()).watch(link.source());
                         link.activate();
                     }
-                    var value = values.get(key);
-                    return value == null ? Optional.empty() : LuaData.object(Map.of(key, value.copy())).get(key);
+                    var root = fields.get(path);
+                    var value = root == null ? null : root.get(key).orElse(null);
+                    return value == null ? Optional.empty() : LuaData.object(Map.of(key, value)).copy().get(key);
                 }));
             } catch (RuntimeException failure) {
                 return CompletableFuture.failedStage(failure);
@@ -308,14 +363,15 @@ final class LuaInstance {
             try {
                 check();
                 if (key.isEmpty()) throw new IllegalArgumentException("私有数据键为空");
-                var next = LuaData.copy(Objects.requireNonNull(value));
+                // 连同外层键一起进入协议，取得具备 OBJECT 类型的独立子值，避免把原始 Java 引用交给读者。
+                var next = LuaData.copy(LuaData.object(Map.of(key, Objects.requireNonNull(value))));
                 var notification = use(() -> {
-                    var previous = values.put(key, next);
+                    var previous = fields;
+                    fields = LuaData.merge(previous, previous, Map.of(path, next));
                     try {
                         if (hasRecoverableCalls()) account.changed(LuaInstance.this);
                     } catch (RuntimeException failure) {
-                        if (previous == null) values.remove(key);
-                        else values.put(key, previous);
+                        fields = previous;
                         throw failure;
                     }
                     var signal = readers.get(key);

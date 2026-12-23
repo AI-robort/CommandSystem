@@ -10,6 +10,7 @@ import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary.Program;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaEnvironment;
+import org.blackhuhu.commandsystem.subsystem.lua.LuaScheduler;
 
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
@@ -47,7 +48,9 @@ final class LuaAccount {
     private final Set<String> saved = new HashSet<>();
     // 异步桥的提交回调可能在另一个线程执行。只串行化账号变更，读文件和编译都在取得许可前完成。
     private final Semaphore gate = new Semaphore(1);
+    private volatile boolean stopping;
     private volatile boolean closed;
+    boolean recoveryReady;
 
     LuaAccount(DataNode root, LuaCodeLibrary library) {
         this.root = root;
@@ -73,10 +76,16 @@ final class LuaAccount {
         return library.load(new LuaCodeLibrary.Source(issuer, path), null);
     }
 
+    LuaScheduler.Lane newLane() { return library.newLane(); }
+
     void start() {
         if (startup == null) return;
         var owner = (AccountTable) ServerAccountManager.getInstance().getDataTable(root.getAccount());
-        for (var ref : locked(() -> new ArrayList<>(held.values()))) {
+        var pending = locked(() -> {
+            recoveryReady = true;
+            return held.values().stream().filter(ref -> ref.calls.values().stream().anyMatch(LuaCall::needsRestore)).toList();
+        });
+        for (var ref : pending) {
             load(owner, ref.path).thenAccept(program -> locked(() -> {
                 if (held.get(ref.id) == ref && !ref.destroyed && program.current().getAsBoolean())
                     ref.prepareRestore(program).run();
@@ -109,7 +118,7 @@ final class LuaAccount {
     }
 
     boolean live() {
-        if (closed) return false;
+        if (stopping || closed) return false;
         try { root.key(); return true; }
         catch (IllegalStateException expired) { return false; }
     }
@@ -125,16 +134,19 @@ final class LuaAccount {
         }
     }
 
-    /** 失效分支也要收尾等待中的调用。停止账号时 retire 已统一接管所有完成通知。 */
-    void finishRefresh(Supplier<Runnable> apply) {
-        Runnable notify;
+    /** 允许已经进入 VM 的片段在停止时提交最后一个安全点。回调由调用者在锁外投递。 */
+    Runnable checkpoint(Supplier<Runnable> apply) {
         gate.acquireUninterruptibly();
         try {
-            if (closed) return;
-            notify = apply.get();
+            if (closed) return null;
+            return apply.get();
         } finally {
             gate.release();
         }
+    }
+
+    void finishRefresh(Supplier<Runnable> apply) {
+        var notify = checkpoint(() -> stopping ? null : apply.get());
         if (notify != null) notify.run();
     }
 
@@ -154,7 +166,7 @@ final class LuaAccount {
         gate.acquireUninterruptibly();
         boolean registered = false;
         try {
-            if (closed || !active.valid() || (program != null && !program.current().getAsBoolean()))
+            if (stopping || closed || !active.valid() || (program != null && !program.current().getAsBoolean()))
                 throw new IllegalStateException("Lua 申请已过期");
             clean();
             String id = request.id;
@@ -236,21 +248,33 @@ final class LuaAccount {
         if (saved.remove(id) && saved.isEmpty()) startup.remove(plan, root.getAccount(), LuaStorage.KEY);
     }
 
-    /** 每次数据变更已经提交稳定快照。停服只结束本次运行，不把待恢复记录当作取消移除。 */
-    void stop() {
-        var notifications = locked(() -> {
-            closed = true;
-            var notify = new ArrayList<Runnable>();
-            for (var ref : held.values()) notify.add(ref.retire("Lua 账号已停止"));
+    /** 停服只等已取得执行权的片段退出。挂起帧和排队帧沿用已提交快照，不把停服当作取消。 */
+    CompletionStage<Void> stop() {
+        var drains = new ArrayList<CompletableFuture<Void>>();
+        var refs = locked(() -> {
+            stopping = true;
+            var all = new ArrayList<>(held.values());
             for (var entry : idle.values()) {
                 var ref = entry.get();
-                if (ref != null) notify.add(ref.retire("Lua 账号已停止"));
+                if (ref != null) all.add(ref);
             }
-            held.clear();
-            idle.clear();
-            return notify;
+            // 与停止接收新调用处于同一个短事务，不能让排队帧在两个动作中间启动。
+            for (var ref : all) drains.add(ref.stop().toCompletableFuture());
+            return all;
         });
-        environment.close();
-        notifications.forEach(Runnable::run);
+        return CompletableFuture.allOf(drains.toArray(CompletableFuture[]::new)).thenRunAsync(() -> {
+            var notifications = new ArrayList<Runnable>();
+            gate.acquireUninterruptibly();
+            try {
+                closed = true;
+                for (var ref : refs) notifications.add(ref.retire("Lua 账号已停止"));
+                held.clear();
+                idle.clear();
+            } finally {
+                gate.release();
+            }
+            environment.close();
+            notifications.forEach(Runnable::run);
+        }, Thread::startVirtualThread);
     }
 }

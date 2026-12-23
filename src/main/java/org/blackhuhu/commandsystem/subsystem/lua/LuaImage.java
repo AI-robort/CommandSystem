@@ -18,7 +18,7 @@ import static org.squiddev.cobalt.Constants.NIL;
 /** 一个账号内同一版代码页的闭包。全局字段经当前片段定位，顶层 local 仍由闭包捕获。 */
 final class LuaImage implements LuaKernel.Image {
     private final LuaKernelImpl kernel;
-    private final String path;
+    final String path;
     private final LuaTable environment = new LuaTable();
     private final Map<String, LuaImage> imports;
     private final Map<String, LuaFunction> methods = new LinkedHashMap<>();
@@ -81,7 +81,7 @@ final class LuaImage implements LuaKernel.Image {
         var method = methods.get(name);
         if (method != null) return method;
         if (initializing == null) {
-            var value = current().read(this, name, defaults.get(name));
+            var value = current().fields(this).read(name, defaults.get(name));
             if (value != null) return value;
         }
         return kernel.global(name);
@@ -91,7 +91,7 @@ final class LuaImage implements LuaKernel.Image {
         if (imports.containsKey(name)) throw LuaValues.error("不可覆盖导入 " + name);
         if (initializing == null) {
             if (methods.containsKey(name)) throw LuaValues.error("不可覆盖函数 " + name);
-            current().write(this, name, value);
+            current().fields(this).write(name, value);
         } else if (value instanceof LuaFunction method) {
             initializing.remove(name);
             methods.put(name, method);

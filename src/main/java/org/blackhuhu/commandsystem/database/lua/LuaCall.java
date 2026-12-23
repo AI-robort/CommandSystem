@@ -7,6 +7,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary.Page;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaEnvironment;
+import org.blackhuhu.commandsystem.subsystem.lua.LuaScheduler;
 
 import java.util.List;
 import java.util.Map;
@@ -24,8 +25,11 @@ final class LuaCall {
     private final DataObject origin;
     // 重启恢复的帧已有有效记录。新调用必须等代码页绑定成功才能写入世界。
     private final boolean restored;
+    boolean started;
     Page page;
-    private volatile LuaSlice slice;
+    LuaScheduler.Job job;
+    private LuaSlice slice;
+    Map<String, DataObject> fields;
 
     LuaCall(List<String> imports, String function, List<ValueContainer> args) {
         this(UUID.randomUUID(), null, imports, function, LuaData.copyArgs(args), false);
@@ -45,15 +49,21 @@ final class LuaCall {
 
     boolean recoverable() { return restored || page != null; }
 
-    synchronized LuaSlice prepare(LuaEnvironment environment, DataObject fields) {
+    boolean needsRestore() { return restored && !started && page == null; }
+
+    LuaSlice prepare(LuaEnvironment environment, Map<String, DataObject> fields) {
         if (page == null) throw new IllegalStateException("Lua 代码页尚未就绪");
-        if (slice == null) slice = environment.prepare(page, function, arguments, fields);
+        this.fields = fields;
+        if (slice == null) slice = environment.prepare(page, function, arguments,
+                fields.getOrDefault(page.path(), LuaData.object(Map.of())));
+        slice.refresh(fields);
         return slice;
     }
 
+    Map<String, DataObject> changes() { return slice.changes(); }
+
     void cancelSlice() {
-        var current = slice;
-        if (current != null) current.cancel();
+        if (job != null) job.cancel();
     }
 
     /** 独立视图不捕获 LuaCall、参数、代码页或宿主上下文。 */
@@ -67,16 +77,19 @@ final class LuaCall {
     }
 
     DataObject snapshot() {
-        var data = LuaData.object(Map.of("id", id, "function", function,
+        var data = LuaData.object(Map.of("id", id, "function", function, "started", started,
                 "imports", LuaData.positions(imports), "args", LuaData.positions(arguments)));
         if (origin != null) data.put("origin", origin);
         return data;
     }
 
     static LuaCall restore(DataObject data) {
-        return new LuaCall(data.get("id").orElseThrow().toJava(UUID.class),
+        var restored = new LuaCall(data.get("id").orElseThrow().toJava(UUID.class),
                 data.get("origin").map(v -> v.toJava(DataObject.class)).orElse(null),
                 LuaData.values(LuaData.child(data, "imports")).stream().map(v -> v.toJava(String.class)).toList(),
                 LuaData.text(data, "function"), LuaData.values(LuaData.child(data, "args")), true);
+        // 旧快照没有记录执行位置，不能推断它还没有调用过带副作用的宿主。
+        restored.started = data.get("started").map(value -> value.toJava(Boolean.class)).orElse(true);
+        return restored;
     }
 }

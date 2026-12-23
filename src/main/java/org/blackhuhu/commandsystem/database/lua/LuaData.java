@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContain
 import org.blackhuhu.commandsystem.util.data_object.codec.SnapshotCodec;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -18,6 +19,25 @@ final class LuaData {
 
     static DataObject child(DataObject data, String key) {
         return data.get(key).orElseThrow().toJava(DataObject.class);
+    }
+
+    /** 按页、按键提交。保留其他字段的容器身份，以便挂起的协程判断哪些工作副本仍然有效。 */
+    static Map<String, DataObject> merge(Map<String, DataObject> current, Map<String, DataObject> observed,
+                                         Map<String, DataObject> writes) {
+        var next = new LinkedHashMap<>(current);
+        writes.forEach((path, patch) -> {
+            var original = observed.get(path);
+            var live = current.get(path);
+            var values = new LinkedHashMap<String, ValueContainer>();
+            if (live != null) values.putAll(live.values());
+            patch.values().forEach((key, value) -> {
+                if (original != live && values.get(key) != (original == null ? null : original.get(key).orElse(null)))
+                    throw new IllegalStateException("Lua 私有字段已被其他调用替换 " + path + " / " + key);
+                values.put(key, value);
+            });
+            next.put(path, object(values));
+        });
+        return Map.copyOf(next);
     }
 
     static String text(DataObject data, String key) {

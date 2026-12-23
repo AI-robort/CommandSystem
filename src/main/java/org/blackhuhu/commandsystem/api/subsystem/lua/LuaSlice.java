@@ -1,12 +1,15 @@
 package org.blackhuhu.commandsystem.api.subsystem.lua;
 
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nullable;
 import org.squiddev.cobalt.LuaError;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionStage;
 
 /** 仅由框架持有的一次调用现场。可以跨线程续跑，同一时刻只允许一个线程进入。 */
 @ApiStatus.Internal
@@ -28,6 +31,15 @@ public interface LuaSlice {
 
     /** 是否仍在等待异步宿主的结果。 */
     boolean waiting();
+
+    /** 片段退出后订阅本次等待。结果已就绪或本段无需等待时返回 null，执行器可直接重新排队。 */
+    @Nullable CompletionStage<?> suspension();
+
+    /** 在持有 Ref 执行权、尚未进入解释器时，按代码页路径同步其他帧在安全点提交的私有值。 */
+    void refresh(Map<String, DataObject> fields);
+
+    /** 片段退出后取出本段修改的字段副本，包括表内修改。只由所属 Ref 提交。 */
+    Map<String, DataObject> changes();
 
     /** 是否已在共享访问之前暂停，下一段需要独占共享操作。 */
     boolean transferring();

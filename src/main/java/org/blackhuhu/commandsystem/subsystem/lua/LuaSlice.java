@@ -2,7 +2,6 @@ package org.blackhuhu.commandsystem.subsystem.lua;
 
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
-import org.blackhuhu.commandsystem.util.data_object.snapshot.LuaSnapshot;
 import org.jetbrains.annotations.ApiStatus;
 import org.squiddev.cobalt.*;
 import org.squiddev.cobalt.debug.DebugFrame;
@@ -10,12 +9,12 @@ import org.squiddev.cobalt.debug.Upvalue;
 import org.squiddev.cobalt.function.LuaFunction;
 
 import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.squiddev.cobalt.Lua.*;
@@ -23,8 +22,7 @@ import static org.squiddev.cobalt.Lua.*;
 /** Cobalt 调用片段。协程切换时 current 跟随最深层的协程，线程只在一个执行片段内绑定。 */
 @ApiStatus.Internal
 public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem.lua.LuaSlice {
-    static final int WORKER_SLICE = 16_000;
-    private static final int MAX_CALL_POLLS = 1024 * WORKER_SLICE;
+    private static final int MAX_CALL_POLLS = 1024 * LuaScheduler.WORKER_SLICE;
     private final LuaState state;
     private final LuaThread root;
     private final AtomicBoolean leased = new AtomicBoolean();
@@ -33,9 +31,9 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
     public volatile boolean interrupted;
     private LuaKernelImpl kernel;
     private LuaImage image;
-    private DataObject fields;
+    private final Map<String, LuaFields> locals = new HashMap<>();
+    private Map<String, DataObject> inputs = Map.of();
     private Varargs arguments = Constants.NONE;
-    private final Map<LuaImage, Map<String, LuaValue>> locals = new IdentityHashMap<>();
     private boolean initializing;
     private boolean failed;
     private boolean serial;
@@ -53,6 +51,11 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
     @Override public boolean waiting() {
         var pending = waiting;
         return !finished() && pending != null && !pending.isDone();
+    }
+
+    @Override public CompletionStage<?> suspension() {
+        var pending = waiting;
+        return pending == null || pending.isDone() ? null : pending.minimalCompletionStage();
     }
 
     List<ValueContainer> takeResult() {
@@ -99,8 +102,10 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
         return true;
     }
 
+    static LuaSlice current() { return ACTIVE.get(); }
+
     public static LuaSlice active(LuaState state) {
-        LuaSlice frame = ACTIVE.get();
+        LuaSlice frame = current();
         return frame != null && frame.state == state ? frame : null;
     }
 
@@ -118,27 +123,30 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
         this(kernel.state, function);
         this.kernel = kernel;
         this.image = image;
-        this.fields = fields;
+        this.inputs = Map.of(image.path, fields);
         this.arguments = LuaValues.thaw(args);
         this.shared = shared;
     }
 
     LuaState state() { return state; }
 
-    // 工作副本只属于当前调用，不能把玩家对象挂到公共环境。提交私有值留给帧调度边界。
-    LuaValue read(LuaImage page, String name, LuaSnapshot fallback) {
-        var values = locals.computeIfAbsent(page, ignored -> new HashMap<>());
-        return values.computeIfAbsent(name, ignored -> {
-            if (page == image) {
-                var input = fields.get(name);
-                if (input.isPresent()) return input.get().toLua();
-            }
-            return fallback == null ? null : fallback.copy();
-        });
+    LuaFields fields(LuaImage page) {
+        return locals.computeIfAbsent(page.path, key -> new LuaFields(inputs.get(key)));
     }
 
-    void write(LuaImage page, String name, LuaValue value) {
-        locals.computeIfAbsent(page, ignored -> new HashMap<>()).put(name, value);
+    @Override public void refresh(Map<String, DataObject> current) {
+        if (inputs == current) return;
+        locals.forEach((path, values) -> values.refresh(current.get(path)));
+        inputs = current;
+    }
+
+    @Override public Map<String, DataObject> changes() {
+        var result = new HashMap<String, DataObject>();
+        locals.forEach((path, values) -> {
+            var fields = values.changes();
+            if (!fields.values().isEmpty()) result.put(path, fields);
+        });
+        return result;
     }
 
     static Varargs initialize(LuaState state, LuaFunction function) throws LuaError {
@@ -227,7 +235,7 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
     }
 
     public static void beforeAccess(Upvalue cell) throws LuaError, UnwindThrowable {
-        var frame = ACTIVE.get();
+        var frame = current();
         if (frame == null || frame.shared == null || !frame.shared.contains(cell)) return;
         frame.returnPoint = frame.safeReturn();
         frame.transfer = true;
