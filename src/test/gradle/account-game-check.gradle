@@ -1,0 +1,55 @@
+// gradle --offline --no-configuration-cache -I src/test/gradle/account-game-check.gradle runAccountClientCheck runAccountServerCheck
+// 专属源集只参与这次游戏运行，普通启动、测试和发布包都不装载探针。
+allprojects {
+    afterEvaluate {
+        def output = layout.buildDirectory.dir("account-game-check/${System.currentTimeMillis()}").get().asFile
+        def game = new File(output, 'game')
+        def report = new File(output, 'result.txt')
+        def probe = sourceSets.create('accountGameCheck') {
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.runtimeClasspath
+        }
+        neoForge.mods.named(project.mod_id) { sourceSet(probe) }
+        def server = new File(output, 'server')
+        def serverReport = new File(output, 'server-result.txt')
+        neoForge.runs.register('accountServerCheck') {
+            type = 'gameTestServer'
+            sourceSet = probe
+            gameDirectory = server
+            systemProperty 'commandsystem.accountServerCheck', serverReport.absolutePath
+            logLevel = org.slf4j.event.Level.INFO
+        }
+        tasks.named('runAccountServerCheck') {
+            timeout = java.time.Duration.ofMinutes(4)
+            doFirst {
+                server.mkdirs()
+                new File(server, 'server.properties').createNewFile()
+            }
+            doLast {
+                if (!serverReport.isFile() || serverReport.readLines('UTF-8').last() != 'PASS')
+                    throw new GradleException("Account server check failed ${serverReport}")
+                logger.lifecycle('Account server check passed {}', serverReport)
+            }
+        }
+        neoForge.runs.register('accountClientCheck') {
+            client()
+            sourceSet = probe
+            gameDirectory = game
+            systemProperty 'commandsystem.accountCheck', report.absolutePath
+            logLevel = org.slf4j.event.Level.INFO
+        }
+        tasks.named('runAccountClientCheck') {
+            timeout = java.time.Duration.ofMinutes(6)
+            doFirst {
+                game.mkdirs()
+                new File(game, 'options.txt').setText('onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:4\nsimulationDistance:5\nmaxFps:60\n', 'UTF-8')
+                logger.lifecycle('Account game check {}', report)
+            }
+            doLast {
+                if (!report.isFile() || report.readLines('UTF-8').last() != 'PASS')
+                    throw new GradleException("Account game check failed ${report}")
+                logger.lifecycle('Account game check passed {}', report)
+            }
+        }
+    }
+}

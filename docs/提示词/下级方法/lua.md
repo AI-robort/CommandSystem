@@ -2,51 +2,49 @@
 
 **业务方通过数据库句柄取得 Ref，之后所有 Lua 函数调用都从这个 Ref 发起。** 扩展作者可以把 Java 方法注册成 Lua 函数，供脚本调用。
 
-本文记录设计需求。项目已有数据库句柄、自动注册、存档、启动清单和异步停止机制。Lua 函数注册、实例管理、文件网和运行调度尚待实现。
+**当前已接入数据层。** [Lua 代码库](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaCodeLibrary.java)通过 [`file_web`](文件系统.md#文件网) 取得代码依赖并用 Cobalt 编译，账号保存 Ref 和待执行帧。Java 函数已支持声明、按端选版与懒加载。Lua 脚本执行、宿主函数调用、时间片和挂起唤醒留给后端阶段。当前调用返回的异步结果会等待取消、实例销毁或账号停止，请勿在游戏主线程同步等待。
 
 ## 对外接口与内部分工
 
-Lua 模块只有以下两个接口需要人工定稿并放入只读目录。
+业务调用与扩展声明使用 `api.zzz_read_only_interface.subsystem.lua` 下的两个对外接口。帧视图和注册注解保留在 `api.subsystem.lua`。
 
-| 使用者 | 只读接口 | 对外职责 |
+| 使用者 | 接口 | 对外职责 |
 | --- | --- | --- |
 | 调用 Lua 的业务方 | [`luaRef`](../../../src/main/java/org/blackhuhu/commandsystem/api/zzz_read_only_interface/subsystem/lua/luaRef.java) | 代表一个已经取得的 Lua 实例。业务方持有它，直接通过它调用该实例的函数并取得结果 |
-| 向 Lua 提供 Java 函数的扩展作者 | [`LuaFunction`](../../../src/main/java/org/blackhuhu/commandsystem/api/zzz_read_only_interface/subsystem/lua/LuaFunction.java) | 约定脚本调用已注册 Java 函数时，Java 方法如何取得本次运行帧、参数并异步交付返回值 |
+| 向 Lua 提供 Java 函数的扩展作者 | [`LuaFunction`](../../../src/main/java/org/blackhuhu/commandsystem/api/zzz_read_only_interface/subsystem/lua/LuaFunction.java) | 只接收脚本传入的位置参数，异步交付返回值。接口不接收 `LuaFrame` 或 `CommandFrame` |
 
 **Java 调用 Lua。** 业务方沿用现有的数据库句柄和数据桥，向当前账号的 `lua_instance` 请求 Ref。取得 Ref 后，后续函数调用无需再次提交文件路径，也无需直接操作 Lua 注册表、后端或调度器。
 
-**Lua 调用 Java。** 各模块可以在自己的 Lua 函数类中声明供脚本调用的 Java 方法。项目复用 [AutoRegistry](../../../src/main/java/org/blackhuhu/commandsystem/api/zzz_read_only_interface/AutoRegistry.java) 和 [AutoRegistryHandler](../../../src/main/java/org/blackhuhu/commandsystem/register_list/AutoRegistryHandler.java) 的自动注册流程，将按约定标记的方法登记到 Lua 注册表。脚本以 Lua 函数的形式调用它们。扫描阶段只登记声明，不执行函数或创建 Ref。
+**Java 函数注册。** [`@RegisterLuaFunction`](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/RegisterLuaFunction.java) 和 `@Version` 一起标在类上。类键在每个逻辑端独立选版。[注册处理器](../../../src/main/java/org/blackhuhu/commandsystem/register_list/LuaFunctionRegister.java)只校验胜出类的签名和构造器，实例由[本端函数表](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaFunctions.java)在首次解析函数时创建。
 
-Lua 注册表在内部提供按文件路径创建 Ref 的能力。Java 函数注册接口只面向扩展作者，创建入口留在模块内部。句柄、注册表和后端沿用项目已有机制，无需为它们另设 Lua 专用的只读接口。
+- 单函数类实现 `LuaFunction`，使用类上的注册键。例如 `@RegisterLuaFunction("echo")`。
+- 函数组有无参构造器，组内声明实例方法并标记同一注解。`@RegisterLuaFunction("tools")` 类中的 `@RegisterLuaFunction("lookup")` 方法登记为 `tools.lookup`。方法省略名称时使用 Java 方法名。同组方法共享本端实例。
+- `side` 默认 `COMMON`。方法可以进一步限定客户端或服务端。扫描、查声明和绑定方法均不执行函数体。
 
 ### 独立的 LuaFrame
 
-[LuaFrame](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/LuaFrame.java) 与 [CommandFrame](../../../src/main/java/org/blackhuhu/commandsystem/api/backend/CommandFrame.java) 一样单独维护。两个只读接口仍由人工定稿。每次通过 Ref 调用 Lua 函数时创建一个运行帧。脚本调用注册的 Java 函数时，运行时单独传入当前 `LuaFrame`，不占 Lua 实参位置。
+[LuaFrame](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/LuaFrame.java) 由所属 Ref 保存。每次有效调用单独登记一帧。`getFrames()` 返回按登记顺序排列的只读列表，`cancel(callId)` 只取消本实例的指定帧。成功返回 `true`，原调用以 `CancellationException` 结束。重复取消或找不到帧返回 `false`。Java 函数的输入只包含脚本实参。
 
-`getCallId()` 标识一次 Lua 函数调用。同一个 Ref 调用两次函数，`luaID` 相同，两个 `callId` 各自独立。由指令发起时保留原指令帧，直接调用 Ref 时允许没有关联的指令帧。挂起和唤醒由调度器管理。
+`getCallId()` 标识一次 Lua 函数调用。同一个 Ref 调用两次函数，`luaID` 相同，两个 `callId` 各自独立。玩家取得的帧视图只含调用 ID 和所属 Ref，不能传入或取回后端指令帧。将来接入指令调度时，由后端内部关联调用来源。
 
 ```java
 public interface LuaFrame {
     UUID getCallId();
     luaRef getRef();
-    Optional<CommandFrame> getCommandFrame();
 }
 ```
 
 ### 多参数与多返回值
 
-Java 调用 Lua 和 Lua 调用 Java 都按位置传递 `List<ValueContainer>`，异步返回 `CompletionStage<List<ValueContainer>>`。数据库句柄仍通过 `DataObject` 交付 Ref，后端指令仍按原协议返回 `DataObject`。以下只列出函数调用部分的声明草案。
+Java 调用 Lua 和 Lua 调用 Java 都按位置传递 `List<ValueContainer>`，异步返回 `CompletionStage<List<ValueContainer>>`。数据库句柄仍通过 `DataObject` 交付 Ref，后端指令仍按原协议返回 `DataObject`。接口中的调用部分如下。
 
 ```java
 // luaRef
 CompletionStage<List<ValueContainer>> call(String function, List<ValueContainer> args);
-CompletionStage<List<ValueContainer>> call(CommandFrame frame, String function, List<ValueContainer> args);
 CompletionStage<List<ValueContainer>> call(List<String> imports, String function, List<ValueContainer> args);
-CompletionStage<List<ValueContainer>> call(CommandFrame frame, List<String> imports,
-                                           String function, List<ValueContainer> args);
 
 // LuaFunction
-CompletionStage<List<ValueContainer>> function(LuaFrame frame, List<ValueContainer> args);
+CompletionStage<List<ValueContainer>> function(List<ValueContainer> args);
 ```
 
 外层列表的长度就是实参或返回值的实际个数。按 Lua 实际交付的数量逐项转换，保留中间和末尾的 `nil`。每个位置都有一个 [ValueContainer](../../../src/main/java/org/blackhuhu/commandsystem/api/zzz_read_only_interface/data/ValueContainer.java)，其中 `value.current().isNull()` 表示显式 `nil`。禁止用 Java `null` 占位。缺少转换器时应报告对应位置的转换错误，不能跳过元素或替换成 `nil`。
@@ -60,11 +58,18 @@ CompletionStage<List<ValueContainer>> function(LuaFrame frame, List<ValueContain
 
 ## 从文件路径取得 Ref
 
-**每个 Ref 都有一个 `luaID`。** 调用方可以在申请时指定，省略时由 Lua 系统自动生成。当前账号下，同一时刻一个 `luaID` 只对应一个有效 Ref。Ref 对外只提供这一个实例标识，无需再提供 `getUUID()`。
+**每个 Ref 都有一个 `luaID`。** 调用方可以指定，省略时由 Lua 系统生成当前账号未占用的 UUID 字符串。`getLuaID()` 始终返回实际标识。ID 用于账号内的实例定位，不决定创建来源、回收方式或持久化。
 
-建议只读接口的声明为 `String getLuaID();`。无论 ID 来自哪里，调用方都能直接取得它。只要原 Ref 仍有效，同一账号用这个 ID 和相同入口路径再次申请，就能取回原 Ref。
+[`lua_instance`](../../../src/main/java/org/blackhuhu/commandsystem/database/lua/LuaStorage.java) 在两端分别签发本地句柄。申请时传 `path`，可选 `luaID` 和 `creation`。`creation` 接受 `luaRef.Creation.MANUAL` 或 `AUTOMATIC`，也接受同名字符串，默认 `MANUAL`。重取不会改变最初的来源，`getCreation()` 返回字符串 `"MANUAL"` 或 `"AUTOMATIC"`。
 
-调用方通过[数据库句柄](../三大功能/数据库.md#句柄方法)传入 Lua 入口文件路径，可以同时指定 `luaID`。句柄将请求和本次授权的账号节点交给本端共享的 `lua_instance`。按现有 [DataHandle](../../../src/main/java/org/blackhuhu/commandsystem/api/zzz_read_only_interface/database/DataHandle.java) 契约，签发只返回句柄。实际取 Ref 的操作通过数据桥执行，异步返回的 `DataObject` 在本端携带 [luaRef](../../../src/main/java/org/blackhuhu/commandsystem/api/zzz_read_only_interface/subsystem/lua/luaRef.java) 接口引用。
+```java
+var input = new org.blackhuhu.commandsystem.util.data_object.DataObject(
+        Map.of("path", "scripts/main.lua", "luaID", "screen", "creation", "MANUAL"));
+var handle = ClientManager.getInstance().call("lua_instance", input);
+var result = handle.get("read", null);
+```
+
+检查 `errorCode` 后，从 `data.get("ref").orElseThrow().toJava(luaRef.class)` 取得本端实例。服务端用本端管理器和已核验的身份申请。客户端不能通过玩家连接取得服务端的 Java 引用。
 
 | 本次请求 | `lua_instance` 的处理 | 调用方取得 |
 | --- | --- | --- |
@@ -73,41 +78,24 @@ CompletionStage<List<ValueContainer>> function(LuaFrame frame, List<ValueContain
 | 当前账号已有该 `luaID`，入口路径不同 | 先销毁旧路径的 Ref，再按新路径创建实例并绑定原 `luaID` | 新 Ref，私有状态独立 |
 | 给出路径和 `luaID`，当前账号没有对应实例 | 用指定的 `luaID` 创建并登记实例 | 新 Ref，后续可按该 ID 取回 |
 
-**文件网复用与 Ref 复用分别判断。** 取 Ref 的数据桥先让 `lua_instance` 按上表判断能否复用实例。需要新建时，按以下顺序处理。
+### 文件网和代码页
 
-1. 将入口路径交给 Lua 注册表的内部创建入口。它从数据库取得可用的文件网和代码页。缺少时从入口文件出发，按 [`import` 依赖](文件系统.md#静态建图方法)构建文件网，准备所需的代码页。
-2. 创建流程可以调用 [Lua 后端](../三大功能/后端.md#上级后端方法)生成 Ref，使脚本能够使用已注册的 Java 函数。此时还没有业务方的函数调用，不创建对应的运行帧。
-3. 创建成功后，将 Ref 放入当前账号的 `lua_instance` 节点运行态。用本次指定或生成的 `luaID` 登记实例，再由数据桥把 Ref 返回给调用方。这里保存的是运行中的实例，写入世界存档的内容遵循[分工与存档](#分工与存档)。
-
-因此，取 Ref 的桥不能按文件路径[烘焙](../三大功能/数据库.md#烘焙方法)并复用上次返回的 Ref。即使连续两次使用同一个句柄，只要两次取实例都没传 `luaID`，就应分别创建 Ref。
+1. Lua 自己申请 `file_web` 并持有本次授权的读取句柄。以 `source` 字段编译源码，从 `import` 取得别名，用 `getNickname` 逐层连接子页。一个文件可以有多个别名，两个分支也能引用同一页。
+2. 同一逻辑端的代码库保留公共文件网版本和编译原型。每个入口版本有完整的代码页关系。解析过程先准备子页，公共依赖只编译一次。遇到循环导入返回 `LUA_IMPORT_CYCLE`，语法错误返回 `LUA_COMPILE_ERROR`，取实例时不执行脚本。
+3. 文件或依赖变更时，读取桥变脏。通过 `handle.getBridges().get("read").getDirtyMark().getAsBoolean()` 检查，再读取句柄。成功时同 ID 同路径的实例保留私有值，新调用使用新代码页。已经登记的帧保留原代码页。编译失败不替换现有实例。
+4. 账号在授权提交成功后登记实例。换入口时先验证新代码，再于提交时销毁旧 Ref 及其帧，防止失败申请破坏原数据。省略 ID 时，同一句柄连续读取也会创建独立实例。
 
 ```mermaid
 flowchart TD
-    caller["调用方提供 Lua 文件路径和可选 luaID"] --> handle["调用数据库句柄中的取 Ref 操作"]
-    handle --> lookup{"调用方指定了 luaID 吗"}
-    lookup -->|有| found{"当前账号已有该 Ref 吗"}
-    found -->|有| same{"入口路径相同吗"}
-    same -->|是| existing["取回原 Ref"]
-    same -->|否| destroy["销毁旧 Ref 及其运行中和挂起的帧，通知原调用方"]
-    lookup -->|没有| assign["为当前账号生成新的 luaID"]
-    assign --> factory["Lua 注册表按入口路径发起创建"]
-    found -->|没有| factory
-    destroy --> factory
-    factory --> web{"已有可用文件网吗"}
-    web -->|有| reuse["复用文件网"]
-    web -->|没有| create["读取入口和依赖，建立文件网"]
-    reuse --> code["在数据库内取得代码页"]
-    create --> code
-    code --> fresh["Lua 后端生成 Ref"]
-    methods["各模块标记的 Java 方法"] --> scan["自动注册到 Lua 注册表"]
-    scan -->|提供脚本可调用的函数| fresh
-    fresh --> store["当前账号的 lua_instance 按 luaID 登记 Ref"]
-    existing --> result["将 Ref 返回调用方"]
-    store --> result
-    result -->|调用 Ref 上的函数| backend["Lua 后端创建本次运行帧"]
-    backend --> owner["所属 Ref 持有该帧"]
-    owner --> dispatch["后端按 Ref 轮转，不同 Ref 可并行"]
-    owner -->|仍有效且需要恢复| snapshot["数据库按 Ref 保存可恢复的帧记录"]
+    request["lua_instance 申请"] --> web["Lua 调用 file_web 读取入口及依赖"]
+    web --> library["本端代码库复用文件网版本和编译原型"]
+    library --> account["当前账号按 luaID 和入口选择 Ref"]
+    account --> ref["ref 字段交付本端授权视图"]
+    ref --> call["call 创建独立调用帧"]
+    call --> active["所属 Ref 保存帧和私有状态"]
+    active --> save["有待恢复帧时提交账号子节点"]
+    active --> cancel["按 callId 取消，或销毁整个 Ref"]
+    active -. 后续 .-> backend["Lua 后端调度和执行"]
 ```
 
 例如，同一账号连续四次请求 `ai/patrol.lua`。前两次省略 `luaID`，得到自动分配了不同 ID 的 A 和 B。第三次指定此前不存在的 ID，得到 C。第四次再用同一个 ID，取回 C。入口和依赖未变时，四次请求共用一张文件网，得到三个实例。此时还没有函数运行帧。随后通过 C 调用两次巡逻函数，才会产生两份独立的运行帧。
@@ -117,23 +105,23 @@ flowchart TD
 ## 一个实例与一次调用
 
 - **LuaRef** 是一个脚本运行实例，持有自己的私有状态，以及名下排队、运行中和挂起的帧。共用同一份源码的多个 Ref 各自管理自己的帧。
-- **运行帧** 表示对某个 Ref 的一次函数调用。Lua 后端创建帧后，立即把它登记到发起调用的 Ref。后端负责调度和执行，帧在等待、唤醒或切换工作线程时仍归原 Ref。调用结束后，由该 Ref 移除对应的活动帧。
-- **账号** 决定 Ref 和运行帧的归属。服务端按账号 UUID 取得原来的 `DataTable`。玩家断线后常驻任务继续运行，切号也不会把原账号的任务转给新账号。
+- **运行帧** 表示对某个 Ref 的一次函数调用。Ref 保存调用 ID、函数、别名路径和位置参数。后续由后端取出待执行帧，挂起和唤醒不改变帧的归属。
+- **账号** 决定 Ref 和运行帧的归属。玩家下线或切换绑定时，旧视图失效，服务端账号和活动帧保留。重新取得有效授权后可以取回同一账号的实例。
 
-**关服时，数据库还要保存仍在运行的指令帧所需的恢复数据。** 对于由指令发起的 Lua 调用，保存时要能将[指令帧](../三大功能/后端.md#指令帧)的调用上下文、Lua 运行帧和所属 Ref 关联起来。按账号和 `luaID` 找到所属 Ref，再按 `callId` 区分该 Ref 下的各次调用。保存范围和恢复方式见[关服与最后一份快照](#关服与最后一份快照)。
+关服时按账号和 `luaID` 找到所属 Ref，再按 `callId` 区分该 Ref 下的各次调用。已有存档中的来源信息仅在内部保留，不向 Lua 调用方授予执行指令的权限。保存范围和恢复方式见[关服与最后一份快照](#关服与最后一份快照)。
 
-### 自动生成 luaID 的 Ref
+### 创建来源和回收
 
-**只要外部仍持有这个有效的 Ref，就要在内存中保留它的私有数据。** 最后一帧结束后，调用方可以继续用手里的 Ref 调用函数，读取上一次调用留下的状态。此时若只传同一路径再次申请，Lua 系统会生成另一个 `luaID`，返回独立的新实例。
+| 创建来源 | 有帧时 | 空闲时 |
+| --- | --- | --- |
+| `MANUAL` | 账号强持有 | 账号继续持有，直到用户调用 `destroy()`、同 ID 换入口或账号运行期结束 |
+| `AUTOMATIC` | 账号强持有，外部放下也不丢帧 | 账号只保留弱引用，外部仍持有时可继续使用，最后一个外部引用释放后允许垃圾回收 |
 
-对创建时由系统自动分配 ID 的 Ref，是否写入世界存档只看它有没有需要跨重启恢复的运行帧。普通保存和关服保存遵循同一规则。
-
-- **有待恢复帧时**，保存这些帧和恢复执行所需的私有状态，即使外部已经放下了这个 Ref。
-- **没有待恢复帧时**，不为该 Ref 写入存档。若之前保存过，最后一个待恢复帧结束或取消时移除该 Ref 的恢复记录。清理记录时保留外部仍持有的实例及其私有数据。
+两种来源都只在有待恢复帧时保存。取消最后一帧会撤销恢复记录，内存中仍有效的实例保留私有数据。`put(key, value)` 保存独立数据，`get(key, dirty)` 可按键订阅变化，销毁会通知仍有效的读取者。
 
 ## 按 Ref 公平调度
 
-**不同 Ref 可以并行执行。同一个 Ref 可以同时持有多帧，但同一时刻最多只有一帧执行。** 当前帧挂起或用完时间片后，其他就绪帧即可取得该 Ref 的执行权，无需等前一帧的函数返回。
+以下为后端接入后的调度要求。**不同 Ref 可以并行执行。同一个 Ref 可以同时持有多帧，但同一时刻最多只有一帧执行。** 当前帧挂起或用完时间片后，其他就绪帧即可取得该 Ref 的执行权，无需等前一帧的函数返回。
 
 ### 执行权与时间分配
 
@@ -202,37 +190,37 @@ flowchart TD
 | 归属 | 运行时持有 | 随世界保存 |
 | --- | --- | --- |
 | 系统账号的 [StartupPlan](../../../src/main/java/org/blackhuhu/commandsystem/api/database/storage/StartupPlan.java) | 本世界需要主动恢复的存储清单 | 账号 UUID 和分层存储键路径 |
-| 数据库内的文件网和代码页 | 从入口取得脚本、依赖和可复用的代码页 | 保留重建所需的逻辑来源。选包身份由控制包存储负责 |
+| Lua 内部代码库 | 通过文件网取得脚本、依赖和可复用的代码页 | 仅在 Ref 的记录中保留重建所需的入口路径 |
 | 每个账号的 Lua 节点 | 节点持有的 `luaID` 与 Ref 的对应关系 | 为各 Ref 分配子节点，由账号表统一保存已提交的快照 |
-| 每个 LuaRef | 本实例的私有状态、全部活动帧和最近一次稳定快照 | 在本实例记录下保存需要恢复的帧、进度和关联指令上下文 |
+| 每个 LuaRef | 本实例的私有状态、全部活动帧和最近一次稳定快照 | 在本实例记录下保存需要恢复的帧及私有状态 |
 | Lua 后端和调度器 | 就绪 Ref、执行额度和工作线程当前执行的帧 | 重启后按各 Ref 恢复的帧重新调度，无需恢复原工作线程 |
 
 Lua 存储沿用 [DataStorage](../../../src/main/java/org/blackhuhu/commandsystem/api/database/storage/DataStorage.java)。同端只创建一个公共存储实例。账号私有的 Java 运行对象通过 `node.putLocal` 交给本账号节点持有。长期任务使用账号生命周期提供的节点，桥的临时节点在调用完成后失效。持久任务和启动清单通过服务端的[世界存档](../三大功能/数据库.md#世界存档)写入主世界的 `data/commandsystem_accounts.dat`，按账号 UUID 和完整存储路径隔离。客户端缓存不承担世界重开后的任务恢复。
 
 ### 保存哪些数据
 
-**持久 Ref 的记录要能回答三个问题。** 重建哪个实例、从哪里取得脚本、还有哪些工作需要继续。下表列出建议内容，字段名和编码格式待定。
+**持久 Ref 的记录回答三个问题。** 重建哪个实例、从哪里取得脚本、还有哪些调用需要处理。
 
-| 记录 | 建议内容 | 恢复时的用途 |
+| 记录 | 保存内容 | 恢复时的用途 |
 | --- | --- | --- |
-| 实例身份 | `luaID` 及其来源（自动生成或调用方指定） | 把私有状态和待运行帧关联回同一个实例，区分使用相同脚本的不同 Ref |
-| 脚本入口 | 文件逻辑键或控制包身份、功能键及所需的版本信息 | 根据来源重新取得源码和依赖，避免依赖旧机器的绝对路径 |
+| 实例身份 | `luaID` 和 `creation` | 在原账号下重建实例，并保留最初的创建来源 |
+| 脚本入口 | `path` 规范化逻辑路径 | 经本端文件网重新取得源码和依赖 |
 | 私有状态 | 需要跨次保留的普通值、表和业务进度 | 初始化新 Ref 的私有数据 |
-| 未完成调用 | 所属 Ref、调用标识、入口函数、参数，以及恢复所需的进度或等待条件 | 识别要重新调度的工作，避免重复派发已完成任务 |
-| 关联的指令帧 | 调用方身份、指令与运行帧的对应关系，以及继续该指令所需的上下文 | 恢复原调用归属，同一 Ref 的多次调用仍能区分 |
+| 未完成调用 | `frames` 中的调用 ID、函数名、别名路径和位置参数 | 在原实例下恢复待执行帧，保留中间与末尾的显式空值 |
+| 旧版来源信息 | 兼容读取并保留已有的 `origin` 字段 | 仅作内部记录，不能据此恢复指令权限 |
 
 同一个账号可以在换路径后复用 `luaID`。保存和恢复时要区分该 ID 先后绑定的实例，避免把旧 Ref 的私有状态或未完成调用交给新 Ref。
 
-以上信息应来自同一个安全暂停点。Lua 模块将可恢复字段提取成独立的 `DataObject`。运行中的 LuaRef、LuaState、函数闭包、协程调用栈、工作线程、网络连接和未完成的 Java 异步对象都不直接写入世界存档。现有 [LuaSnapshot](../../../src/main/java/org/blackhuhu/commandsystem/util/data_object/snapshot/LuaSnapshot.java) 可以复制普通 Lua 数据，[StorageSnapshot](../../../src/main/java/org/blackhuhu/commandsystem/database/table/StorageSnapshot.java) 要求整份世界快照可编码。
+以上信息应来自同一个安全暂停点。Lua 模块将可恢复字段提取成独立的 `DataObject`。运行中的 LuaRef、LuaState、函数闭包、协程调用栈、工作线程、网络连接和未完成的 Java 异步对象都不直接写入世界存档。现有 [LuaSnapshot](../../../src/main/java/org/blackhuhu/commandsystem/util/data_object/snapshot/LuaSnapshot.java) 可以复制普通 Lua 数据，[SnapshotCodec](../../../src/main/java/org/blackhuhu/commandsystem/util/data_object/codec/SnapshotCodec.java) 要求整份世界快照可编码。
 
 ## 运行期间与普通保存
 
 1. 创建需要跨世界重启继续运行的任务时，运行帧管理方在系统表的 `commandsystem:startup` 中登记该账号所需的存储。一个账号的多个 Ref 可以共用同一条登记。
-2. 取 Ref 的桥在交付 Ref 后结束。之后调用函数时由 Lua 后端接管运行帧，常驻任务不会长期占用取 Ref 的桥，普通保存使用各 Ref 已提交的快照。
-3. 后端让帧到达安全暂停点，有待恢复帧的 Ref 将私有状态和这些帧一起整理为稳定快照，调用各自的 `refNode.put(snapshot)`。账号表在普通保存时统一处理[已提交的节点快照](../三大功能/数据库.md#提交与统一保存)，无需重建所有 Ref 的快照，也不触发 `stop()`。
-4. 任务完成、明确取消或因[销毁 Ref](#销毁-ref)而终止后，从待恢复记录中移除。对[自动生成 luaID 的 Ref](#自动生成-luaid-的-ref)，最后一个待恢复帧结束时要移除整个存档节点，避免下一次保存沿用旧快照。该账号最后一个依赖某条路径的任务结束时，才撤销该路径的启动登记。
+2. 取 Ref 的桥在交付后结束。之后由 [LuaInstance](../../../src/main/java/org/blackhuhu/commandsystem/database/lua/LuaInstance.java) 在账号下管理每次调用。
+3. 创建或取消帧、更新仍有帧的实例私有值时，[LuaAccount](../../../src/main/java/org/blackhuhu/commandsystem/database/lua/LuaAccount.java) 在本 Ref 的子节点一起提交私有数据和待恢复调用，普通保存使用已提交快照。
+4. 任何来源的 Ref 失去最后一个待恢复帧时移除该 Ref 的恢复记录。该账号所有 Ref 均无待恢复帧时，撤销该账号的 Lua 启动目标。
 
-例如某个账号的脚本依赖当前控制包，假设 `lua_instance` 直接登记为顶层存储，启动清单可按下列方式登记。`accountUuid` 是服务端账号 UUID。
+以下示例展示后续支持控制包任务时的多路径登记。当前 Lua 数据层只登记自身的 `lua_instance`。
 
 ```java
 plan.require(systemNode, accountUuid, "root_file", "control_pack");
@@ -243,7 +231,7 @@ plan.require(systemNode, accountUuid, "lua_instance");
 
 ## 世界重开后的重建顺序
 
-有待恢复任务的账号即使没有玩家登录也要恢复运行。没有待运行任务的账号保留懒加载。例如同一账号的 A 和 B 的 `luaID` 都由系统生成，A 有待恢复帧，B 只有界面持有的私有数据。启动清单为该账号登记一次 Lua 存储。重开后调度器恢复 A 的任务，存档中没有 B 的记录。
+服务端依据启动清单准备待恢复的账号，无需等玩家登录。没有任务的账号保持懒加载。重建保留原有 ID、私有值和待执行帧，运行调度留给后端。
 
 ```mermaid
 flowchart TD
@@ -257,34 +245,34 @@ flowchart TD
     ready --> start["初始化成功的账号调用 start(node)"]
     start --> source["按保存的来源准备文件网和代码页"]
     source --> ref["沿用存档中的 luaID 重建 Ref，恢复私有状态"]
-    ref --> frame["各 Ref 恢复自己的帧和关联的指令上下文"]
-    frame --> run["有就绪帧的 Ref 重新参与公平调度"]
+    ref --> frame["各 Ref 恢复自己的待执行帧"]
+    frame -. 后续 .-> run["就绪帧参与公平调度"]
 ```
 
 1. **找账号。** 世界就绪后只从系统表读取一份启动清单。数据库直接按账号 UUID 找表，包含没有玩家绑定的账号。系统入口负责指定目标，恢复后的任务仍归原账号。
 2. **读回记录。** Lua 存储在 [`load(node, initial)`](../三大功能/数据库.md#存储初始化数据) 中取得当前账号节点，通过 `childKeys()` 定位已保存的 Ref 分支。这里先整理需要重建的 Ref 和任务，避免在初始化期间执行脚本或请求尚未就绪的自身实例。
-3. **统一启动。** [StorageStartup](../../../src/main/java/org/blackhuhu/commandsystem/database/table/StorageStartup.java) 等所有指定目标完成初始化后，在服务端主线程调用成功账号的 `start(node)`。此时可以使用已经初始化的依赖。Lua 存储将重建工作交给调度器并及时返回。各模块只依赖彼此已完成账号节点加载，不要假定对方的 `start(node)` 已执行。
-4. **重建并运行。** 按持久记录定位入口。控制包脚本依据[控制包清单](控制包.md#按逻辑端和功能键查路径)确定包根和内容路径，涉及多文件依赖时衔接[文件网设计](文件系统.md#后续阶段的文件网)。取得并校验代码页后，沿用存档中的 `luaID` 重建 Ref，恢复私有状态和账号内的映射。自动生成的 ID 也保持原值。把同一实例的未完成调用重新关联到这个 Ref，再交给后端继续执行。玩家无需登录。
+3. **统一启动。** [服务端管理器](../../../src/main/java/org/blackhuhu/commandsystem/database/ServerAccountManager.java) 等待本轮目标完成初始化，在主线程调用已就绪目标的 `start(node)`，Lua 模块异步重建代码页。
+4. **重建待执行帧。** 用原账号权限按持久入口申请文件网。编译并校验每个待恢复帧的导入路径，将帧重新关联到对应的代码页，等待后端接管。
 5. **防止重复。** 普通读取、手动更新、玩家重连、切号和重复加载账号绑定都不再次触发这一轮 `start(node)`。即使清单仍列有某个账号，读回的记录里没有未完成任务时也无需启动脚本。
 
-已删除的账号直接跳过。某个账号的目标初始化失败时，数据库跳过该账号本轮启动，其他账号继续恢复。脚本入口缺失、依赖加载失败或版本不兼容时，建议保留原记录并报告账号、Ref 和失败原因，待重建成功后再交给调度器。
+已删除的账号直接跳过。某个目标初始化失败时跳过该目标，其他目标继续恢复。脚本入口缺失或编译失败时保留恢复记录，修复来源后可再次申请。
 
 ## 关服与最后一份快照
 
-正常关服时，仍有效的 Ref 暂停并保存需要继续的调用。已经因销毁 Ref 而终止的帧不参与这次保存。
+当前数据层在每次变更时提交待执行帧和私有值。关服时结束旧运行期的等待，保留已经提交的恢复记录。以下暂停与执行进度规则供后端接入时使用。
 
 1. 数据库停止接受新调用，在独立的虚拟线程上调用已绑定账号节点的 [`stop(node)`](../../../src/main/java/org/blackhuhu/commandsystem/api/database/storage/StorageLifecycle.java)。Lua 调度器停止接收新任务，让运行帧到达安全暂停点，收集最后一份一致快照。涉及游戏世界的操作投递到对应的主线程。
-2. 对需要恢复的运行帧，将 Lua 调用进度、关联的指令上下文和 Ref 私有状态组成一份稳定快照，调用 `refNode.put(snapshot)`。ID 由系统生成且没有待恢复帧的 Ref 跳过提交。提交完成后再完成 `stop(node)` 返回的 `CompletionStage<Void>`。账号表统一保存已提交的节点，Lua 模块无需等待写盘。
+2. 对需要恢复的运行帧，将 Lua 调用进度和 Ref 私有状态组成一份稳定快照，调用 `refNode.put(snapshot)`。没有待恢复帧的 Ref 跳过提交。提交完成后再完成 `stop(node)` 返回的 `CompletionStage<Void>`。账号表统一保存已提交的节点，Lua 模块无需等待写盘。
 3. **同一批存储共用 5 秒停止期限。** 表丢弃超时存储尚未保存的变更，沿用上次成功保存的快照。没有旧快照时保持缺失。其他正常存储继续保存。迟到的结果不能覆盖已经完成的存档。
 
 例如世界保存时任务进度为 37，关服时已运行到 42。若调度器及时交付进度 42 的快照，下次重建就能读到 42。若停止超时，本轮仍保留 37。脚本从何处继续执行，取决于后续确定的恢复规则。
 
 ## 待定的恢复规则
 
-- **自动生成规则。** 系统生成的 `luaID` 采用什么格式？生成时要避开当前账号的已有 ID，包括尚未加载的存档记录。
-- **帧的关系。** 现有 [CommandFrame](../../../src/main/java/org/blackhuhu/commandsystem/api/backend/CommandFrame.java) 提供调用身份和异步子指令入口。Lua 运行帧与指令帧如何关联、直接从 Ref 发起的调用是否也创建通用指令帧、哪些上下文需要随帧持久化，仍需细化。
+- **标识。** 自动 ID 已采用 UUID 字符串。当前账号的手动实例、自动实例和待恢复记录共同参与去重。
+- **帧的关系。** 后端内部如何关联指令来源、如何在恢复时重新核验身份和权限，留给后端阶段。玩家侧接口只提供 Lua 调用信息。
 - **执行起点。** 未完成调用是携带原参数从入口重跑，还是由脚本声明业务进度并从指定步骤继续？需同时约定如何避免重复扣除资源、生成实体等副作用。当前不承诺恢复到原 Lua 指令位置。
-- **持久范围。** 由调用方指定 `luaID` 的 Ref 在没有待恢复帧时是否保存私有数据？哪些私有值、排队任务和等待条件需要跨次保留？依赖旧连接或旧回包的任务如何重新建立等待关系？
+- **持久范围。** 已确定两类 Ref 均只保存有待恢复帧的记录。后端还需要确定运行进度、等待条件以及旧连接上的请求如何恢复。
 - **脚本变更。** 世界关闭期间换包、升级或修改源码后，如何判断新代码能否沿用旧状态？重建失败后何时重试？
 - **清单与快照的一致性。** 系统启动清单和账号的 Lua 快照分别保存。若一方超时，可能出现清单有目标但任务已结束，或快照里仍有任务但清单已撤销的情况。尤其要防止超时回退到旧快照时重新调度已经销毁的帧。具体校验与补偿方式待定。
 
@@ -294,7 +282,7 @@ flowchart TD
 | --- | --- |
 | 业务方通过数据库句柄取一次 Ref，再通过它连续调用两个函数 | 新建的 Ref 在返回前已交给当前账号的 `lua_instance` 管理。取 Ref 不创建函数运行帧，两次函数调用各自创建一帧 |
 | 扩展模块标记一个 Java 方法供 Lua 调用 | 自动扫描完成后方法已登记，扫描期间没有执行该方法。脚本调用对应函数时才执行 Java 方法并取得结果 |
-| Java 通过 Ref 调用 Lua，Lua 把 `7, nil, 9, nil` 传给异步 Java 函数并原样返回 | 两个方向都收到四个值，第 2、4 个位置保留显式空值。传入 Java 的 `LuaFrame` 属于本次调用，不混入参数列表 |
+| Java 通过 Ref 调用 Lua，Lua 把 `7, nil, 9, nil` 传给异步 Java 函数并原样返回 | 两个方向均收到四个值，第 2、4 个位置保留显式空值。`LuaFunction` 的唯一参数是实参列表 |
 | 同一 Ref 分别执行 `return`、`return nil` 和 `return {7, 9}` | 依次得到空列表、只含显式空值的列表、只含一个 Lua 表的列表 |
 | 用同一个句柄对同一路径连续两次省略 `luaID` | 复用有效文件网，返回两个独立 Ref，各自的 `getLuaID()` 都有值且互不相同。仅取 Ref 不创建函数运行帧 |
 | 用自动生成的 `luaID` 和原入口路径再次申请仍有效的 Ref | 同一账号取回原实例，私有数据保留 |
@@ -305,7 +293,7 @@ flowchart TD
 | 销毁同时有运行帧和挂起帧的 Ref，随后收到迟到回包 | 所有相关帧均终止，各自的调用方只收到一次 `luaRef已销毁`。迟到回包无效，其他 Ref 的帧不受影响 |
 | 先保存运行中的帧，再销毁所属 Ref，随后保存并重开世界 | 新存档中没有这些帧，重开后不再调度。仍有其他任务依赖同一存储时保留启动登记 |
 | 两个账号使用相同 `luaID` | 各自在自己的表中取回实例，私有状态和运行帧互不串用 |
-| 同一个 Ref 调用两次函数，关服前一次已完成、另一次仍在运行 | 后端共创建两帧。重开后按原标识重建 Ref，只恢复未完成的调用及其关联指令上下文 |
+| 同一个 Ref 调用两次函数，关服前一次已完成、另一次仍在运行 | 按原标识重建 Ref，只恢复未完成的调用。帧视图只能查询调用 ID 和所属 Ref |
 | 两条空闲工作线程分别执行 Ref A、B 的独立任务，两个任务都要等对方进入后才能继续 | 两个任务可以同时进入执行区并完成 |
 | 多条工作线程同时收到同一 Ref 的调用 | 该 Ref 同时执行的帧数峰值为 1。每帧只交付一次结果 |
 | 同一 Ref 内 A1 挂起等待，A2 修改共享值 | A2 在回包前完成。A1 恢复时保留局部变量 40，读取共享值 2，返回 42 |
@@ -324,4 +312,4 @@ flowchart TD
 | 账号最后一个待恢复任务结束，界面仍持有另一个由系统生成 `luaID` 的空闲 Ref | 撤销不再需要的启动目标，界面仍能通过原 Ref 取得私有数据，空闲 Ref 不写入存档 |
 | 正常关服、停止超时、超时后迟到回调 | 分别验证最终快照、上次成功快照、其他节点正常保存及迟到结果失效 |
 
-数据库现有的[离线恢复测试](../../../src/test/java/org/blackhuhu/commandsystem/api/DatabaseStartupCheck.java)、[停止测试](../../../src/test/java/org/blackhuhu/commandsystem/api/DatabaseStopCheck.java)和[超时测试](../../../src/test/java/org/blackhuhu/commandsystem/api/DatabaseStopTimeoutCheck.java)覆盖了底层调用顺序。上述 Lua 场景需要在 Lua 模块接入后用实际脚本验证。
+[玩家句柄验收](../../../src/defaultFileGameCheck/java/org/blackhuhu/commandsystem/database/LuaHandleScenario.java)覆盖实际源码编译、依赖更新、同 ID 复用、两种创建来源、帧取消、账号隔离和世界重开。函数执行、时间片、挂起与唤醒尚待后端接入后验证。

@@ -23,13 +23,15 @@ import static org.blackhuhu.commandsystem.subsystem.data_object_type_register.Bu
 
 @Version("1.0.0")
 @RegisterFileCodec("json")
-public final class JsonFileReader implements DataFileReader.Reader {
+public final class JsonFileReader implements DataFileReader.ResourceReader {
     @Override
     public DataObject read(Path file) throws IOException {
         var codec = new JsonFileCodec();
         codec.checkSize(file);
         return read(Files.newBufferedReader(file), codec);
     }
+
+    @Override public DataObject readResource(byte[] bytes) throws IOException { return readBytes(bytes); }
 
     /** 资源包中的清单与磁盘 JSON 使用相同的语法和限制，无需先写入临时目录。 */
     public static DataObject readBytes(byte[] bytes) throws IOException {

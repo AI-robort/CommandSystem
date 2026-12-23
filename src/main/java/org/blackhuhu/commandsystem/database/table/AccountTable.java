@@ -18,6 +18,7 @@ import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.database.registry.DatabaseRegistryImpl;
 import org.jetbrains.annotations.ApiStatus;
 
+import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,6 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** 一个账号共享一份表状态。签发视图固定玩家绑定，调用视图进一步限制到目标分支和本次事务。 */
@@ -209,6 +211,36 @@ public final class AccountTable implements DataTable {
 
     public FileWatchService watcher() { requireIssuer(); return state.watcher.get(); }
 
+    /** 仅签发视图可沿当前绑定申请另一个本端句柄，不切换玩家或提升为系统身份。 */
+    public DataHandle issueLocal(String key, DataObject request) {
+        requireIssuer();
+        return IssuedHandle.issue(state.registry, this, key, request, false);
+    }
+
+    /** 交付本端对象时只带走本次分支和账号绑定的有效性，不延长事务或账号表的寿命。 */
+    public BooleanSupplier access() {
+        require();
+        if (operation == null) throw new IllegalStateException("需要当前调用");
+        var owner = new WeakReference<>(state);
+        var branch = new WeakReference<>(operation.slot);
+        var signed = binding;
+        return () -> {
+            var current = owner.get();
+            var slot = branch.get();
+            if (current == null || slot == null) return false;
+            synchronized (current) {
+                return signed.live && current.lifetime.live && current.slots.get(slot.path) == slot;
+            }
+        };
+    }
+
+    /** 本端运行对象需要与本次签发一起发布。回调在提交或撤销后、交付结果前执行一次。 */
+    public void afterCall(Consumer<Boolean> action) {
+        require();
+        if (operation == null || operation.finish != null) throw new IllegalStateException("需要未登记回调的当前调用");
+        operation.finish = Objects.requireNonNull(action);
+    }
+
     public ChangeSignal watch(List<String> path, DirtyMarkTransfer dirty) {
         requireIssuer();
         binding.watch(dirty);
@@ -234,6 +266,8 @@ public final class AccountTable implements DataTable {
         private final AccountTable view;
         private volatile boolean done;
         private volatile boolean notifyShared;
+        private Consumer<Boolean> finish;
+        private boolean committed;
 
         private Operation(TableState.Slot slot, BooleanSupplier allowed, boolean writable) {
             this.slot = slot;
@@ -254,12 +288,17 @@ public final class AccountTable implements DataTable {
         public void commit() {
             if (!valid() || !allowed.getAsBoolean()) throw new IllegalStateException("提交授权已失效");
             edit.commit();
+            committed = true;
             if (notifyShared) state.registry.changes(slot.path).markDirty();
         }
         @Override public void close() {
             done = true;
             edit.discard();
-            state.finish(slot);
+            try {
+                if (finish != null) finish.accept(committed);
+            } finally {
+                state.finish(slot);
+            }
         }
     }
 

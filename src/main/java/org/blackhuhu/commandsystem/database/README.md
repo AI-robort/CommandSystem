@@ -117,11 +117,20 @@ private DataObject value(long n) {
 
 参见[账号生命周期检查](../../../../../../test/java/org/blackhuhu/commandsystem/api/AccountLifecycleCheck.java)。
 
+## Lua 实例与待执行帧
+
+[LuaStorage](lua/LuaStorage.java) 在两端注册本地句柄 `lua_instance`。申请示例为 `{"path":"scripts/main.lua","luaID":"panel","creation":"MANUAL"}`。调用 `get("read", null)` 后检查 `errorCode`，成功时从 `ref` 取得 [luaRef](../api/zzz_read_only_interface/subsystem/lua/luaRef.java)。省略 `luaID` 时每次读取分配新标识。省略 `creation` 时默认手动创建。`getCreation()` 返回创建来源的名称。
+
+- [代码库](../subsystem/lua/LuaCodeLibrary.java)按申请者权限读取 `file_web`，复用公共文件网版本、编译原型和别名引用。玩家断线后旧视图失效，其他账号的实例仍可使用同一份代码。
+- [账号](lua/LuaAccount.java)强持有手动实例和有帧的自动实例。自动实例空闲时由外部持有者决定其内存寿命。两种来源均只在有待恢复帧时保存，最后一帧取消时清掉恢复记录。
+- [实例](lua/LuaInstance.java)拥有私有值和待执行帧。用 `getFrames()` 查看只读列表，`cancel(callId)` 取消一帧，`destroy()` 销毁整个实例。当前由 Ref 登记待执行帧，后端处理留给后续阶段。不能同步等待尚未执行的函数结果。
+- [Java 函数声明](../register_list/LuaFunctionRegister.java)按端选版和懒加载。`LuaFunction` 只接收位置参数列表。详见 [Lua 提示词](../../../../../../../docs/提示词/下级方法/lua.md)。
+
 ## 恢复需要继续运行的存储
 
 服务端启动时只从系统表取得一个 [StartupPlan](../api/database/storage/StartupPlan.java)。默认实现 [StartupStorage](server/StartupStorage.java) 通过现有的工厂注册线登记，清单随系统账号写入世界存档。登记或撤销目标时，清单直接向系统表提交新值。各业务模块在运行过程中向各自的节点提交可恢复的数据。
 
-运行帧管理方可以按下例登记一个账号下的任务。示例中的 `"lua_instance"` 代表将来注册的脚本存储键，`accountUuid` 为服务端的账号 UUID。
+运行帧管理方可以按下例登记一个账号下的任务。`"lua_instance"` 是已注册的脚本存储键，`accountUuid` 为服务端的账号 UUID。以下同时登记控制包的示例适用于依赖它的业务。
 
 ```java
 var system = ServerAccountManager.getInstance().getSystemAccount();
@@ -158,6 +167,21 @@ var scheduled = system.getDataStorage(StartupPlan.KEY)
 运行中按稳定进度提交快照。普通保存不暂停调度器。退出时，数据库在虚拟线程上通知每个已绑定的节点停止。需要访问游戏世界时将操作投递给逻辑端主线程。所有写入完成后再结束停止阶段，不要在回调中等待数据库关闭或申请新桥。
 
 [停止等待](table/TableShutdown.java)的期限是同批共用的 **5 秒**，包括停止通知、返回的异步结果和在途操作。超时或失败分支保留上次世界快照，未保存过则保持缺失。其他正常分支继续保存。超时后模块应自行退出，迟到的提交无效。
+
+## 根清单与文件句柄
+
+两端共用 [assets/commandsystem/defaults/build.json](../../../../../resources/assets/commandsystem/defaults/build.json)。客户端只拿到 `client`，服务端只拿到 `server`。根清单不复制到配置目录，旧文件留在原处且不参与读取。控制包自己的清单单独管理。
+
+- 通过 [get_build](file/GetBuildHandle.java) 传入 `{"key":"starter"}`，使用 `handle.get("read", null)` 取得本端入口。文件网结果的 `root` 直接保存 [FileWebImport](../api/zzz_read_only_interface/subsystem/file_web/FileWebImport.java) 节点，普通文件直接返回原数据。跨端键返回 `KEY_NOT_FOUND`。清单和依赖的更新通知均可从这次签发的 `read` 桥查询。
+- 在默认文件回调中，`writer.get("starter")` 直接返回当前端的文件内容。查询仅另一端有的键时返回 `KEY_NOT_FOUND`。该同步入口每次最多等待 5 秒。
+- 在烘焙方法中，从 `init` 参数取出 [BuildReader](../api/database/file/BuildReader.java)。`manifest()` 返回本端分区副本，`read(reference)` 将清单引用转换为只有 `request` 字段的申请，以系统身份调用注册句柄的 `read` 操作。保持 `BakePort` 只负责提交。
+- 玩家读本机文件时传 `{"request":"custom_gui_setting/gui.json"}` 申请 [command_system](file/CommandSystemFiles.java)，再用 `handle.get("read", null)` 取得内容。读资源使用 [resource](file/DefaultBuild.java) 和完整的 `命名空间:路径`。两类句柄只在本端签发。
+
+## 文件网
+
+[FileWebStorage](file_web/FileWebStorage.java) 通过 `file_web` 句柄交付只读的 [FileWebHandle](../api/zzz_read_only_interface/subsystem/file_web/FileWebHandle.java)。申请参数为 `{"root":"scripts/main.lua"}`，本地路径默认指向 `command_system`，包内资源使用 `resource:命名空间:路径`。使用 `get("read", null)` 异步读取，成功后从返回对象的 `root` 字段取出本端引用。
+
+`root().getNickname("dep")` 只查根文件声明的直接别名。`get("lib/dep.lua")` 按相对入口目录的路径取数据副本。通过获准的 `read` 桥查询脏标记，重新读取可取得新版本。旧版本在授权有效期间仍可查阅。详细示例见[文件网说明](../../../../../../../docs/提示词/下级方法/文件系统.md#文件网)。
 
 ## 烘焙成品目录
 
@@ -196,8 +220,12 @@ gradle --offline --no-configuration-cache -I src/test/gradle/player-handle-check
 | `test:profile/root` | 本地与跨端数据隔离、只读授权、玩家写入、公共名称更新、断线重进与存档恢复 |
 | `test:local-note` | 本地文件监听、刷新置净、拒绝跨端申请 |
 | `test:watched-model` | 原文件创建与修改、外部改写及删除成品、自写防循环、重进复用 |
+| `test:build-result` / `test:build-request` | 查看默认回调和烘焙结果，验证系统身份、完整路径、缺键和失败传递 |
+| `get_build` | [根清单查键验收](../../../../../../defaultFileGameCheck/java/org/blackhuhu/commandsystem/database/BuildKeyScenario.java)覆盖同名键分端读取、普通文件、根节点、重载切换、脏标记和身份失效 |
+| `file_web` / `test:web-gate` | [文件网验收](../../../../../../defaultFileGameCheck/java/org/blackhuhu/commandsystem/database/FileWebScenario.java)覆盖按后缀选版、双玩家依赖共享、别名、循环、脏标记、失败恢复、跨包限制与建网中途断线 |
+| `lua_instance` / `test:lua-value` / `test:lua-functions` | [Lua 验收](../../../../../../defaultFileGameCheck/java/org/blackhuhu/commandsystem/database/LuaHandleScenario.java)覆盖真实编译、懒加载、实例归属、按键监听、创建来源、取消与销毁、重开两次核对恢复与清理 |
 
-这些注册项仅随测试运行加载。报告位于 `build/player-handle-check/<本轮编号>/client/player-handles.txt` 和 `server/bake-watch-check.txt`。
+`test:` 开头的注册项仅随测试运行加载。[文件验收](../../../../../../defaultFileGameCheck/java/org/blackhuhu/commandsystem/database/BuildHandleScenario.java)还调用正式的 `command_system` 和 `resource` 句柄，覆盖同一根清单、资源包重载、文件补缺和 Lua 原文刷新。报告位于 `build/player-handle-check/<本轮编号>/client/player-handles.txt` 和 `server/bake-watch-check.txt`。
 
 ### 框架内部回归
 

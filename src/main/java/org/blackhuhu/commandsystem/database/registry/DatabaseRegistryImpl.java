@@ -9,6 +9,8 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHand
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileRegistry;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
+import org.blackhuhu.commandsystem.database.file.BuildReaderImpl;
+import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.event.FileWatchEvents;
 import org.blackhuhu.commandsystem.register_list.DatabaseRegistration;
 import org.blackhuhu.commandsystem.register_list.FileModuleRegister;
@@ -22,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
@@ -32,6 +35,8 @@ import java.util.function.BiFunction;
 public final class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseable {
     private final RegisteredChildren roots = new RegisteredChildren(this, List.of());
     private final BiFunction<String, DataObject, DataHandle> issuer;
+    private final BiFunction<String, DataObject, DataHandle> systemIssuer;
+    private volatile BuildReaderImpl.Sources sources;
     private final CrossSideHandle remote;
     private final Map<List<String>, LazyStorage> storages = new LinkedHashMap<>();
     private final Map<List<String>, SharedChanges> changes = new LinkedHashMap<>();
@@ -43,6 +48,8 @@ public final class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseab
     private Map<String, Handle> handleSnapshot;
     private volatile boolean closed;
 
+    Side side() { return side; }
+
     private final FileRegistry files = new FileRegistry() {
         @Override public void register(String key, Class<? extends FileModule> type) {
             add(FileModuleRegister.path(key), type);
@@ -53,13 +60,36 @@ public final class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseab
         }
     };
 
-    public DatabaseRegistryImpl(Side side, BiFunction<String, DataObject, DataHandle> issuer, CrossSideHandle remote) {
+    public DatabaseRegistryImpl(Side side, BiFunction<String, DataObject, DataHandle> issuer, CrossSideHandle remote,
+                                BiFunction<String, DataObject, DataHandle> systemIssuer) {
         this.side = side;
         this.issuer = Objects.requireNonNull(issuer);
+        this.systemIssuer = Objects.requireNonNull(systemIssuer);
         this.remote = Objects.requireNonNull(remote);
         DatabaseRegistration.install(side,
                 (path, declaration) -> storages.put(path, new LazyStorage(declaration, new RegisteredChildren(this, path))),
                 (key, entry) -> putHandle(key, entry.provider(), entry.localOnly()));
+    }
+
+    synchronized void publish(Side origin, BuildReaderImpl.Sources next) {
+        requireOpen();
+        if (origin != side) throw new IllegalArgumentException("资源与数据库的逻辑端不一致");
+        sources = next;
+    }
+
+    BuildReaderImpl buildReader(SharedChanges owner) {
+        return new BuildReaderImpl(owner, () -> sources, this::activeKeys, (key, input) -> {
+            try {
+                requireOpen();
+                return systemIssuer.apply(key, input);
+            } catch (IllegalStateException | NoSuchElementException stopped) {
+                return IssuedHandle.reject("REAPPLY");
+            }
+        });
+    }
+
+    private synchronized Set<String> activeKeys() {
+        return closed ? Set.of() : handles().keySet();
     }
 
     public synchronized SharedChanges changes(List<String> path) {
@@ -191,6 +221,7 @@ public final class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseab
         synchronized (this) {
             if (closed) return;
             closed = true;
+            sources = null;
             changes.values().forEach(SharedChanges::close);
             changes.clear();
             supplied = factories.keySet().stream().map(loading::get).filter(Objects::nonNull).toList();

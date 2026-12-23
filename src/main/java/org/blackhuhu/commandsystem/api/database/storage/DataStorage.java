@@ -18,6 +18,9 @@ public interface DataStorage extends Module, StorageLifecycle {
     /** 本路径的 {@link StorageChanges}，负责公共数据和静态烘焙依赖。 */
     String CHANGES = "changes";
 
+    /** 本端的资源根清单和静态文件引用入口 {@link org.blackhuhu.commandsystem.api.database.file.BuildReader}。 */
+    String BUILD_READER = "buildReader";
+
     /** 首次使用时初始化一次公共资源。失败的实例不发布。 */
     @Override default void init(DataObject shared) {}
 

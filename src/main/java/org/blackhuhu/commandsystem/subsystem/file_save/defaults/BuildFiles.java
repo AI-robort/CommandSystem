@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.file_save.defaults;
 
 import org.blackhuhu.commandsystem.database.file.build;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -11,8 +12,9 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 
-/** 一份清单的文件边界。写入比读取更严格，逐层拒绝链接和 Windows 目录联接。 */
-final class BuildFiles {
+/** 一份清单的文件边界。默认写入和公共文件读取都逐层拒绝链接和 Windows 目录联接。 */
+@ApiStatus.Internal
+public final class BuildFiles {
     private static final Object PUBLISH = new Object();
     private final Path root;
     private final Path directory;
@@ -20,12 +22,12 @@ final class BuildFiles {
     BuildFiles(Path root, String folder) {
         this.root = root;
         directory = folder.isEmpty() ? root : resolve(root, folder);
-        if (!folder.isEmpty() && first(directory).equalsIgnoreCase(build.BAKE.directory()))
-            throw new IllegalArgumentException("默认文件不能访问烘焙目录 " + folder);
+        if (!folder.isEmpty() && reserved(first(directory)))
+            throw new IllegalArgumentException("默认文件不能访问根清单或烘焙目录 " + folder);
     }
 
-    static boolean relativeFile(String name) {
-        if (name.isBlank() || name.indexOf(':') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0)
+    public static boolean relativeFile(String name) {
+        if (name == null || name.isBlank() || name.indexOf(':') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0)
             return false;
         for (String part : name.split("/", -1)) {
             if (part.isBlank() || part.endsWith(".") || !part.equals(part.strip())) return false;
@@ -42,12 +44,29 @@ final class BuildFiles {
         return root.relativize(target).getName(0).toString();
     }
 
+    private static boolean reserved(String name) {
+        return name.equalsIgnoreCase("build.json") || name.equalsIgnoreCase(build.BAKE.directory());
+    }
+
+    /** 签发时只查相对路径，不访问磁盘。 */
+    public static boolean publicFile(String name) {
+        if (!relativeFile(name)) return false;
+        int slash = name.indexOf('/');
+        String first = slash == -1 ? name : name.substring(0, slash);
+        return !reserved(first) && !first.equalsIgnoreCase(build.CONTROL_PACK.directory());
+    }
+
+    /** 缺失时也返回可监听的路径，已存在的各层均要通过与写入相同的检查。 */
+    public static Path checkedFile(Path root, String name) throws IOException {
+        var files = new BuildFiles(root, "");
+        var target = files.existing(name);
+        return target == null ? files.target(name) : target;
+    }
+
     private Path target(String name) {
-        Path target = resolve(directory, name);
-        if (directory.equals(root) && (first(target).equalsIgnoreCase(build.CONTROL_PACK.directory())
-                || first(target).equalsIgnoreCase(build.BAKE.directory())))
-            throw new IllegalArgumentException("根清单不能写入控制包或烘焙目录 " + name);
-        return target;
+        if (directory.equals(root) && !publicFile(name))
+            throw new IllegalArgumentException("根清单不能写入保留路径 " + name);
+        return resolve(directory, name);
     }
 
     private static BasicFileAttributes attributes(Path path) throws IOException {

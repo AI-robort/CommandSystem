@@ -41,6 +41,13 @@ public final class SharedChanges implements StorageChanges {
     @Override public void watch(DirtyMarkTransfer reader) { readers.watch(Objects.requireNonNull(reader)); }
     @Override public void watchResources() { resources = true; }
 
+    /** 仅订阅指定资源来源，避免重载时把同一存储下的本地文件一并置脏。 */
+    public void watchResource(List<String> source, DirtyMarkTransfer reader) {
+        var dependency = registry.changes(source);
+        dependency.watchResources();
+        dependency.watch(reader);
+    }
+
     @Override public void watchFile(Path file) {
         var mark = files;
         if (mark == null) throw new IllegalStateException("本端存储已关闭");

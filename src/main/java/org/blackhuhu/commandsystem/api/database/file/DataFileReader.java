@@ -53,6 +53,11 @@ public interface DataFileReader {
         DataObject read(Path file) throws IOException;
     }
 
+    /** 可从资源包直接建网的读取器。按本端后缀复用同一实例，读取时无需创建临时文件。 */
+    interface ResourceReader extends Reader {
+        DataObject readResource(byte[] bytes) throws IOException;
+    }
+
     @FunctionalInterface
     interface Writer {
         /** 将数据按对应格式写入目标文件。编码或写入失败时抛出 IOException。 */

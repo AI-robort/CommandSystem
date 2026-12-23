@@ -1,0 +1,125 @@
+package org.blackhuhu.commandsystem.database;
+
+import com.mojang.authlib.GameProfile;
+import io.netty.channel.embedded.EmbeddedChannel;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.Connection;
+import net.minecraft.network.PacketSendListener;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraft.world.level.storage.LevelResource;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.common.util.FakePlayerFactory;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** 专用测试服使用游戏本身的玩家登录流程取得身份，所有读取均经注册句柄。 */
+@GameTestHolder
+@PrefixGameTestTemplate(false)
+public final class WatchedBakeGameCheck {
+    private record Login(ServerPlayer player, EmbeddedChannel channel) implements AutoCloseable {
+        DataHandle call(String key, DataObject data) {
+            return ServerAccountManager.getInstance().call((PlayerIdentity) player::getUUID, key, data);
+        }
+
+        @Override public void close() {
+            try { NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedOutEvent(player)); }
+            finally { channel.finishAndReleaseAll(); }
+        }
+    }
+
+    private static Login login(GameTestHelper test, String name) {
+        var player = FakePlayerFactory.get(test.getLevel(), new GameProfile(UUID.randomUUID(), name));
+        // NeoForge 的 FakePlayer 默认共用 DUMMY_CONNECTION。每个测试玩家需要自己的连接身份。
+        var connection = new Connection(PacketFlow.SERVERBOUND);
+        var channel = new EmbeddedChannel(connection);
+        try {
+            player.connection = new ServerGamePacketListenerImpl(player.server, connection, player,
+                    CommonListenerCookie.createInitial(player.getGameProfile(), false)) {
+                @Override public void send(Packet<?> packet) {}
+                @Override public void send(Packet<?> packet, PacketSendListener listener) {}
+            };
+            NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedInEvent(player));
+            return new Login(player, channel);
+        } catch (RuntimeException | Error failure) {
+            channel.finishAndReleaseAll();
+            throw failure;
+        }
+    }
+
+    // GameTestServer 连续推进 tick，预留真实文件系统通知的等待时间。
+    @GameTest(template = "village/plains/houses/plains_small_house_1", timeoutTicks = 30000)
+    public static void watchBake(GameTestHelper test) {
+        var primary = login(test, "HandleReader");
+        boolean checkFiles = System.getProperty("commandsystem.playerHandleCheck") != null;
+        var peer = checkFiles ? login(test, "OtherReader") : null;
+        var files = checkFiles ? new BuildHandleScenario(primary::call, false) : null;
+        if (files != null) files.secondPlayer(peer::call);
+        var lua = checkFiles ? new LuaHandleScenario(primary::call) : null;
+        var scripts = checkFiles ? lua.run(new LuaHandleScenario(peer::call)) : null;
+        var scenario = new WatchedModelScenario(() ->
+                primary.call("test:watched-model", null));
+        var logout = new AtomicReference<CompletableFuture<Void>>();
+        test.succeedWhen(() -> {
+            try {
+                if (files != null) {
+                    test.assertTrue(scripts.isDone(), "等待 Lua 句柄");
+                    scripts.join();
+                    test.assertTrue(files.tick(), "等待服务端文件句柄");
+                    if (!files.reloaded()) {
+                        var server = test.getLevel().getServer();
+                        var packs = server.getPackRepository();
+                        files.installPack(packs, server.getWorldPath(LevelResource.DATAPACK_DIR));
+                        server.reloadResources(packs.getSelectedIds()).join();
+                        files.afterReload();
+                    }
+                    test.assertTrue(files.reloaded(), "等待新的服务端清单");
+                }
+                if (logout.get() == null) {
+                    test.assertTrue(scenario.tick(), "等待注册句柄观察到最新成品");
+                    if (files == null) primary.close();
+                    else logout.set(files.disconnectDuringLoad(primary::close, test.getLevel().getServer()));
+                }
+                if (files != null) {
+                    test.assertTrue(logout.get().isDone(), "等待建网中的账号退出");
+                    try {
+                        logout.get().join();
+                        files.revoked();
+                        lua.revoked();
+                    }
+                    finally { peer.close(); }
+                }
+                Files.writeString(Path.of("bake-watch-check.txt"),
+                        (files == null ? "" : "SERVER shared assets build, starter=tech, client selector hidden, legacy ignored, Lua read and refreshed\n"
+                                + "Datapack reload picked the shared assets override, server path and refreshed config verified\n"
+                                + "file_web/read: two players, aliases, cycles, scoped parents, shared refresh, removal, recovery, reload\n"
+                                + "Nested pack isolation, in-pack parent paths and custom in-memory resource parser verified\n"
+                                + "get_build/read: server key isolation, direct root node, raw file, player identity, reload and dirty propagation\n"
+                                + "lua_instance/read: two players with the same ID, private data, compiled imports, frame cancellation, hot reload and logout verified\n"
+                                + "Lua: versioned lazy hosts, per-key dirty marks, retention with active calls, concurrent cancel and destroy verified\n"
+                                + "Lua public frame views: command context hidden, direct and nested command frame results rejected\n"
+                                + "Initiator disconnected during graph assembly, old result rejected with REAPPLY and second player completed\n")
+                        + "PLAYER test:watched-model/read: source created, edited, product edited, deleted, timestamp only\n"
+                        + "Checks=5 writes=4, no self-trigger loop\nPASS\n");
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
+        });
+    }
+}

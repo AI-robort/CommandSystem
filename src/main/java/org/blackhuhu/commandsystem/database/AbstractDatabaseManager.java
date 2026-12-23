@@ -32,7 +32,7 @@ abstract sealed class AbstractDatabaseManager implements DatabaseRegistry, Syste
 
     AbstractDatabaseManager(Side side) {
         this.side = side;
-        registry = new DatabaseRegistryImpl(side, this::issueLocal, this::issueRemote);
+        registry = new DatabaseRegistryImpl(side, this::issueLocal, this::issueRemote, this::issueSystem);
         bake = new BakeQueue(side, registry);
     }
 
@@ -44,6 +44,11 @@ abstract sealed class AbstractDatabaseManager implements DatabaseRegistry, Syste
     DataHandle issueLocal(String key, DataObject data) { return IssuedHandle.reject("FORBIDDEN"); }
 
     DataHandle issueRemote(String key, DataObject data) { return IssuedHandle.reject("FORBIDDEN"); }
+
+    /** 本端静态配置不借用当前玩家的授权，换号和断连也不会切换系统表。 */
+    final DataHandle issueSystem(String key, DataObject data) {
+        return IssuedHandle.issue(registry, getSystemAccount(), key, data, false);
+    }
 
     public final DatabaseRegistry getRegistry() { return registry; }
     @Override public final BakeService getBake() { return bake; }

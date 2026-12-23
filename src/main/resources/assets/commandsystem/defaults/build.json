@@ -1,15 +1,16 @@
 {
-  "directories": [
-    "common",
-    "shared",
-    "components"
-  ],
   "client": {
-    "selector": "custom_gui_setting/gui.json"
+    "starter": "resource:commandsystem:control_pack/starter/ui/main.json",
+    "selector": "command_system:custom_gui_setting/gui.json",
+    "directories": ["common", "shared", "components"],
+    "copy": {
+      "custom_gui_setting/gui.json": "resource:commandsystem:defaults/selector/gui.json",
+      "custom_gui_setting/packs.html": "resource:commandsystem:defaults/selector/packs.html",
+      "custom_gui_setting/packs.css": "resource:commandsystem:defaults/selector/packs.css"
+    }
   },
-  "copy": {
-    "custom_gui_setting/gui.json": "resource:commandsystem:defaults/selector/gui.json",
-    "custom_gui_setting/packs.html": "resource:commandsystem:defaults/selector/packs.html",
-    "custom_gui_setting/packs.css": "resource:commandsystem:defaults/selector/packs.css"
+  "server": {
+    "starter": "resource:commandsystem:control_pack/starter/definitions/tech.json",
+    "directories": ["common", "shared", "components"]
   }
 }

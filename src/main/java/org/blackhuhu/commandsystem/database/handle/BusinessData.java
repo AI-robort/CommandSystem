@@ -1,9 +1,11 @@
 package org.blackhuhu.commandsystem.database.handle;
 
 import net.minecraft.network.Connection;
+import org.blackhuhu.commandsystem.api.backend.CommandFrame;
 import org.blackhuhu.commandsystem.api.data.JavaValue;
 import org.blackhuhu.commandsystem.api.database.bridge.DataBridge;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
+import org.blackhuhu.commandsystem.api.database.file.BuildReader;
 import org.blackhuhu.commandsystem.api.database.storage.StorageChanges;
 import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.ConfigWriter;
@@ -73,9 +75,10 @@ public final class BusinessData {
                     if (privateId != null && node.type() == null && (raw instanceof UUID id && privateId.test(id)
                             || raw instanceof String text && privateText(text, privateId))) return false;
                     if (raw instanceof Module || raw instanceof DataNode || raw instanceof DataHandle || raw instanceof DataBridge
-                            || raw instanceof CallIdentity || raw instanceof DirtyMarkTransfer || raw instanceof BooleanSupplier
+                            || raw instanceof CallIdentity || raw instanceof CommandFrame
+                            || raw instanceof DirtyMarkTransfer || raw instanceof BooleanSupplier
                             || raw instanceof Connection || raw instanceof BakePort || raw instanceof ConfigWriter
-                            || raw instanceof StorageChanges
+                            || raw instanceof StorageChanges || raw instanceof BuildReader
                             || wire && (raw instanceof Path || raw instanceof java.io.File)) return false;
                 }
                 if (wire && field.toBytes() == null) return false;

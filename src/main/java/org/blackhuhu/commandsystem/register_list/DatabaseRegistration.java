@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.register_list;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.modscan.ModAnnotation;
 import net.neoforged.neoforgespi.language.ModFileScanData;
+import org.blackhuhu.commandsystem.api.database.file.FileWebParser;
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.AutoRegistry.MemberHandler;
@@ -16,6 +17,7 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.BiConsumer;
 
@@ -27,12 +29,15 @@ public final class DatabaseRegistration {
 
     private static final class Candidates {
         final Map<String, Entry<String>> types = new LinkedHashMap<>();
+        final Map<String, Entry<String>> webParsers = new LinkedHashMap<>();
+        final VersionManager<String, String> parserVersions;
         final DataHandleRegister handles;
         final VersionManager<String, String> storageVersions;
         final Map<List<String>, StorageDeclaration> selected = new LinkedHashMap<>();
 
         Candidates(Side side) {
             storageVersions = new VersionManager<>(side.directory() + "/database/storage", types);
+            parserVersions = new VersionManager<>(side.directory() + "/database/file_web", webParsers);
             handles = new DataHandleRegister(side);
         }
     }
@@ -51,6 +56,15 @@ public final class DatabaseRegistration {
 
     void handle(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
         for (var side : targets(data, dist)) side.handles.onScan(data, modId, version);
+    }
+
+    void webParser(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
+        String key = (String) data.annotationData().get("value");
+        if (key == null || !key.matches("[a-zA-Z0-9_+-]+"))
+            throw new IllegalArgumentException("文件网后缀必须是不带点的单个名称 " + key);
+        String owner = data.clazz().getClassName();
+        var entry = new Entry<>(version, modId, owner, owner);
+        for (var side : targets(data, dist)) side.parserVersions.register(key.toLowerCase(Locale.ROOT), entry);
     }
 
     private List<Candidates> targets(ModFileScanData.AnnotationData data, Dist dist) {
@@ -97,6 +111,10 @@ public final class DatabaseRegistration {
                     throw new IllegalArgumentException("数据库存储必须实现 DataStorage " + entry.member());
                 return new StorageDeclaration(type.asSubclass(DataStorage.class));
             }).collect(scan, annotation));
+            side.webParsers.forEach((suffix, entry) -> side.selected.computeIfAbsent(
+                    List.of(FileWebParser.ROOT, suffix),
+                    path -> new StorageDeclaration(load(entry.member()).asSubclass(FileWebParser.class)))
+                    .collect(scan, annotation));
         }
     }
 

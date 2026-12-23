@@ -1,0 +1,57 @@
+// gradle --offline --no-configuration-cache -I src/test/gradle/player-handle-check.gradle runPlayerHandleClientCheck runPlayerHandleServerCheck
+// 只装入玩家验收场景、注册句柄以及对应存储。正式模组和底层测试任务都不依赖本源集。
+allprojects {
+    afterEvaluate {
+        def output = layout.buildDirectory.dir("player-handle-check/${System.currentTimeMillis()}").get().asFile
+        def fixture = sourceSets.create('playerHandleCheck') {
+            java.srcDirs('src/accountGameCheck/java', 'src/defaultFileGameCheck/java')
+            java.include('**/AccountGameProbe.java', '**/WatchedModel.java', '**/WatchedModelScenario.java',
+                    '**/WatchedBakeGameCheck.java', '**/PlayerHandleClientCheck.java',
+                    '**/BuildHandleScenario.java', '**/BuildKeyScenario.java', '**/BuildProbe.java',
+                    '**/FileWebScenario.java', '**/FileWebProbe.java', '**/LuaHandleScenario.java', '**/LuaValueProbe.java',
+                    '**/LuaFunctionProbe.java')
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.runtimeClasspath
+        }
+        neoForge.mods.named(project.mod_id) { sourceSet(fixture) }
+        ['Client', 'Server'].each { target ->
+            def isClient = target == 'Client'
+            def game = new File(output, target.toLowerCase(Locale.ROOT))
+            def report = new File(game, isClient ? 'player-handles.txt' : 'bake-watch-check.txt')
+            def root = new File(game, 'config/command_system')
+            def legacy = new File(root, 'build.json')
+            def stale = '{"server":{"starter":"unknown:stale"},"directories":["stale"]}'
+            neoForge.runs.register("playerHandle${target}Check") {
+                if (isClient) client()
+                else type = 'gameTestServer'
+                sourceSet = fixture
+                gameDirectory = game
+                systemProperty 'commandsystem.playerHandleCheck', report.absolutePath
+                logLevel = org.slf4j.event.Level.INFO
+            }
+            tasks.named("runPlayerHandle${target}Check") {
+                timeout = java.time.Duration.ofMinutes(5)
+                doFirst {
+                    game.mkdirs()
+                    new File(root, 'shared').mkdirs()
+                    new File(root, 'shared/test.lua').setText("return 'before'", 'UTF-8')
+                    if (isClient) {
+                        new File(game, 'options.txt').setText('onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:4\nsimulationDistance:5\nmaxFps:60\n', 'UTF-8')
+                    } else {
+                        new File(game, 'server.properties').createNewFile()
+                        legacy.setText(stale, 'UTF-8')
+                    }
+                    logger.lifecycle('Player handle check {}', report)
+                }
+                doLast {
+                    if (!report.isFile() || report.readLines('UTF-8').last() != 'PASS')
+                        throw new GradleException("Player handle check failed ${report}")
+                    if ((isClient ? legacy.exists() : !legacy.isFile() || legacy.getText('UTF-8') != stale)
+                            || new File(root, 'stale').exists())
+                        throw new GradleException('Root build was written to disk or the legacy file was used')
+                    logger.lifecycle('Player handle check passed {}', report)
+                }
+            }
+        }
+    }
+}

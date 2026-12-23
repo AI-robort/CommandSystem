@@ -1,0 +1,63 @@
+package org.blackhuhu.commandsystem.database.lua;
+
+import org.blackhuhu.commandsystem.api.subsystem.lua.LuaFrame;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
+import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary.Page;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+
+/** 归属于单个 Ref 的待执行调用。后端接入前只保存数据和完成通知，不执行脚本。 */
+final class LuaCall {
+    final UUID id;
+    final List<String> imports;
+    final String function;
+    final List<ValueContainer> arguments;
+    final CompletableFuture<List<ValueContainer>> result = new CompletableFuture<>();
+    // 既有存档中的来源信息只做内部往返保存，不能由玩家提供或读取。
+    private final DataObject origin;
+    Page page;
+
+    LuaCall(List<String> imports, String function, List<ValueContainer> args) {
+        this(UUID.randomUUID(), null, imports, function, LuaData.copyArgs(args));
+    }
+
+    private LuaCall(UUID id, DataObject origin, List<String> imports, String function,
+                    List<ValueContainer> args) {
+        this.id = id;
+        this.origin = origin;
+        this.imports = List.copyOf(imports);
+        if (function.isBlank() || imports.stream().anyMatch(String::isBlank))
+            throw new IllegalArgumentException("函数名和导入别名不能为空");
+        this.function = function;
+        arguments = List.copyOf(args);
+    }
+
+    /** 独立视图不捕获 LuaCall、参数、代码页或宿主上下文。 */
+    private record FrameView(UUID id, luaRef owner) implements LuaFrame {
+        @Override public UUID getCallId() { return id; }
+        @Override public luaRef getRef() { return owner; }
+    }
+
+    LuaFrame view(luaRef owner) {
+        return new FrameView(id, owner);
+    }
+
+    DataObject snapshot() {
+        var data = LuaData.object(Map.of("id", id, "function", function,
+                "imports", LuaData.positions(imports), "args", LuaData.positions(arguments)));
+        if (origin != null) data.put("origin", origin);
+        return data;
+    }
+
+    static LuaCall restore(DataObject data) {
+        return new LuaCall(data.get("id").orElseThrow().toJava(UUID.class),
+                data.get("origin").map(v -> v.toJava(DataObject.class)).orElse(null),
+                LuaData.values(LuaData.child(data, "imports")).stream().map(v -> v.toJava(String.class)).toList(),
+                LuaData.text(data, "function"), LuaData.values(LuaData.child(data, "args")));
+    }
+}

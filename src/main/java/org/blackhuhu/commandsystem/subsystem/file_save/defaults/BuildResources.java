@@ -1,13 +1,19 @@
 package org.blackhuhu.commandsystem.subsystem.file_save.defaults;
 
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.resources.ResourceManager;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.database.file.DefaultBuild;
+import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileReader;
+import org.blackhuhu.commandsystem.util.Side;
 
 import java.io.ByteArrayInputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -31,6 +37,29 @@ public final class BuildResources {
 
     public ResourceManager manager() { return resources; }
 
+    /** 整个模组只有 assets 下的一份根清单。普通业务资源仍由各端自己的资源管理器选择。 */
+    public DataObject rootSection(Side side) {
+        try (var input = openRoot(side)) {
+            int limit = DataObjectTypeRegister.shared().limits().objectBytes();
+            var document = JsonFileReader.readBytes(input.readNBytes(limit + 1));
+            return document.get(side.directory()).map(value -> value.toJava(DataObject.class))
+                    .orElseGet(org.blackhuhu.commandsystem.util.data_object.DataObject::new);
+        } catch (IOException | RuntimeException invalid) {
+            LOG.log(System.Logger.Level.WARNING, "无法读取 " + DefaultBuild.RESOURCE + " 的 " + side.directory(), invalid);
+            return IssuedHandle.error("BUILD_UNAVAILABLE");
+        }
+    }
+
+    private InputStream openRoot(Side side) throws IOException {
+        if (side == Side.CLIENT) return resources.open(DefaultBuild.RESOURCE);
+        // 服务端的普通 open 只查 data。沿用 Minecraft 的包优先级，在本端已启用的包中取同一 assets 文件。
+        for (var pack : resources.listPacks().toList().reversed()) {
+            var open = pack.getResource(PackType.CLIENT_RESOURCES, DefaultBuild.RESOURCE);
+            if (open != null) return open.get();
+        }
+        throw new FileNotFoundException(DefaultBuild.RESOURCE.toString());
+    }
+
     public synchronized Map<ResourceLocation, DataObject> manifests(String folder) {
         if (!BuildFiles.relativeFile(folder)) throw new IllegalArgumentException("无效的资源目录 " + folder);
         return folders.computeIfAbsent(folder, this::scan);
@@ -38,7 +67,7 @@ public final class BuildResources {
 
     private Map<ResourceLocation, DataObject> scan(String folder) {
         var result = new LinkedHashMap<ResourceLocation, DataObject>();
-        resources.listResources(folder, id -> id.getPath().endsWith("/build.json"))
+        resources.listResources(folder, id -> !DefaultBuild.RESOURCE.equals(id) && id.getPath().endsWith("/build.json"))
                 .keySet().stream().sorted().forEach(id -> {
                     try {
                         result.put(id, read(id).manifest());

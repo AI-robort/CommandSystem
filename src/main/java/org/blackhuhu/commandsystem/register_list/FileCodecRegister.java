@@ -7,6 +7,7 @@ import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader.Reader;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader.Writer;
 import org.blackhuhu.commandsystem.util.infrastructure.RegistrationFactory;
+import org.blackhuhu.commandsystem.util.file_reader_write.DataFileReaderImpl;
 import org.blackhuhu.commandsystem.version.VersionManager;
 import org.blackhuhu.commandsystem.version.VersionManager.Entry;
 
@@ -46,7 +47,8 @@ public final class FileCodecRegister {
     public static void install(DataFileReader files) {
         READERS.forEach((key, entry) -> {
             var reader = Lazy.of(entry.declaration());
-            files.registerReader(key, path -> reader.get().read(path));
+            if (files instanceof DataFileReaderImpl local) local.registerLazyReader(key, reader::get);
+            else files.registerReader(key, path -> reader.get().read(path));
         });
         WRITERS.forEach((key, entry) -> {
             var writer = Lazy.of(entry.declaration());

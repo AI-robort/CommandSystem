@@ -1,12 +1,15 @@
 package org.blackhuhu.commandsystem.subsystem.file_save.defaults;
 
 import net.minecraft.resources.ResourceLocation;
+import org.blackhuhu.commandsystem.api.database.file.BuildReader;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.ConfigWriter;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
+import org.blackhuhu.commandsystem.database.file.CommandSystemFiles;
 import org.blackhuhu.commandsystem.database.file.DefaultBuild;
 import org.blackhuhu.commandsystem.database.file.build;
+import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.register_list.FileModuleRegister;
 import org.blackhuhu.commandsystem.util.Side;
 import org.jetbrains.annotations.ApiStatus;
@@ -19,8 +22,11 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
-/** 每次 Config 回调独享入口。模板只用于首次创建，后续操作始终以本地清单为准。 */
+/** 每次 Config 回调独享入口。根清单只读资源，其他目录继续按各自的本地清单补缺。 */
 @ApiStatus.Internal
 public final class BuildWriter implements ConfigWriter, AutoCloseable {
     private static final System.Logger LOG = System.getLogger(BuildWriter.class.getName());
@@ -30,15 +36,19 @@ public final class BuildWriter implements ConfigWriter, AutoCloseable {
     private final DataFileReader files;
     private final BuildResources resources;
     private final List<String> module;
+    private final BuildReader builds;
     private final Thread owner = Thread.currentThread();
+    private DataObject section;
     private boolean closed;
 
-    public BuildWriter(Side side, Path root, DataFileReader files, BuildResources resources, List<String> module) {
+    public BuildWriter(Side side, Path root, DataFileReader files, BuildResources resources, List<String> module,
+                       BuildReader builds) {
         this.side = side;
         this.root = root;
         this.files = files;
         this.resources = resources;
         this.module = List.copyOf(module);
+        this.builds = builds;
     }
 
     @Override public void close() { closed = true; }
@@ -52,11 +62,41 @@ public final class BuildWriter implements ConfigWriter, AutoCloseable {
         return side;
     }
 
+    private DataObject section() {
+        if (section == null) section = builds.manifest();
+        return section;
+    }
+
+    @Override public DataObject get(String key) {
+        checkActive();
+        if (key == null || key.isBlank()) return IssuedHandle.error("KEY_NOT_FOUND");
+        var manifest = section();
+        if (IssuedHandle.failed(manifest)) return manifest;
+        var value = manifest.get(key);
+        if (value.isEmpty()) return IssuedHandle.error("KEY_NOT_FOUND");
+        try {
+            // 回调退出即关闭写入头。只等待不依赖主线程回调的静态读取，异常模块不能永久卡住启动。
+            return builds.read(text(value.get())).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        } catch (IllegalArgumentException invalid) {
+            return IssuedHandle.error("INVALID_REFERENCE");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return IssuedHandle.error("INTERRUPTED");
+        } catch (TimeoutException timeout) {
+            return IssuedHandle.error("READ_TIMEOUT");
+        } catch (ExecutionException failed) {
+            warn(key, failed);
+            return IssuedHandle.error("READ_FAILED");
+        }
+    }
+
     @Override public Map<ResourceLocation, DataObject> manifests(String folder) {
         checkActive();
         // DataObject 允许原地 put，不能把后续选版依赖的原始清单交给其他注册项。
         var result = new LinkedHashMap<ResourceLocation, DataObject>();
         resources.manifests(folder).forEach((id, data) -> result.put(id, data.copy()));
+        if (DefaultBuild.RESOURCE.getPath().equals(folder + "/" + MANIFEST))
+            result.put(DefaultBuild.RESOURCE, section().copy());
         return Collections.unmodifiableMap(result);
     }
 
@@ -86,8 +126,13 @@ public final class BuildWriter implements ConfigWriter, AutoCloseable {
         checkActive();
         String path = directory.isEmpty() ? MANIFEST : directory + "/" + MANIFEST;
         attempt(path + " (" + template + ")", () -> {
-            if (directory.isEmpty() && !module.equals(List.of(DefaultBuild.KEY)))
-                throw new IllegalArgumentException("只有 build 可以准备根清单");
+            if (directory.isEmpty()) {
+                if (!module.equals(FileModuleRegister.path(CommandSystemFiles.KEY)) || !DefaultBuild.RESOURCE.equals(template))
+                    throw new IllegalArgumentException("只有 command_system 可以按固定根清单准备公共目录");
+                apply(new BuildFiles(root, ""), path, section());
+                return;
+            }
+            if (DefaultBuild.RESOURCE.equals(template)) throw new IllegalArgumentException("禁止复制资源根清单");
             String[] parts = directory.split("/", -1);
             boolean custom = parts[0].equalsIgnoreCase(build.CONTROL_PACK.directory());
             if (custom && (!module.equals(FileModuleRegister.path("control_pack")) || parts.length != 2))
@@ -146,7 +191,7 @@ public final class BuildWriter implements ConfigWriter, AutoCloseable {
         if (parts.length == 3 && parts[0].equals("resource") && BuildFiles.relativeFile(parts[1])
                 && BuildFiles.relativeFile(parts[2])) {
             var id = ResourceLocation.tryBuild(parts[1], parts[2]);
-            if (id != null) return id;
+            if (id != null && !DefaultBuild.RESOURCE.equals(id)) return id;
         }
         throw new IllegalArgumentException("无效的资源地址 " + name);
     }

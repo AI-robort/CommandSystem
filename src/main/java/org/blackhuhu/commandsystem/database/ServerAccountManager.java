@@ -61,8 +61,7 @@ public final class ServerAccountManager extends AbstractDatabaseManager
 
     @Override public DataHandle call(CallIdentity identity, String key, DataObject data) {
         if (identity instanceof CallIdentity.SystemIdentity && !(identity instanceof PlayerIdentity))
-            return stopping ? IssuedHandle.reject("REAPPLY")
-                    : IssuedHandle.issue(getRegistry(), getSystemAccount(), key, data, false);
+            return stopping ? IssuedHandle.reject("REAPPLY") : issueSystem(key, data);
         if (!(identity instanceof PlayerIdentity player) || identity instanceof CallIdentity.SystemIdentity)
             return IssuedHandle.reject("FORBIDDEN");
         return issuePlayer(player.playerUuid(), false).getHandle(key, data);

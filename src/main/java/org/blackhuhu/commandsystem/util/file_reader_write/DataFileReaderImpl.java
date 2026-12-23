@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * 每个实例独立登记读写函数。按最后一个后缀匹配，忽略大小写，同方向重复登记时覆盖。
@@ -23,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class DataFileReaderImpl implements DataFileReader {
     private static final System.Logger LOGGER = System.getLogger(DataFileReaderImpl.class.getName());
-    private final Map<String, Reader> readers = new ConcurrentHashMap<>();
+    private final Map<String, Supplier<? extends Reader>> readers = new ConcurrentHashMap<>();
     private final Map<String, Writer> writers = new ConcurrentHashMap<>();
     private final FileWatchService watcher;
 
@@ -39,7 +40,18 @@ public final class DataFileReaderImpl implements DataFileReader {
 
     @Override
     public void registerReader(String extension, Reader reader) {
-        readers.put(key(extension), reader);
+        Objects.requireNonNull(reader);
+        registerLazyReader(extension, () -> reader);
+    }
+
+    /** 保留胜出读取器的具体类型，以便本地和资源读取共享按需加载的实例。 */
+    public void registerLazyReader(String extension, Supplier<? extends Reader> factory) {
+        readers.put(key(extension), Objects.requireNonNull(factory));
+    }
+
+    Reader readerFor(String suffix) {
+        var factory = readers.get(suffix);
+        return factory == null ? null : factory.get();
     }
 
     @Override
@@ -68,7 +80,7 @@ public final class DataFileReaderImpl implements DataFileReader {
 
     @Override
     public Optional<DataObject> readIfPresent(Path file) throws IOException {
-        Reader reader = readers.get(extension(file));
+        Reader reader = readerFor(extension(file));
         if (reader == null) throw new IOException("未注册文件读取器 " + file);
         try {
             var data = reader.read(file);
@@ -82,8 +94,8 @@ public final class DataFileReaderImpl implements DataFileReader {
 
     @Override
     public DataObject reader(Path file, DirtyMarkTransfer dirtyMark) {
-        Reader reader = readers.get(extension(file));
-        if (reader == null) return error("NO_READER");
+        var factory = readers.get(extension(file));
+        if (factory == null) return error("NO_READER");
         if (dirtyMark != null) {
             try {
                 FileWatchService service = watcher != null ? watcher : FileWatchEvents.watcher();
@@ -94,7 +106,7 @@ public final class DataFileReaderImpl implements DataFileReader {
             }
         }
         try {
-            DataObject result = reader.read(file);
+            DataObject result = factory.get().read(file);
             return result != null ? result : error("READ_FAILED");
         } catch (NoSuchFileException | FileNotFoundException missing) {
             return error("FILE_NOT_FOUND");

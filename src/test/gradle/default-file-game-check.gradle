@@ -1,0 +1,21 @@
+// 复用后端检查的独立目录、登录两次和自动退出流程。两个 -I 按此顺序传入。
+// gradle --offline --no-configuration-cache -I src/test/gradle/backend-game-check.gradle -I src/test/gradle/default-file-game-check.gradle runBackendServerCheck runBackendClientCheck
+allprojects { project ->
+    project.afterEvaluate {
+        project.sourceSets.getByName('backendGameCheck').java.srcDir('src/defaultFileGameCheck/java')
+        ['backendServerCheck', 'backendClientCheck'].each { name ->
+            def run = project.neoForge.runs.getByName(name)
+            def reports = ['default-files-check.txt', 'bake-check.txt'].collect { run.gameDirectory.file(it).get().asFile }
+            if (name == 'backendServerCheck') reports.add(run.gameDirectory.file('bake-watch-check.txt').get().asFile)
+            project.tasks.named("run${name.capitalize()}") {
+                doLast {
+                    reports.each { report ->
+                        if (!report.isFile() || report.readLines('UTF-8').last() != 'PASS')
+                            throw new GradleException("Database game check failed ${report}")
+                        logger.lifecycle('Database game check passed {}', report)
+                    }
+                }
+            }
+        }
+    }
+}
