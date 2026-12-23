@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.lua;
 
 import org.blackhuhu.commandsystem.api.database.file.FileWebParser;
+import org.blackhuhu.commandsystem.api.subsystem.lua.LuaKernel;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
@@ -12,14 +13,8 @@ import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.util.Side;
 import org.jetbrains.annotations.ApiStatus;
-import org.squiddev.cobalt.LuaError;
-import org.squiddev.cobalt.LuaState;
 import org.squiddev.cobalt.Prototype;
-import org.squiddev.cobalt.compiler.CompileException;
-import org.squiddev.cobalt.compiler.LuaC;
 
-import java.io.ByteArrayInputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -45,7 +40,25 @@ public final class LuaCodeLibrary {
     }
 
     /** 当前调用只按别名逐级定位。每个依赖都来自同一份已完整发布的文件网。 */
-    public record Page(String path, Prototype prototype, Map<String, Page> imports) {
+    public static final class Page {
+        // 每个已发布页以对象身份区分版本，避免递归比较整张依赖图。
+        private final LuaKernel owner;
+        private final String path;
+        private final Prototype prototype;
+        private final Map<String, Page> imports;
+
+        private Page(LuaKernel owner, String path, Prototype prototype, Map<String, Page> imports) {
+            this.owner = owner;
+            this.path = path;
+            this.prototype = prototype;
+            this.imports = imports;
+        }
+
+        public String path() { return path; }
+        boolean belongsTo(LuaKernel kernel) { return owner == kernel; }
+        public Prototype prototype() { return prototype; }
+        public Map<String, Page> imports() { return imports; }
+
         public Page resolve(List<String> aliases) {
             Page page = this;
             for (String alias : aliases) {
@@ -57,14 +70,21 @@ public final class LuaCodeLibrary {
     }
 
     public record Program(BooleanSupplier current, Page root, LuaFunctions functions) {}
-    private record Compiled(String source, Prototype prototype) {}
+    private record Compiled(String source, Page page) {}
     private final Map<String, Program> programs = new ConcurrentHashMap<>();
     private final Map<String, Compiled> files = new ConcurrentHashMap<>();
+    private final LuaKernel kernel;
     private final LuaFunctions functions;
 
-    public LuaCodeLibrary(Side side) { functions = new LuaFunctions(side); }
+    public LuaCodeLibrary(LuaKernel kernel, Side side) {
+        this.kernel = kernel;
+        functions = new LuaFunctions(side);
+        kernel.bind(side, functions.bindings());
+    }
 
     public LuaFunctions functions() { return functions; }
+
+    public LuaEnvironment newEnvironment() { return new LuaEnvironment(kernel); }
 
     /** 文件网的签发和本端视图随本次调用方保留，绝不放进跨账号的缓存。 */
     public static final class Source {
@@ -109,9 +129,9 @@ public final class LuaCodeLibrary {
             return programs.compute(source.path, (path, old) -> {
                 if (!version.getAsBoolean()) throw new Failure("REAPPLY", path);
                 if (old != null && old.current == version) return old;
-                Page root = link(path, web.root());
+                Page root = link(path, web.root(), version);
                 if (!version.getAsBoolean()) throw new Failure("REAPPLY", path);
-                return new Program(version, root, functions);
+                return new Program(version, root, functions());
             });
         }, Thread::startVirtualThread);
     }
@@ -126,7 +146,7 @@ public final class LuaCodeLibrary {
     }
 
     /** 后序遍历使子页先就绪。共享依赖只连接一次，当前路径上的回边才构成循环。 */
-    private Page link(String root, FileWebImport first) {
+    private Page link(String root, FileWebImport first, BooleanSupplier current) {
         var pending = new ArrayDeque<Visit>();
         var visiting = new HashSet<String>();
         var pages = new IdentityHashMap<FileWebImport, Page>();
@@ -151,22 +171,20 @@ public final class LuaCodeLibrary {
             }
             String file = FileWebStorage.canonical(root, node.path());
             String source = data.get("source").orElseThrow().toJava(String.class);
-            var compiled = files.compute(file, (path, old) -> old != null && old.source.equals(source)
-                    ? old : compile(path, source));
-            pages.put(node, new Page(file, compiled.prototype, Map.copyOf(links)));
+            // 不同入口可以到达同一页。别名及其目标版本也一致时，复用页身份和账号内的初始化结果。
+            var compiled = files.compute(file, (path, old) -> {
+                if (!current.getAsBoolean()) throw new Failure("REAPPLY", path);
+                boolean unchanged = old != null && old.source.equals(source);
+                if (unchanged && old.page.imports.equals(links)) return old;
+                var prototype = unchanged ? old.page.prototype : kernel.compile(path, source);
+                if (!current.getAsBoolean()) throw new Failure("REAPPLY", path);
+                return new Compiled(source, new Page(kernel, path, prototype, Map.copyOf(links)));
+            });
+            pages.put(node, compiled.page);
             visiting.remove(node.path());
             pending.pop();
         }
         return pages.get(first);
-    }
-
-    private static Compiled compile(String path, String source) {
-        try {
-            var input = new ByteArrayInputStream(source.getBytes(StandardCharsets.UTF_8));
-            return new Compiled(source, LuaC.compile(new LuaState(), input, "@" + path));
-        } catch (CompileException | LuaError problem) {
-            throw new Failure("LUA_COMPILE_ERROR", path + " " + problem.getMessage());
-        }
     }
 
     public void clear() {

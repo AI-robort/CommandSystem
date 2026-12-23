@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.api.subsystem.lua;
 
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.LuaFunction;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.lang.annotation.ElementType;
@@ -8,14 +9,14 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 类上配合 @Version 注册单个 LuaFunction 或一个有无参构造器的函数组。
- * 函数组直接声明的实例方法也用此注解，签名与 LuaFunction.function 一致，只接收参数列表。
- * 每个逻辑端按类键选版，同一组的方法在本端复用一个懒加载实例。
+ * 登记 {@link RegisterLuaHost} 胜出类直接声明的实例方法。方法随宿主选版。
+ * 签名遵循 {@link LuaFunction#function}，只接收参数列表，异步返回结果列表。
+ * 实现 LuaFunction 的 function 方法也须显式标注才会登记。
  */
-@Target({ElementType.TYPE, ElementType.METHOD})
+@Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)
 public @interface RegisterLuaFunction {
-    /** 类必须提供注册键。组内方法省略时使用 Java 方法名，完整键为 组名.方法名。 */
+    /** 方法别名，省略时使用 Java 方法名。完整键为 组名.方法名。 */
     String value() default "";
 
     /** 默认两个逻辑端均可用。方法只能进一步收窄所属组的端别。 */

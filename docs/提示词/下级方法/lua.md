@@ -2,11 +2,13 @@
 
 **业务方通过数据库句柄取得 Ref，之后所有 Lua 函数调用都从这个 Ref 发起。** 扩展作者可以把 Java 方法注册成 Lua 函数，供脚本调用。
 
-**当前已接入数据层。** [Lua 代码库](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaCodeLibrary.java)通过 [`file_web`](文件系统.md#文件网) 取得代码依赖并用 Cobalt 编译，账号保存 Ref 和待执行帧。Java 函数已支持声明、按端选版与懒加载。Lua 脚本执行、宿主函数调用、时间片和挂起唤醒留给后端阶段。当前调用返回的异步结果会等待取消、实例销毁或账号停止，请勿在游戏主线程同步等待。
+**当前已接入数据层和单核心执行片段。** [Lua 代码库](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaCodeLibrary.java)通过 [`file_web`](文件系统.md#文件网) 取得代码依赖，交给本端 [Lua 核心](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaKernelImpl.java)编译。账号保存 Ref 和待执行帧。核心可以按片段执行、挂起和恢复，游戏验收通过测试专用句柄手动推进。正式 `ref.call()` 仍只登记调用和绑定代码页，自动排队、唤醒、私有值写回和交付执行结果留给帧调度器。请勿在游戏主线程同步等待。
 
 ## 对外接口与内部分工
 
 业务调用与扩展声明使用 `api.zzz_read_only_interface.subsystem.lua` 下的两个对外接口。帧视图和注册注解保留在 `api.subsystem.lua`。
+
+框架内部的 [LuaKernel](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/LuaKernel.java) 负责绑定本端宿主、编译源码和装配账号内页面。[LuaSlice](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/LuaSlice.java) 负责推进一次调用、请求中断、取消和查询状态。[LuaThreadAccess](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/LuaThreadAccess.java) 只供 Mixin 路由当前协程。这些接口都不随 `ref` 或 `getFrames()` 交付。
 
 | 使用者 | 接口 | 对外职责 |
 | --- | --- | --- |
@@ -15,11 +17,13 @@
 
 **Java 调用 Lua。** 业务方沿用现有的数据库句柄和数据桥，向当前账号的 `lua_instance` 请求 Ref。取得 Ref 后，后续函数调用无需再次提交文件路径，也无需直接操作 Lua 注册表、后端或调度器。
 
-**Java 函数注册。** [`@RegisterLuaFunction`](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/RegisterLuaFunction.java) 和 `@Version` 一起标在类上。类键在每个逻辑端独立选版。[注册处理器](../../../src/main/java/org/blackhuhu/commandsystem/register_list/LuaFunctionRegister.java)只校验胜出类的签名和构造器，实例由[本端函数表](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaFunctions.java)在首次解析函数时创建。
+### Java 函数注册
 
-- 单函数类实现 `LuaFunction`，使用类上的注册键。例如 `@RegisterLuaFunction("echo")`。
-- 函数组有无参构造器，组内声明实例方法并标记同一注解。`@RegisterLuaFunction("tools")` 类中的 `@RegisterLuaFunction("lookup")` 方法登记为 `tools.lookup`。方法省略名称时使用 Java 方法名。同组方法共享本端实例。
-- `side` 默认 `COMMON`。方法可以进一步限定客户端或服务端。扫描、查声明和绑定方法均不执行函数体。
+1. 在有无参构造器的宿主类上同时声明 [`@RegisterLuaHost("组名")`](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/RegisterLuaHost.java) 和 [`@Version`](../../../src/main/java/org/blackhuhu/commandsystem/api/zzz_read_only_interface/util/version/Version.java)。[注册处理器](../../../src/main/java/org/blackhuhu/commandsystem/register_list/LuaFunctionRegister.java)按逻辑端和组名选版。缺少有效版本时跳过整个类，落选类的方法不会补入胜出组。
+2. 在胜出类直接声明的每个可调用实例方法上标 [`@RegisterLuaFunction`](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/RegisterLuaFunction.java)。方法签名遵循 `LuaFunction.function`，取注解别名或 Java 方法名，登记为 `组名.方法名`。方法随类选版。即使类实现了 `LuaFunction`，它的 `function` 方法也要显式标注。
+3. 两级注解的 `side` 默认均为 `COMMON`。下级只能收窄所属组的端别。[本端函数表](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaFunctions.java)首次解析函数时才创建宿主，同组所有方法共用该实例。
+
+组名对应只读表，脚本只能调用表内的函数。以测试专用的 [`isolation` 宿主](../../../src/defaultFileGameCheck/java/org/blackhuhu/commandsystem/subsystem/lua/LuaKernelChecks.java) 为例，普通方法写成 `isolation.pause(...)`。注册键 `isolation.function` 在 Lua 中写成 `isolation["function"](...)`，因为 `function` 是保留字。也可为该方法标注 `@RegisterLuaFunction("run")`，改用 `isolation.run(...)`。
 
 ### 独立的 LuaFrame
 
@@ -129,6 +133,21 @@ flowchart TD
 | `AUTOMATIC` | 账号强持有，外部放下也不丢帧 | 账号只保留弱引用，外部仍持有时可继续使用，最后一个外部引用释放后允许垃圾回收 |
 
 两种来源都只在有待恢复帧时保存。取消最后一帧会撤销恢复记录，内存中仍有效的实例保留私有数据。`put(key, value)` 保存独立数据，`get(key, dirty)` 可按键订阅变化，销毁会通知仍有效的读取者。
+
+## 单核心与执行片段
+
+每个逻辑端的后端注册表各登记一个 `lua` 模块。首次初始化 `lua_instance` 时，数据库取得本端模块句柄并持续占用到代码库释放。内置服务端与逻辑客户端使用不同的 Cobalt 0.9.9 `LuaState`，世界重开后服务端重新装配核心。
+
+| 范围 | 保存什么 |
+| --- | --- |
+| 逻辑端 | 一个 `LuaState`、受限标准库、懒加载 Java 函数入口、共享的编译原型和代码页引用 |
+| [代码页](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaCodeLibrary.java) | 规范化的文件路径、`Prototype`、别名指向的依赖页。同一文件的源码与依赖版本都一致时，多个入口复用同一页 |
+| [账号环境](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaEnvironment.java) | 每版页面首次实际使用时依次初始化依赖和本页，整组成功后发布[闭包和默认值](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaImage.java)。同一账号共用该版本的顶层 `local`，不同账号分别初始化 |
+| [执行片段](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaSlice.java) | 绑定调用的协程栈、局部变量、参数、私有字段工作副本、待交付的宿主结果和中断标志。退出片段时解除工作线程绑定 |
+
+顶层初始化不允许调用 Java 宿主或挂起。运行时宿主仍只接收 `List<ValueContainer>`。异步结果未就绪时让出原协程，回包线程只交付数据，恢复时由取得执行权的线程转换返回值。空返回列表和显式 `nil` 必须区分。取消或销毁后，已取得的片段也拒绝继续运行。
+
+[三个 Mixin](../../../src/main/resources/commandsystem.mixins.json)分别处理 `LuaState` 的当前协程和中断标志、`LuaThread` 的协程切换，以及解释器对共享上值的实际读写。线程只在运行片段时绑定现场，换线程后从同一个协程栈继续。访问受保护的共享单元前，先中断当前指令。再次进入时由本端核心串行执行这段共享操作，禁止中途等待宿主。未捕获异常或超出共享段的 50,000 次检查上限时，恢复该段备份的上值和表。回滚范围不包含此前已经完成的操作。
 
 ## 按 Ref 公平调度
 
@@ -328,4 +347,4 @@ flowchart TD
 | 账号最后一个待恢复任务结束，界面仍持有另一个由系统生成 `luaID` 的空闲 Ref | 撤销不再需要的启动目标，界面仍能通过原 Ref 取得私有数据，空闲 Ref 不写入存档 |
 | 正常关服、停止超时、超时后迟到回调 | 分别验证最终快照、上次成功快照、其他节点正常保存及迟到结果失效 |
 
-[玩家句柄验收](../../../src/defaultFileGameCheck/java/org/blackhuhu/commandsystem/database/LuaHandleScenario.java)覆盖实际源码编译、依赖更新、同 ID 复用、两种创建来源、帧取消、账号隔离和世界重开。函数执行、时间片、挂起与唤醒尚待后端接入后验证。
+[玩家句柄验收](../../../src/defaultFileGameCheck/java/org/blackhuhu/commandsystem/database/LuaHandleScenario.java)覆盖实际源码编译、依赖更新、同 ID 复用、两种创建来源、帧取消、账号隔离和世界重开。测试句柄 `test:lua-kernel` 在[执行片段验收](../../../src/defaultFileGameCheck/java/org/blackhuhu/commandsystem/subsystem/lua/LuaKernelChecks.java)中检查同一闭包由 8 条线程并行进入、1,024 次换线程恢复、定向中断、子协程续跑、共享更新与回滚、迟到回包失效及中文诊断。正式帧调度与自动唤醒仍需单独验收。

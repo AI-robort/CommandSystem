@@ -11,6 +11,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMar
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
+import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.database.registry.RegisteredChildren;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
@@ -31,11 +32,12 @@ import java.util.function.BooleanSupplier;
 public final class LuaStorage implements DataStorage {
     static final String KEY = "lua_instance";
     private static final String ACCOUNT = "luaAccount";
+    private final CompletableFuture<Void> released = new CompletableFuture<>();
     private LuaCodeLibrary library;
 
     @Override public void init(DataObject shared) {
         var children = shared.get(CHILDREN).orElseThrow().toJava(RegisteredChildren.class);
-        library = new LuaCodeLibrary(children.side());
+        if (library == null) library = BackendRegistryImpl.bindLua(children.side(), released);
     }
 
     LuaFunctions functions() { return library.functions(); }
@@ -62,7 +64,10 @@ public final class LuaStorage implements DataStorage {
         return CompletableFuture.completedStage(null);
     }
 
-    @Override public void saveOnRelease() { library.clear(); }
+    @Override public void saveOnRelease() {
+        library.clear();
+        released.complete(null);
+    }
 
     static Throwable cause(Throwable error) {
         while (error instanceof CompletionException && error.getCause() != null) error = error.getCause();

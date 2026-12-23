@@ -1,0 +1,37 @@
+package org.blackhuhu.commandsystem.api.subsystem.lua;
+
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
+import org.jetbrains.annotations.ApiStatus;
+import org.jetbrains.annotations.Nullable;
+import org.squiddev.cobalt.LuaError;
+
+import java.util.List;
+import java.util.concurrent.CancellationException;
+
+/** 仅由框架持有的一次调用现场。可以跨线程续跑，同一时刻只允许一个线程进入。 */
+@ApiStatus.Internal
+public interface LuaSlice {
+    /**
+     * 推进一段执行。budget 为本段允许的正数 VM 检查次数，受保护的共享操作有独立上限。
+     * 返回 null 表示本次让出执行权，空列表表示已完成且无返回值。显式 nil 保留原位置。
+     * @throws IllegalStateException 重入、宿主尚未返回、现场已结束或核心已关闭
+     * @throws CancellationException 本次调用已被取消
+     * @throws LuaError Lua 执行失败
+     */
+    @Nullable List<ValueContainer> resume(int budget) throws LuaError;
+
+    /** 请求本片段在检查点让出执行权，可由其他线程投递。 */
+    void interrupt();
+
+    /** 永久撤销本次调用，迟到的回包不能重新激活它。重复取消无副作用。 */
+    void cancel();
+
+    /** 是否仍在等待异步宿主的结果。 */
+    boolean waiting();
+
+    /** 是否已在共享访问之前暂停，下一段需要独占共享操作。 */
+    boolean transferring();
+
+    /** 是否已正常结束、失败或取消。 */
+    boolean finished();
+}

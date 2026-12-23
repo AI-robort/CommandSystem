@@ -4,7 +4,6 @@ import com.google.common.reflect.TypeToken;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.modscan.ModAnnotation;
 import net.neoforged.neoforgespi.language.ModFileScanData;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.LuaFunction;
 import org.blackhuhu.commandsystem.api.subsystem.lua.RegisterLuaFunction;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.util.Side;
@@ -25,7 +24,7 @@ import java.util.Map;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
-/** 第一阶段按端和类键选版，第二阶段只校验胜出类。发布的声明不持有运行实例。 */
+/** 第一阶段按端和宿主组名选版，第二阶段只登记胜出类显式标注的实例方法。 */
 @ApiStatus.Internal
 public final class LuaFunctionRegister {
     private static final Type ARGUMENTS = new TypeToken<List<ValueContainer>>() {}.getType();
@@ -46,6 +45,8 @@ public final class LuaFunctionRegister {
     void scan(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
         var spec = data.annotationData();
         String key = (String) spec.get("value");
+        if (key == null || key.isBlank() || !key.equals(key.strip()))
+            throw new IllegalArgumentException("无效 Lua 宿主组名 " + data.clazz().getClassName());
         String name = data.clazz().getClassName();
         var side = spec.get("side") instanceof ModAnnotation.EnumHolder selected
                 ? Side.valueOf(selected.value()) : Side.COMMON;
@@ -55,6 +56,7 @@ public final class LuaFunctionRegister {
     }
 
     void collect(Class<? extends Annotation> annotation, Dist dist) throws ReflectiveOperationException {
+        if (annotation != RegisterLuaFunction.class) throw new IllegalArgumentException(annotation.getName());
         var selected = new EnumMap<Side, Map<String, Declaration>>(Side.class);
         selected.put(Side.SERVER, declarations(server, Side.SERVER));
         if (dist == Dist.CLIENT) selected.put(Side.CLIENT, declarations(client, Side.CLIENT));
@@ -68,11 +70,7 @@ public final class LuaFunctionRegister {
             String key = entry.getKey();
             var type = Class.forName(entry.getValue().member(), false, Thread.currentThread().getContextClassLoader());
             var factory = RegistrationFactory.factory(type);
-            boolean declared = LuaFunction.class.isAssignableFrom(type);
-            if (declared) {
-                validate(type.getMethod("function", List.class));
-                add(result, key, new Declaration(factory, null));
-            }
+            boolean declared = false;
             for (var method : type.getDeclaredMethods()) {
                 if (method.isSynthetic() || method.isBridge()) continue;
                 var marker = method.getDeclaredAnnotation(RegisterLuaFunction.class);
@@ -85,7 +83,7 @@ public final class LuaFunctionRegister {
                 var unbound = MethodHandles.privateLookupIn(type, MethodHandles.lookup()).unreflect(method);
                 add(result, key + "." + name, new Declaration(factory, unbound));
             }
-            if (!declared) throw new IllegalArgumentException("Lua 函数组没有声明函数 " + type.getName());
+            if (!declared) throw new IllegalArgumentException("Lua 宿主未声明 @RegisterLuaFunction 方法 " + type.getName());
         }
         return Map.copyOf(result);
     }

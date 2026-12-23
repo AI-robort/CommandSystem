@@ -1,17 +1,19 @@
 package org.blackhuhu.commandsystem.database.lua;
 
 import org.blackhuhu.commandsystem.api.subsystem.lua.LuaFrame;
+import org.blackhuhu.commandsystem.api.subsystem.lua.LuaSlice;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary.Page;
+import org.blackhuhu.commandsystem.subsystem.lua.LuaEnvironment;
 
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
-/** 归属于单个 Ref 的待执行调用。后端接入前只保存数据和完成通知，不执行脚本。 */
+/** 归属于单个 Ref 的调用。只在实际准备执行时创建协程，现场不写入快照。 */
 final class LuaCall {
     final UUID id;
     final List<String> imports;
@@ -23,6 +25,7 @@ final class LuaCall {
     // 重启恢复的帧已有有效记录。新调用必须等代码页绑定成功才能写入世界。
     private final boolean restored;
     Page page;
+    private volatile LuaSlice slice;
 
     LuaCall(List<String> imports, String function, List<ValueContainer> args) {
         this(UUID.randomUUID(), null, imports, function, LuaData.copyArgs(args), false);
@@ -41,6 +44,17 @@ final class LuaCall {
     }
 
     boolean recoverable() { return restored || page != null; }
+
+    synchronized LuaSlice prepare(LuaEnvironment environment, DataObject fields) {
+        if (page == null) throw new IllegalStateException("Lua 代码页尚未就绪");
+        if (slice == null) slice = environment.prepare(page, function, arguments, fields);
+        return slice;
+    }
+
+    void cancelSlice() {
+        var current = slice;
+        if (current != null) current.cancel();
+    }
 
     /** 独立视图不捕获 LuaCall、参数、代码页或宿主上下文。 */
     private record FrameView(UUID id, luaRef owner) implements LuaFrame {

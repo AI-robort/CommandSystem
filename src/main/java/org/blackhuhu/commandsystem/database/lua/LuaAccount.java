@@ -9,6 +9,7 @@ import org.blackhuhu.commandsystem.database.ServerAccountManager;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary.Program;
+import org.blackhuhu.commandsystem.subsystem.lua.LuaEnvironment;
 
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
@@ -37,6 +38,7 @@ final class LuaAccount {
 
     private final DataNode root;
     private final LuaCodeLibrary library;
+    final LuaEnvironment environment;
     private final StartupPlan startup;
     private final DataNode plan;
     private final Map<String, LuaInstance> held = new HashMap<>();
@@ -50,6 +52,7 @@ final class LuaAccount {
     LuaAccount(DataNode root, LuaCodeLibrary library) {
         this.root = root;
         this.library = library;
+        environment = library.newEnvironment();
         if (!root.hasWorld()) {
             startup = null;
             plan = null;
@@ -247,6 +250,7 @@ final class LuaAccount {
             idle.clear();
             return notify;
         });
+        environment.close();
         notifications.forEach(Runnable::run);
     }
 }

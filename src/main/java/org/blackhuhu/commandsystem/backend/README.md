@@ -4,7 +4,9 @@
 
 ## 调用
 
-下面的命令来自[游戏测试](../../../../../../backendGameCheck/java/org/blackhuhu/commandsystem/backend/)。正式包只包含指令框架，实际可用的命令由业务模块登记。
+下面的命令来自[游戏测试](../../../../../../backendGameCheck/java/org/blackhuhu/commandsystem/backend/)。实际可用的命令由业务模块登记。
+
+[`lua` 后端模块](../subsystem/lua/LuaKernelImpl.java)由本端 `lua_instance` 代码库按需取得，复用一个 Cobalt VM。它不注册玩家指令。三个 [Mixin](../../../../../resources/commandsystem.mixins.json) 将协程和中断定位到当前片段，并在共享上值读写前让出控制权。详见 [Lua 单核心与执行片段](../../../../../../../docs/提示词/下级方法/lua.md#单核心与执行片段)。
 
 ```java
 import org.blackhuhu.commandsystem.backend.ClientBackend;

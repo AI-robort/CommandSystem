@@ -1,0 +1,19 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "org.blackhuhu.commandsystem.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "lua.LuaStateMixin",
+    "lua.LuaThreadMixin",
+    "lua.AccessMixin"
+  ],
+  "client": [
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

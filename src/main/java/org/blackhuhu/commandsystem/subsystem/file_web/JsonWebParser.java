@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.file_web;
 
 import org.blackhuhu.commandsystem.api.database.file.FileWebParser;
-import org.blackhuhu.commandsystem.api.database.file.RegisterFileWebParser;
+import org.blackhuhu.commandsystem.api.subsystem.file_web.RegisterFileWebParser;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;

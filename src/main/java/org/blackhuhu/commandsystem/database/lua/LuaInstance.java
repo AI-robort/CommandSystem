@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.database.lua;
 
 import org.blackhuhu.commandsystem.api.subsystem.lua.LuaFrame;
+import org.blackhuhu.commandsystem.api.subsystem.lua.LuaSlice;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
@@ -92,6 +93,7 @@ final class LuaInstance {
     Runnable retire(String reason) {
         destroyed = true;
         var pending = List.copyOf(calls.values());
+        pending.forEach(LuaCall::cancelSlice);
         var marks = readers.values().stream().map(ChangeSignal::advance).toList();
         calls.clear();
         readers.clear();
@@ -137,6 +139,25 @@ final class LuaInstance {
         @Override public String getPath() { return path; }
         @Override public String getCreation() { return creation.name(); }
         @Override public boolean isDestroyed() { return destroyed || !access.getAsBoolean() || !account.live(); }
+
+        /** 按原绑定取得本次调用的现场。构造闭包和转换参数期间不持有账号许可。 */
+        LuaSlice prepare(AccountTable signed, UUID callId) {
+            record Capture(LuaCall call, DataObject fields) {}
+            var capture = use(() -> {
+                if (!issuer.refersTo(signed)) throw new IllegalStateException("Lua 调用不属于当前绑定");
+                var call = calls.get(callId);
+                if (call == null || call.page == null) throw new IllegalStateException("Lua 帧尚未就绪或已结束");
+                return new Capture(call, LuaData.object(values).copy());
+            });
+            var slice = capture.call.prepare(account.environment, capture.fields);
+            return use(() -> {
+                if (calls.get(callId) != capture.call) {
+                    slice.cancel();
+                    throw new IllegalStateException("Lua 帧已结束");
+                }
+                return slice;
+            });
+        }
 
         @Override public CompletionStage<List<ValueContainer>> call(String function, List<ValueContainer> args) {
             return call(List.of(), function, args);
@@ -246,6 +267,7 @@ final class LuaInstance {
                         try {
                             if (call.recoverable()) account.changed(LuaInstance.this);
                             else account.retain(LuaInstance.this);
+                            call.cancelSlice();
                         } catch (RuntimeException failure) {
                             calls.put(call.id, call);
                             throw failure;

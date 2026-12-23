@@ -26,12 +26,13 @@ public final class LuaFunctions {
         var groups = new IdentityHashMap<Supplier<?>, Lazy<?>>();
         LuaFunctionRegister.selected(side).forEach((key, entry) -> {
             var group = groups.computeIfAbsent(entry.factory(), factory -> Lazy.of(factory::get));
-            functions.put(key, Lazy.of(() -> entry.method() == null ? (LuaFunction) group.get()
-                    : bind(entry.method().bindTo(group.get()))));
+            functions.put(key, Lazy.of(() -> bind(entry.method().bindTo(group.get()))));
         });
     }
 
     public boolean has(String name) { return functions.containsKey(name); }
+
+    Map<String, Supplier<LuaFunction>> bindings() { return Map.copyOf(functions); }
 
     public Optional<LuaFunction> resolve(String name) {
         var function = functions.get(name);

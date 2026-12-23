@@ -4,7 +4,7 @@ import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.file.FileWebParser;
 import org.blackhuhu.commandsystem.api.database.file.RegisterFileCodec;
-import org.blackhuhu.commandsystem.api.database.file.RegisterFileWebParser;
+import org.blackhuhu.commandsystem.api.subsystem.file_web.RegisterFileWebParser;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;

@@ -142,10 +142,14 @@ public final class PlayerHandleClientCheck {
                     var id = game.player.getUUID();
                     serverLua = new LuaHandleScenario((key, input) ->
                             ServerAccountManager.getInstance().call((PlayerIdentity) () -> id, key, input));
-                    work = localLua.run(null).thenRun(serverLua::savePending);
+                    work = localLua.run(null).thenRun(() -> serverLua.savePending(localLua));
                     step = Step.LUA;
                 }
                 case LUA -> {
+                    log("Cobalt shared one VM and one closure across 8 workers with 1024 cross-thread resumes, targeted interrupt, shared rollback and separate integrated server VM");
+                    log("Nested coroutine resumed on another thread, write-only shared access, table rollback on error and budget exhaustion, UTF-8 diagnostics verified");
+                    log("Lua kernel reused an imported page across roots, switched code versions and rejected late replies");
+                    log("Versioned Lua hosts exposed only annotated methods, with aliases, side filtering and non-callable groups");
                     log("lua_instance/read: compiled code pages, aliases, cycle rejection, ID reuse, weak/strong retention, frame cancellation, dirty refresh");
                     log("Lua: deferred refresh on frame request, one dependency read, alias change, failed compile recovery, pending cancel and destroy");
                     log("Lua: superseded refresh retried, next change observed on the original Ref");
@@ -249,6 +253,7 @@ public final class PlayerHandleClientCheck {
                 }
                 case VERIFIED -> {
                     log("Second reopen: cancelled and destroyed Lua calls did not return");
+                    log("Both reopens created a fresh server VM and isolated page closures");
                     finish(game, "PASS");
                 }
                 default -> throw new AssertionError(step);

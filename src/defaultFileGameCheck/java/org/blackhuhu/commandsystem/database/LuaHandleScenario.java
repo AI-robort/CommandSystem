@@ -29,9 +29,11 @@ final class LuaHandleScenario {
     private static final Path DIR = Path.of("config/command_system/lua-check");
     private static final String MAIN = "lua-check/main.lua";
     private static final String OTHER = "lua-check/other.lua";
+    private static final String KERNEL = "lua-check/kernel.lua";
     private final BiFunction<String, DataObject, DataHandle> issue;
     private String generated;
     private UUID manualFrame, autoFrame;
+    private UUID kernelId;
     private luaRef old, second;
     private DataHandle oldHandle;
 
@@ -243,10 +245,150 @@ final class LuaHandleScenario {
                 "文件修复后没有通过原 Ref 重新解析别名");
         check(original.getFrames().size() == 2 && original.getFrames().getFirst().equals(before.getFirst())
                 && !recovered.toCompletableFuture().isDone(), "修复后旧帧或新帧丢失");
+        check(value(inspect("single", List.of(before.getFirst()))) == 1
+                && value(inspect("single", List.of(original.getFrames().getLast()))) == 2, "旧帧和新帧实际执行了错误的版本");
         check(ref(handle) == original && number(original) == 31 && !dirty(handle), "热更新没有保留 Ref");
         for (var frame : original.getFrames()) check(await(original.cancel(frame.getCallId())), "热更新帧无法取消");
         check(failed(previous) instanceof CancellationException && failed(recovered) instanceof CancellationException,
                 "热更新破坏原调用的完成通知");
+    }
+
+    private DataHandle kernelHandle(String mode, List<LuaFrame> calls) {
+        var frames = data(Map.of());
+        for (var frame : calls) frames.put(Integer.toString(frames.values().size()),
+                data(Map.of("ref", frame.getRef(), "id", frame.getCallId())));
+        return issue.apply("test:lua-kernel", data(Map.of("mode", mode, "frames", frames)));
+    }
+
+    private DataObject inspect(String mode, List<LuaFrame> calls) {
+        var result = await(kernelHandle(mode, calls).get("read", null));
+        check(result.get("errorCode").isEmpty(), "核心检查失败 " + result.get("errorCode"));
+        var id = result.get("vm").orElseThrow().toJava(UUID.class);
+        if (kernelId == null) kernelId = id;
+        check(kernelId.equals(id), "本逻辑端出现第二个 Lua 核心");
+        return result;
+    }
+
+    private static long value(DataObject result) {
+        return result.get("value").orElseThrow().toJava(Long.class);
+    }
+
+    private DataObject kernelCall(String mode, String method, int count) {
+        return kernelCall(KERNEL, mode, method, count);
+    }
+
+    private DataObject kernelCall(String path, String mode, String method, int count) {
+        var frames = new java.util.ArrayList<LuaFrame>();
+        var pending = new java.util.ArrayList<CompletionStage<?>>();
+        for (int i = 0; i < count; i++) {
+            var ref = ref(open(path, "kernel-" + i, null));
+            set(ref, i + 1L);
+            pending.add(ref.call(method, List.of()));
+            frames.add(ref.getFrames().getFirst());
+        }
+        try {
+            return inspect(mode, frames);
+        } finally {
+            for (int i = 0; i < frames.size(); i++) {
+                var frame = frames.get(i);
+                check(!pending.get(i).toCompletableFuture().isDone() && await(frame.getRef().cancel(frame.getCallId()))
+                        && failed(pending.get(i)) instanceof CancellationException, "正式调度提前接管了片段");
+            }
+        }
+    }
+
+    private void kernel(LuaHandleScenario peer) {
+        write("lib/offset.lua", "function add(a, b) return a + b end");
+        write("kernel.lua", """
+                import lib/offset.lua as helper
+                local counter = 0
+                local stats = { value = 0 }
+                local alias = stats
+                function parallel()
+                    local id, sum = score.number, 0
+                    for i = 1, 128 do
+                        local owner, gap, n, tail = isolation.pause(id, nil, i, nil)
+                        assert(owner == id and n == i and gap == nil and tail == nil)
+                        sum = sum + n
+                    end
+                    return id, nil, helper.add(sum, id), nil
+                end
+                function increment()
+                    counter = counter + 1
+                    stats.value = stats.value + 1
+                    assert(counter == alias.value)
+                    return counter
+                end
+                function rollback()
+                    counter = 300
+                    alias.value = 700
+                    error("rollback")
+                end
+                function exhaust()
+                    alias.value = 1000
+                    while true do counter = counter + 1 end
+                end
+                function sliced()
+                    local n = 0
+                    for i = 1, 2000 do n = n + 1 end
+                    return n
+                end
+                """);
+        check(kernelCall("parallel", "parallel", 8).get("resumes").orElseThrow().toJava(Long.class) == 1024,
+                "挂起恢复次数错误");
+        check(kernelCall("shared", "increment", 8).get("updates").orElseThrow().toJava(Long.class) == 8,
+                "共享上值更新次数错误");
+        kernelCall("fail", "rollback", 1);
+        kernelCall("exhaust", "exhaust", 1);
+        check(value(kernelCall("single", "increment", 1)) == 9, "串行操作失败没有恢复共享上值");
+        write("via.lua", "import kernel.lua as core\nfunction forward() return core.increment() end");
+        check(value(kernelCall("lua-check/via.lua", "single", "forward", 1)) == 10,
+                "同一账号经另一入口引用相同代码页时重新初始化了顶层 local");
+        var sliced = kernelCall("single", "sliced", 1);
+        check(value(sliced) == 2000 && sliced.get("segments").orElseThrow().toJava(Long.class) > 1,
+                "解释器时间片中断和恢复失败");
+        check(value(kernelCall("nested", "sliced", 1)) == 2000, "子协程从错误位置恢复");
+        for (boolean destroy : List.of(false, true)) {
+            var ref = ref(open(KERNEL, "late-reply", null));
+            set(ref, 1);
+            var pending = ref.call("parallel", List.of());
+            var frame = ref.getFrames().getFirst();
+            var handle = kernelHandle("late", List.of(frame));
+            check(await(handle.get("read", null)).get("waiting").orElseThrow().toJava(Boolean.class), "尚未挂起");
+            if (destroy) await(ref.destroy());
+            else check(await(ref.cancel(frame.getCallId())), "不能取消挂起的调用");
+            var error = failed(pending);
+            check(destroy ? "luaRef已销毁".equals(error.getMessage()) : error instanceof CancellationException,
+                    "取消或销毁的返回结果错误");
+            check(await(handle.get("read", null)).get("rejected").orElseThrow().toJava(Boolean.class)
+                    && ref.getFrames().isEmpty(), "迟到回包唤醒了旧调用");
+        }
+        write("中文.lua", """
+                return { ["测试"] = function()
+                    assert(io == nil and os == nil and debug == nil and load == nil and package == nil)
+                    assert(not pcall(function() math.abs = nil end))
+                    assert(type(isolation) == "table" and not pcall(function() isolation() end))
+                    assert(type(probeSingle) == "table" and type(probeSingle["function"]) == "function")
+                    assert(probe["function"] == nil and probe.obsolete == nil and probe.second == nil)
+                    assert(type(probe.renamed) == "function")
+                    local name, gap, value, tail = isolation["function"]("中文", nil, math.abs(-42), nil)
+                    return isolation["回显"](name, gap, {["数值"] = value}, tail)
+                end }
+                """);
+        check(value(kernelCall("lua-check/中文.lua", "utf8", "测试", 1)) == 42, "中文代码页或字段名损坏");
+        write("禁止顶层调用.lua", "isolation.pause()\nfunction main() return 1 end");
+        try {
+            kernelCall("lua-check/禁止顶层调用.lua", "single", "main", 1);
+            throw new AssertionError("顶层初始化可以发起宿主调用");
+        } catch (CompletionException failure) {
+            var reason = failure.getCause().getMessage();
+            check(reason.contains("禁止顶层调用.lua") && reason.contains("顶层初始化不能调用宿主"),
+                    "顶层失败未保留路径及原始诊断 " + reason);
+        }
+        if (peer != null) {
+            check(value(peer.kernelCall("single", "increment", 1)) == 1 && kernelId.equals(peer.kernelId),
+                    "两名玩家未共用本端核心或共用了可变上值");
+        }
     }
 
     private DataHandle file(String name) {
@@ -395,6 +537,8 @@ final class LuaHandleScenario {
         var status = await(gate.get("read", null));
         check(status.get("declared").orElseThrow().toJava(Boolean.class)
                 && status.get("client").orElseThrow().toJava(Boolean.class) == client
+                && status.get("clientChoice").orElseThrow().toJava(Boolean.class) == client
+                && status.get("commonChoice").orElseThrow().toJava(Boolean.class) != client
                 && status.get("reused").orElseThrow().toJava(Boolean.class), "函数组声明、端别或绑定复用错误");
         check(status.get("beforeGroup").orElseThrow().toJava(Long.class) == previous
                 && status.get("beforeDirect").orElseThrow().toJava(Long.class) == previous
@@ -413,6 +557,7 @@ final class LuaHandleScenario {
             write("args.json", "{\"number\":7,\"nil\":null}");
             references();
             functions(peer == null, 0);
+            kernel(peer);
             frames();
             concurrentFrames();
             code();
@@ -436,8 +581,10 @@ final class LuaHandleScenario {
         if (second != null) check(!second.isDestroyed() && number(second) == 91, "退出影响另一个账号");
     }
 
-    void savePending() {
+    void savePending(LuaHandleScenario client) {
         functions(false, 1);
+        check(value(kernelCall("single", "increment", 1)) == 1 && !kernelId.equals(client.kernelId),
+                "内置服务端和客户端复用了同一个 VM");
         var handle = open(MAIN, "fixed-auto", luaRef.Creation.AUTOMATIC);
         var automatic = ref(handle);
         write("lib/b.lua", "import ../common.lua as updated\nreturn updated");
@@ -468,6 +615,10 @@ final class LuaHandleScenario {
 
     void restorePending(boolean cleared) {
         functions(false, cleared ? 3 : 2);
+        var previous = kernelId;
+        kernelId = null;
+        check(value(kernelCall("single", "increment", 1)) == 1 && !kernelId.equals(previous),
+                "世界重开后沿用旧 VM 或旧闭包");
         var automatic = ref(open(MAIN, "fixed-auto", luaRef.Creation.MANUAL));
         var manual = ref(open(MAIN, generated, luaRef.Creation.AUTOMATIC));
         var idle = ref(open(MAIN, "idle-manual", null));

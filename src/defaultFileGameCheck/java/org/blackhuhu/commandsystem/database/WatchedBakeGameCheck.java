@@ -119,6 +119,10 @@ public final class WatchedBakeGameCheck {
                                 + "lua_instance/read: two players with the same ID, private data, compiled imports, frame cancellation, hot reload and logout verified\n"
                                 + "Lua: deferred refresh on frame request, one dependency read across accounts, alias change, failed compile recovery, pending cancel and destroy\n"
                                 + "Lua: superseded refresh retried, next change observed, logout rejected the in-flight result\n"
+                                + "Cobalt shared one VM and one closure across 8 workers with 1024 cross-thread resumes, targeted interrupt, shared rollback and per-account closure isolation\n"
+                                + "Nested coroutine resumed on another thread, write-only shared access, table rollback on error and budget exhaustion, UTF-8 diagnostics verified\n"
+                                + "Lua kernel reused an imported page across roots, switched code versions and rejected late replies\n"
+                                + "Versioned Lua hosts exposed only annotated methods, with aliases, side filtering and non-callable groups\n"
                                 + "Lua: versioned lazy hosts, per-key dirty marks, retention with active calls, concurrent cancel and destroy verified\n"
                                 + "Lua public frame views: command context hidden, direct and nested command frame results rejected\n"
                                 + "Initiator disconnected during graph assembly, old result rejected with REAPPLY and second player completed\n")

@@ -9,7 +9,7 @@ allprojects {
                     '**/WatchedBakeGameCheck.java', '**/PlayerHandleClientCheck.java',
                     '**/BuildHandleScenario.java', '**/BuildKeyScenario.java', '**/BuildProbe.java',
                     '**/FileWebScenario.java', '**/FileWebProbe.java', '**/LuaHandleScenario.java', '**/LuaValueProbe.java',
-                    '**/LuaFunctionProbe.java')
+                    '**/LuaFunctionProbe.java', '**/LuaKernelProbe.java', '**/LuaKernelChecks.java')
             compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
             runtimeClasspath += sourceSets.main.runtimeClasspath
         }

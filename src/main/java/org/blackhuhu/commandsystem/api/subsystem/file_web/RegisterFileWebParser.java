@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.api.database.file;
+package org.blackhuhu.commandsystem.api.subsystem.file_web;
 
 import org.blackhuhu.commandsystem.util.Side;
 

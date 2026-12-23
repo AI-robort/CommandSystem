@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.backend;
 
 import org.blackhuhu.commandsystem.api.backend.BackendRegistry;
+import org.blackhuhu.commandsystem.api.subsystem.lua.LuaKernel;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.BackendMethod;
@@ -9,7 +10,9 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.ModuleHand
 import org.blackhuhu.commandsystem.backend.command.CommandDispatcher;
 import org.blackhuhu.commandsystem.backend.command.CommandTree;
 import org.blackhuhu.commandsystem.register_list.BackendMethodRegister;
+import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.util.Side;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.lang.reflect.Method;
 import java.util.Map;
@@ -54,6 +57,30 @@ public abstract sealed class BackendRegistryImpl implements BackendRegistry perm
         return handle.invoke(call::apply).whenComplete((ignored, failure) -> {
             if (closed) releaseOnStop(handle);
         });
+    }
+
+    /** 逻辑端由数据库注册表指定，异步线程不能通过线程名或当前玩家推断。 */
+    @ApiStatus.Internal
+    public static LuaCodeLibrary bindLua(Side side, CompletionStage<Void> released) {
+        BackendRegistryImpl backend = switch (side) {
+            case CLIENT -> (BackendRegistryImpl) ClientBackend.getInstance();
+            case SERVER -> (BackendRegistryImpl) ServerBackend.getInstance();
+            case COMMON -> throw new IllegalArgumentException("Lua 核心需要具体逻辑端");
+        };
+        return backend.bindLua(released);
+    }
+
+    private synchronized LuaCodeLibrary bindLua(CompletionStage<Void> released) {
+        requireOpen();
+        var handle = modules.get(LuaKernel.KEY);
+        if (handle == null || !LuaKernel.class.isAssignableFrom(handle.type()))
+            throw new IllegalStateException("本端未登记兼容的 Lua 核心");
+        var library = new LuaCodeLibrary((LuaKernel) handle.get(), side);
+        // 后端先收到停止事件。数据库释放本端代码库前，模块句柄一直被占用。
+        handle.invoke(ignored -> released).whenComplete((ignored, failure) -> {
+            if (closed) releaseOnStop(handle);
+        });
+        return library;
     }
 
     @Override public final synchronized void registerBackend(String key, Class<? extends BackendMethod> type) {
