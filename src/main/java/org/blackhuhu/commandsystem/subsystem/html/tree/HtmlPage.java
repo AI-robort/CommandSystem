@@ -1,0 +1,289 @@
+package org.blackhuhu.commandsystem.subsystem.html.tree;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.Minecraft;
+import org.blackhuhu.commandsystem.api.gui_vm.MailFrame;
+import org.blackhuhu.commandsystem.api.gui_vm.OperationFrame;
+import org.blackhuhu.commandsystem.api.subsystem.html.HtmlRegistry;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.RenderFrame;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.HtmlRef;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+
+/** 页面以一个串行更新任务准备下一版。锁只保护输入与交接，不包围文件、组件、排布或绘制。 */
+final class HtmlPage implements HtmlRef {
+    private final HtmlRegistry registry;
+    private final Map<Long, DataObject> edits = new HashMap<>();
+    private volatile UpdateFrame.State current = new UpdateFrame.State();
+    private volatile Throwable error;
+    private volatile PageSource source;
+    private volatile boolean closed;
+    private Runnable detach;
+    private boolean ready;
+    private DataObject input;
+    private long revision, processed = -1, published = -1, nextId;
+    private int width, height, mouseX, mouseY;
+    private PageView hoverView;
+    private Set<Long> hovered = Set.of();
+    private long retryAt;
+    private Job job;
+    private int callbacks;
+    private Runnable releaseOnReturn;
+
+    HtmlPage(HtmlRegistry registry, DataObject initial) {
+        this.registry = registry;
+        input = initial;
+    }
+
+    synchronized void attach(PageSource source, Runnable detach, boolean ready) {
+        if (closed || this.source != null) throw new IllegalStateException("HTML 页面已关闭或已绑定");
+        this.source = source;
+        this.detach = detach;
+        this.ready = ready;
+    }
+
+    synchronized void mounted(DataObject reply, Throwable failure) {
+        if (closed) return;
+        if (failure != null) error = cause(failure);
+        else if (reply.get("errorCode").isPresent())
+            error = new IllegalStateException("HTML 页面绑定失败 " + reply.get("errorCode").orElseThrow().toJava(String.class));
+        else ready = true;
+    }
+
+    @Override public boolean isClosed() {
+        var files = source;
+        return closed || files != null && !files.valid();
+    }
+
+    @Override public Optional<View> getView() {
+        return isClosed() ? Optional.empty() : Optional.ofNullable(current.view);
+    }
+
+    @Override public Optional<Throwable> getLastError() { return Optional.ofNullable(error); }
+
+    @Override public void submit(DataObject data) {
+        var snapshot = NodeData.snapshot(Objects.requireNonNull(data));
+        synchronized (this) {
+            if (isClosed()) throw new IllegalStateException("HTML 页面已关闭");
+            if (error == null && NodeData.sameFields(input, snapshot)) return;
+            input = snapshot;
+            revision++;
+        }
+    }
+
+    @Override public void receiveMail(MailFrame frame) {
+        // 本阶段没有绑定 Lua 或约定的收件键，不消费其他层的消息。
+    }
+
+    @Override public void render(RenderFrame frame) {
+        RenderSystem.assertOnRenderThread();
+        if (isClosed()) { close(); return; }
+        if (frame.getScreenWidth() <= 0 || frame.getScreenHeight() <= 0) return;
+        advance(frame.getScreenWidth(), frame.getScreenHeight(), frame.getMouseX(), frame.getMouseY());
+        var view = current.view;
+        if (view == null || closed) return;
+        callbacks++;
+        try { view.draw(frame); }
+        finally { endCallback(); }
+    }
+
+    private void advance(int w, int h, int x, int y) {
+        PageResources retired = null;
+        PageResources retained;
+        synchronized (this) {
+            if (!ready || closed) return;
+            if (width != w || height != h) {
+                width = w;
+                height = h;
+                revision++;
+            }
+            if (current.view != hoverView || x != mouseX || y != mouseY) {
+                hoverView = current.view;
+                mouseX = x;
+                mouseY = y;
+                var next = hoverView == null ? Set.<Long>of() : hoverView.hover(x, y);
+                if (!next.equals(hovered)) {
+                    hovered = next;
+                    revision++;
+                }
+            }
+
+            long now = System.nanoTime();
+            if (job != null && !job.done && job.compiling && !job.cancelled
+                    && (job.generation != revision || !job.fallback && source.changed())) {
+                // 旧作用域可能还在等异步结果。只中断本页的等待，不取消扩展持有的共享异步任务。
+                job.cancelled = true;
+                job.worker.interrupt();
+            }
+            if (job != null && job.done) {
+                var finished = job;
+                job = null;
+                retired = finished.next.resources;
+                if (!finished.cancelled && revision == finished.generation) {
+                    if (finished.failure != null) {
+                        error = finished.failure;
+                        processed = !finished.fallback && current.view != null && !source.isCurrent(current.root)
+                                ? published : revision;
+                        retryAt = now + TimeUnit.MILLISECONDS.toNanos(300);
+                    } else if (finished.fallback || !source.changed()) {
+                        retired = current.resources;
+                        current = finished.next;
+                        hoverView = null;
+                        processed = published = revision;
+                        edits.keySet().retainAll(current.view.byId.keySet());
+                        if (!finished.fallback) {
+                            error = null;
+                            retryAt = 0;
+                        }
+                    }
+                }
+            }
+            retained = current.resources;
+            if (job == null) {
+                boolean dirty = source.changed();
+                boolean retry = dirty && now >= retryAt;
+                if (processed != revision || retry) {
+                    // 文件暂不可用时，仍允许在最后一次成功的文件版本上处理节点写入。
+                    boolean fallback = !retry && error != null && current.view != null && !source.isCurrent(current.root);
+                    job = new Job(fallback);
+                    job.worker.start();
+                }
+            }
+        }
+        if (retired != null) retired.releaseExcept(retained);
+    }
+
+    @Override public void operate(OperationFrame frame) {
+        RenderSystem.assertOnRenderThread();
+        if (isClosed()) { close(); return; }
+        var view = current.view;
+        if (view == null) return;
+        callbacks++;
+        try { dispatch(frame, view); }
+        finally { endCallback(); }
+    }
+
+    private void endCallback() {
+        if (--callbacks == 0 && releaseOnReturn != null) {
+            var release = releaseOnReturn;
+            releaseOnReturn = null;
+            release.run();
+        }
+    }
+
+    private void dispatch(OperationFrame frame, PageView view) {
+        var data = frame.getData();
+        int x = coordinate(data, "x", mouseX);
+        int y = coordinate(data, "y", mouseY);
+        for (var node = view.hit(x, y); node != null && !closed; node = node.parent) {
+            if (node.triggerOperation(frame)) return;
+            var instance = node.compiled.component().instance();
+            if (instance == null) continue;
+            long id = node.getInstanceId();
+            DataObject pending;
+            synchronized (this) { pending = edits.get(id); }
+            var target = new PageNode.Edit(node, pending);
+            try {
+                boolean consumed = instance.operate(frame, target);
+                var next = target.finish(pending);
+                if (next != pending) {
+                    synchronized (this) {
+                        if (closed || current.view != view) return;
+                        edits.put(id, next);
+                        revision++;
+                    }
+                }
+                if (consumed) return;
+            } finally {
+                target.invalidate();
+            }
+        }
+    }
+
+    private static int coordinate(DataObject data, String key, int fallback) {
+        return data == null ? fallback : data.get(key).map(v -> v.toJava(Number.class).intValue()).orElse(fallback);
+    }
+
+    @Override public void close() {
+        Runnable unregister;
+        Job pending;
+        UpdateFrame.State visible;
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+            unregister = detach;
+            detach = null;
+            pending = job;
+            visible = current;
+            current = new UpdateFrame.State();
+            hoverView = null;
+            edits.clear();
+            input = null;
+            job = null;
+            if (pending != null && !pending.done) {
+                pending.worker.interrupt();
+                visible = null; // 由未完成的任务统一归还它正在借用的资源。
+            }
+            source = null;
+        }
+        if (unregister != null) unregister.run();
+        if (visible != null) dispose(visible, pending == null ? null : pending.next);
+    }
+
+    private void dispose(UpdateFrame.State visible, UpdateFrame.State candidate) {
+        if (visible.resources.isEmpty() && (candidate == null || candidate.resources.isEmpty())) return;
+        Runnable cleanup = () -> {
+            if (candidate != null) candidate.resources.releaseExcept(visible.resources);
+            visible.resources.releaseExcept(null);
+        };
+        if (!RenderSystem.isOnRenderThread()) Minecraft.getInstance().execute(cleanup);
+        else if (callbacks != 0) releaseOnReturn = cleanup;
+        else cleanup.run();
+    }
+
+    private static Throwable cause(Throwable failure) {
+        while ((failure instanceof CompletionException || failure instanceof ExecutionException)
+                && failure.getCause() != null) failure = failure.getCause();
+        return failure;
+    }
+
+    private final class Job implements Runnable {
+        final UpdateFrame.State before = current;
+        final UpdateFrame.State next = new UpdateFrame.State();
+        final PageSource files = source;
+        final DataObject data = input;
+        final long generation = revision;
+        final boolean fallback;
+        final UpdateFrame update = new UpdateFrame(registry, before, next, width, height,
+                Map.copyOf(edits), hovered, () -> ++nextId);
+        final Thread worker = Thread.ofVirtual().name("commandsystem-html-update").unstarted(this);
+        volatile boolean compiling;
+        boolean done, cancelled;
+        Throwable failure;
+
+        Job(boolean fallback) { this.fallback = fallback; }
+
+        @Override public void run() {
+            try {
+                var root = fallback ? before.root : files.read();
+                compiling = true;
+                update.compile(root, data);
+            } catch (Throwable problem) {
+                failure = cause(problem);
+            }
+            synchronized (HtmlPage.this) {
+                done = true;
+                if (!closed) return;
+            }
+            dispose(before, next);
+        }
+    }
+}

@@ -19,7 +19,11 @@ final class WebView implements FileWebHandle {
     WebView(WebGraph graph, BooleanSupplier valid) {
         this.graph = graph;
         this.valid = valid;
-        graph.nodes.forEach((path, node) -> nodes.put(path, new Node(path, node)));
+        graph.nodes.forEach((path, node) -> {
+            var raw = new Node(path, node);
+            var document = node.file().document;
+            nodes.put(path, document == null ? raw : document.view(raw, raw::resolve));
+        });
     }
 
     private void check() {
@@ -48,15 +52,22 @@ final class WebView implements FileWebHandle {
     @Override public Optional<DataObject> get(String path) { return node(path).map(FileWebImport::data); }
 
     private final class Node implements FileWebImport {
-        private final WebPath path;
+        private final String path;
         private final WebGraph.Node node;
 
         Node(WebPath path, WebGraph.Node node) {
-            this.path = path;
+            this.path = graph.path.describe(path);
             this.node = node;
         }
 
-        @Override public String path() { check(); return graph.path.describe(path); }
+        private FileWebImport resolve(String reference) {
+            check();
+            var target = node.references().get(reference);
+            if (target == null) throw new IllegalArgumentException("未声明的文件引用 " + reference);
+            return nodes.get(target);
+        }
+
+        @Override public String path() { check(); return path; }
         @Override public DataObject data() { check(); return node.file().data.copy(); }
         @Override public List<String> imports() { check(); return node.imports(); }
         @Override public List<FileWebImport> parents() { check(); return node.parents().stream().map(nodes::get).toList(); }

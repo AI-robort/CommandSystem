@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.GuiRegistry;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.RenderLayer;
 import org.blackhuhu.commandsystem.register_list.GuiMethodRegister;
+import org.blackhuhu.commandsystem.subsystem.html.HtmlRegistryImpl;
 import org.blackhuhu.commandsystem.util.infrastructure.RegistrationFactory;
 import org.jetbrains.annotations.ApiStatus;
 
@@ -13,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -65,19 +67,19 @@ public final class GuiRegistryImpl implements GuiRegistry {
         var selected = select(layerKeys);
         var initial = data.copy();
         var vm = new GuiVMImpl(this);
-        var layers = new ArrayList<RenderLayer>(selected.size());
+        var layers = new LinkedHashMap<String, RenderLayer>();
         String key = null;
         try {
             for (var factory : selected) {
                 key = factory.key();
                 var layer = factory.lazy().get().create(vm, initial);
-                layers.add(Objects.requireNonNull(layer, "渲染层工厂返回 null"));
+                layers.put(key, Objects.requireNonNull(layer, "渲染层工厂返回 null"));
             }
             vm.attach(layers);
             return vm;
         } catch (RuntimeException | LinkageError cause) {
             var failure = new IllegalStateException("创建渲染层失败 " + key, cause);
-            GuiVMImpl.release(layers, failure);
+            GuiVMImpl.release(List.copyOf(layers.values()), failure);
             throw failure;
         }
     }
@@ -102,6 +104,8 @@ public final class GuiRegistryImpl implements GuiRegistry {
             if (instance != null) throw new IllegalStateException("客户端界面注册表已启动");
             var registry = new GuiRegistryImpl();
             GuiMethodRegister.install(registry);
+            HtmlRegistryImpl.Lifecycle.start((gui, key) ->
+                    gui instanceof GuiVMImpl vm ? vm.findLayer(registry, key) : null);
             instance = registry;
         }
 
@@ -109,6 +113,7 @@ public final class GuiRegistryImpl implements GuiRegistry {
             var previous = instance;
             instance = null;
             if (previous != null) previous.close();
+            HtmlRegistryImpl.Lifecycle.stop();
         }
     }
 }

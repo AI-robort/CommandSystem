@@ -114,6 +114,7 @@ public final class WatchedBakeGameCheck {
                         (files == null ? "" : "SERVER shared assets build, starter=tech, client selector hidden, legacy ignored, Lua read and refreshed\n"
                                 + "Datapack reload picked the shared assets override, server path and refreshed config verified\n"
                                 + "file_web/read: two players, aliases, cycles, scoped parents, shared refresh, removal, recovery, reload\n"
+                                + "HTML FileRoot via file_web/get_build: templates, cyclic imports, CSS and Lua embedding, grants and refresh verified\n"
                                 + "Nested pack isolation, in-pack parent paths and custom in-memory resource parser verified\n"
                                 + "get_build/read: server key isolation, direct root node, raw file, player identity, reload and dirty propagation\n"
                                 + "lua_instance/read: two players with the same ID, private data, compiled imports, frame cancellation, hot reload and logout verified\n"

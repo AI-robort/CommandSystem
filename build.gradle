@@ -83,7 +83,8 @@ def previousCheck = moduleHandleCheck
     databaseChannelCheck: 'api.DatabaseChannelCheck',
     accountLifecycleCheck: 'api.AccountLifecycleCheck',
     dirtyDataCheck: 'api.DirtyDataCheck',
-    backendCheck: 'api.BackendCommandCheck'
+    backendCheck: 'api.BackendCommandCheck',
+    htmlRegistrationCheck: 'api.HtmlRegistrationCheck'
 ].each { taskName, entry ->
     def previous = previousCheck
     def verification = tasks.register(taskName, JavaExec) {

@@ -17,18 +17,23 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.SequencedMap;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 /** 固定本次创建的层顺序。工厂收到的界面在全部层就绪之前不能分发帧。 */
 final class GuiVMImpl implements GuiVM, AutoCloseable {
+    private final UUID key = UUID.randomUUID();
     private final GuiRegistryImpl owner;
     private volatile boolean closed;
-    private List<Slot> layers;
+    private volatile List<Slot> layers;
     private final Map<String, ArrayDeque<Message>> mailbox = new HashMap<>();
     private Slot current;
 
     GuiVMImpl(GuiRegistryImpl owner) { this.owner = owner; }
+
+    @Override public UUID getKey() { return key; }
 
     private boolean isOpen() { return !closed && owner.isOpen(); }
 
@@ -36,10 +41,18 @@ final class GuiVMImpl implements GuiVM, AutoCloseable {
         if (!isOpen()) throw new IllegalStateException("界面已关闭");
     }
 
-    void attach(List<RenderLayer> created) {
+    void attach(SequencedMap<String, RenderLayer> created) {
         requireOpen();
         if (layers != null) throw new IllegalStateException("界面已完成创建");
-        layers = created.stream().map(Slot::new).toList();
+        layers = created.entrySet().stream().map(entry -> new Slot(entry.getKey(), entry.getValue())).toList();
+    }
+
+    /** 只查已完整装配的界面，未完成、已关闭及其他客户端生命周期的界面不可见。 */
+    RenderLayer findLayer(GuiRegistryImpl registry, String key) {
+        var attached = layers;
+        if (owner != registry || attached == null || !isOpen()) return null;
+        for (var slot : attached) if (slot.key.equals(key)) return slot.layer;
+        return null;
     }
 
     private List<Slot> layers() {
@@ -127,12 +140,16 @@ final class GuiVMImpl implements GuiVM, AutoCloseable {
 
     /** 每层持有本界面邮箱的独立视图，发件人由当前绘制位置确定。 */
     private final class Slot implements MailFrame {
+        private final String key;
         private final RenderLayer layer;
         private final Set<String> sent = new HashSet<>();
         private final LuaFunction sender = senderFor(new WeakReference<>(this));
         private ArrayDeque<Pending> pending;
 
-        Slot(RenderLayer layer) { this.layer = layer; }
+        Slot(String key, RenderLayer layer) {
+            this.key = key;
+            this.layer = layer;
+        }
 
         @Override public LuaFunction getSender() {
             requireCurrent();

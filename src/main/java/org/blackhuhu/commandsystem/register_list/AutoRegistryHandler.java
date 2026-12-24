@@ -35,5 +35,6 @@ public final class AutoRegistryHandler {
         AutoRegistry.registerVersionedHandler(RegisterBackend.class, BackendMethodRegister::onScan,
                 Map.of(RegisterCommand.class, BackendMethodRegister::onMembers));
         AutoRegistry.registerVersionedHandler(RegisterRenderLayer.class, GuiMethodRegister::onScan);
+        HtmlMethodRegister.registerAll();
     }
 }

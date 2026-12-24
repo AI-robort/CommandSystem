@@ -1,5 +1,7 @@
 package org.blackhuhu.commandsystem.database;
 
+import org.blackhuhu.commandsystem.api.subsystem.html.file.FileNode;
+import org.blackhuhu.commandsystem.api.subsystem.html.file.FileRoot;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebHandle;
@@ -25,6 +27,9 @@ final class FileWebScenario {
     private DataHandle main, another, other, unrelated, resource, counted, countedOther;
     private FileWebHandle original, originalResource, peerView;
     private FileWebImport oldNode;
+    private DataHandle page;
+    private FileRoot oldPage, otherPage;
+    private FileNode oldItem;
     private CompletableFuture<Void> work;
     private int step;
     private long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
@@ -119,6 +124,7 @@ final class FileWebScenario {
                 """);
         write("conflict.html", "<import path='style.css' as='bad'/><import path='single.lua' as='bad'/>");
         write("style.css", ".ok { color: green; }");
+        HtmlFileScenario.prepare(DIR);
         write("one.json", "{\"import\":{\"counter\":\"value.webprobe\",\"alias\":\"./value.webprobe\"}}");
         write("two.json", "{\"import\":\"value.webprobe\"}");
         write("value.webprobe", "v1");
@@ -127,6 +133,7 @@ final class FileWebScenario {
             check(issue.apply("file_web", request(path)).getBridges().isEmpty(), "签发非法路径 " + path);
         }
         main = open("web-check/main.lua");
+        page = open("web-check/index.html");
         another = open(peer, "command_system:web-check/./main.lua");
         other = open(peer, "web-check/other.lua");
         unrelated = open("web-check/single.lua");
@@ -180,6 +187,16 @@ final class FileWebScenario {
         check(loop.getNickname("next").orElseThrow().children().getFirst() == loop && loop.parents().size() == 1,
                 "循环引用丢失");
         var html = read(open("web-check/test.html")).join().root();
+        check(html instanceof FileRoot file && file.getRoots().isEmpty(), "纯导入 HTML 应保留空模板");
+        oldPage = HtmlFileScenario.verify(read(page).join());
+        oldItem = oldPage.getRoots().getFirst().children().getFirst();
+        otherPage = (FileRoot) read(open(peer, "web-check/index.html")).join().root();
+        check(otherPage != oldPage && otherPage.getRoots().getFirst().getRoot() == otherPage, "跨授权复用了文件视图");
+        error(open("web-check/broken-block.html"), "INVALID_IMPORT");
+        error(open("web-check/broken-style.html"), "INVALID_IMPORT");
+        error(open("web-check/bad-path.html"), "INVALID_PATH");
+        error(open("web-check/css-escape.html"), "INVALID_PATH");
+        error(open("web-check/bad-alias.html"), "DUPLICATE_ALIAS");
         var style = html.getNickname("style").orElseThrow();
         check(html.children().size() == 2 && style.children().isEmpty()
                 && html.getNickname("another").orElseThrow() == style && html.getNickname("third").orElseThrow() == style
@@ -216,7 +233,8 @@ final class FileWebScenario {
                 write("value.webprobe", "v2");
             }
             case 2 -> {
-                if (!dirty(main) || !dirty(another) || !dirty(other) || !dirty(counted) || !dirty(countedOther)) return false;
+                if (!dirty(main) || !dirty(another) || !dirty(other) || !dirty(counted) || !dirty(countedOther)
+                        || !dirty(page)) return false;
                 check(!dirty(unrelated) && !dirty(resource), "无关根被置脏");
                 work = CompletableFuture.runAsync(() -> {
                     var left = read(counted);
@@ -225,6 +243,10 @@ final class FileWebScenario {
                     peerView = right.join();
                     verifyCounter(peerView, 2);
                     var current = read(main).join();
+                    var updated = (FileRoot) read(page).join().root();
+                    check(text(updated.getScripts().getLast().imports().get("inner").data(), "content").equals("return 2")
+                            && text(oldPage.getScripts().getLast().imports().get("inner").data(), "content").equals("return 1")
+                            && !dirty(page), "HTML 脚本依赖刷新影响旧快照");
                     check(!dirty(main) && dirty(another) && dirty(other), "读取一个句柄影响其他句柄的脏状态");
                     check(text(current.get("common.lua").orElseThrow(), "content").equals("return 2")
                             && text(oldNode.data(), "content").equals("return 1"), "新旧版本混合");
@@ -232,19 +254,52 @@ final class FileWebScenario {
                     read(other).join();
                 }, Thread::startVirtualThread);
             }
-            case 3 -> write("main.lua", "import single.lua as only");
-            case 4 -> {
-                if (!dirty(main) || !dirty(another)) return false;
-                work = read(main).thenAccept(g -> check(g.node("common.lua").isEmpty()
-                        && g.root().getNickname("only").isPresent(), "未移除旧依赖"));
+            case 3 -> {
+                write("main.lua", "import single.lua as only");
+                write("outer.css", ".new { color: blue; }");
             }
-            case 5 -> Files.delete(DIR.resolve("common.lua"));
+            case 4 -> {
+                if (!dirty(main) || !dirty(another) || !dirty(page)) return false;
+                work = read(main).thenCombine(read(page), (g, web) -> {
+                    check(g.node("common.lua").isEmpty() && g.root().getNickname("only").isPresent(), "未移除旧依赖");
+                    var style = ((FileRoot) web.root()).getStyles().getFirst();
+                    check(style.source().contains(".new") && style.imports().isEmpty()
+                            && oldPage.getStyles().getFirst().source().contains(".old"), "HTML 样式重载失败");
+                    return null;
+                });
+            }
+            case 5 -> write("lib/panel.html", "<lua>broken");
             case 6 -> {
+                if (!dirty(page)) return false;
+                check(!dirty(main) && !dirty(other), "修改子页面污染独立脚本");
+                work = CompletableFuture.runAsync(() -> {
+                    error(page, "INVALID_IMPORT");
+                    check(oldItem.getImport().orElseThrow().getRoots().getFirst().getImport().orElseThrow() == oldPage,
+                            "失败刷新破坏了已发布的文件环");
+                }, Thread::startVirtualThread);
+            }
+            case 7 -> {
+                write("lib/panel.html", "\uFEFF<style src='../style.css'/><lua src='../single.lua' as='external'/>"
+                        + "<template><text text='recovered'/></template>");
+                work = read(page).thenAccept(web -> {
+                    var root = (FileRoot) web.root();
+                    var panel = root.getRoots().getFirst().children().getFirst().getImport().orElseThrow();
+                    check(root.parents().isEmpty() && panel.getNickname("owner").isEmpty()
+                            && panel.getRoots().size() == 1 && panel.getRoots().getFirst().getAttributes()
+                            .get("text").equals("recovered"), "子页面恢复后未切换模板或旧引用仍存在");
+                    check(panel.getStyles().getFirst().origin() == web.node("style.css").orElseThrow()
+                            && panel.getScripts().getFirst().origin() == panel.getNickname("external").orElseThrow()
+                            && panel.getScripts().getFirst().source().equals("return 9")
+                            && !dirty(page), "嵌入 src 未相对声明文件解析或恢复后仍脏");
+                });
+            }
+            case 8 -> Files.delete(DIR.resolve("common.lua"));
+            case 9 -> {
                 if (!dirty(other)) return false;
                 check(!dirty(main) && !dirty(unrelated), "已删除的引用继续通知");
                 work = CompletableFuture.runAsync(() -> error(other, "FILE_NOT_FOUND"), Thread::startVirtualThread);
             }
-            case 7 -> {
+            case 10 -> {
                 write("common.lua", "return 3");
                 // 文件重建通知可能恰好在解析期间到达，只对这次未交付的读取沿原授权重读一次。
                 work = other.get("read", null).thenCompose(answer ->
@@ -253,8 +308,8 @@ final class FileWebScenario {
                         .thenAccept(g -> check(text(g.get("common.lua").orElseThrow(), "content").equals("return 3")
                                 && !dirty(other), "依赖恢复失败")).toCompletableFuture().orTimeout(10, TimeUnit.SECONDS);
             }
-            case 8, 10 -> { return true; }
-            case 9 -> check(!dirty(resource) && !dirty(main) && !dirty(unrelated), "资源重载污染了本地根");
+            case 11, 13 -> { return true; }
+            case 12 -> check(!dirty(resource) && !dirty(main) && !dirty(unrelated), "资源重载污染了本地根");
             default -> throw new AssertionError(step);
         }
         step++;
@@ -263,7 +318,7 @@ final class FileWebScenario {
     }
 
     void afterReload() {
-        check(step == 8 && dirty(resource), "未收到资源重载");
+        check(step == 11 && dirty(resource), "未收到资源重载");
         work = CompletableFuture.runAsync(() -> {
             var graph = read(resource).join();
             check(text(graph.root().data(), "starter").startsWith("test:build-request:")
@@ -279,7 +334,7 @@ final class FileWebScenario {
             check(lib.path().equals("../shared.lua") && within.node(lib.path()).orElseThrow() == lib
                     && text(lib.data(), "content").equals("return 12"), "包内上级引用无法回查");
         }, Thread::startVirtualThread);
-        step = 9;
+        step = 12;
     }
 
     CompletableFuture<Void> disconnectDuringLoad(Runnable disconnect, Executor server) throws IOException {
@@ -307,7 +362,12 @@ final class FileWebScenario {
         catch (IllegalStateException expected) { }
         try { oldNode.getNickname("any"); throw new AssertionError("旧节点仍可读"); }
         catch (IllegalStateException expected) { }
+        try { oldPage.getStyles(); throw new AssertionError("失效授权仍可访问 HTML 嵌入"); }
+        catch (IllegalStateException expected) { }
+        try { oldItem.getImport(); throw new AssertionError("失效授权仍可访问模板节点"); }
+        catch (IllegalStateException expected) { }
         if (!client) {
+            check(otherPage.getRoots().getFirst().children().getFirst().getImport().isPresent(), "另一个账号的 HTML 授权失效");
             verifyCounter(peerView, 2);
             check(!dirty(countedOther), "一个玩家退出使另一个账号的桥失效");
         }

@@ -1,8 +1,11 @@
 package org.blackhuhu.commandsystem.database.file_web;
 
+import org.blackhuhu.commandsystem.api.database.file.FileWebDocumentParser;
+import org.blackhuhu.commandsystem.api.database.file.FileWebParser;
 import org.blackhuhu.commandsystem.api.database.file.FileWebParser.Import;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 
+import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -16,26 +19,29 @@ final class WebGraph extends WebGraphCache.Version {
     static final class File extends WebGraphCache.Version {
         final DataObject data;
         final List<Import> declarations;
+        final FileWebDocumentParser.Document document;
 
-        File(WebPath path, WebGraphCache.Signal signal, DataObject data, List<Import> declarations) {
+        File(WebPath path, WebGraphCache.Signal signal, DataObject data, FileWebParser parser) throws IOException {
             super(path, signal);
+            document = parser instanceof FileWebDocumentParser typed ? typed.parseDocument(data) : null;
+            declarations = List.copyOf(document == null ? parser.parse(data) : document.imports());
             this.data = data.copy();
-            this.declarations = List.copyOf(declarations);
         }
     }
 
     record Node(File file, List<String> imports, List<WebPath> parents, List<WebPath> children,
-                Map<String, WebPath> nicknames) {}
+                Map<String, WebPath> nicknames, Map<String, WebPath> references) {}
 
     private static final class Draft {
         File file;
         final LinkedHashSet<WebPath> parents = new LinkedHashSet<>();
         final LinkedHashSet<WebPath> children = new LinkedHashSet<>();
         final Map<String, WebPath> names = new LinkedHashMap<>();
+        final Map<String, WebPath> references = new LinkedHashMap<>();
 
         Node freeze() {
             return new Node(file, file.declarations.stream().map(Import::path).toList(),
-                    List.copyOf(parents), List.copyOf(children), Map.copyOf(names));
+                    List.copyOf(parents), List.copyOf(children), Map.copyOf(names), Map.copyOf(references));
         }
     }
 
@@ -66,6 +72,7 @@ final class WebGraph extends WebGraphCache.Version {
                 }
                 current.children.add(target);
                 child.parents.add(path);
+                if (current.file.document != null) current.references.put(ref.path(), target);
                 if (!ref.nickname().isEmpty()) {
                     var old = current.names.putIfAbsent(ref.nickname(), target);
                     if (old != null && !old.equals(target)) throw new WebGraphCache.Failure("DUPLICATE_ALIAS");

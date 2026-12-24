@@ -109,7 +109,7 @@ public final class FileWebStorage implements DataStorage {
                 });
                 // 等待同一任务的各个账号仍需分别复核来源，不沿用首个请求的权限。
                 for (var path : graph.nodes.keySet()) {
-                    if (!(grant.apply(path).getBridges().get("read") instanceof GuardedBridge bridge)
+                    if (!(grant.apply(path).getBridges().get("read") instanceof GuardedBridge<?> bridge)
                             || !bridge.authorized()) return IssuedHandle.error("FORBIDDEN");
                 }
                 request.subscribe(graph, dirty, access);
@@ -144,7 +144,7 @@ public final class FileWebStorage implements DataStorage {
         var data = source.get("read", null).toCompletableFuture().join();
         if (IssuedHandle.failed(data)) throw new WebGraphCache.Failure(data.get("errorCode").orElseThrow().toJava(String.class));
         try {
-            return new WebGraph.File(path, signal, data, parser.parse(data));
+            return new WebGraph.File(path, signal, data, parser);
         } catch (IOException | IllegalArgumentException invalid) {
             throw new WebGraphCache.Failure("INVALID_IMPORT");
         }

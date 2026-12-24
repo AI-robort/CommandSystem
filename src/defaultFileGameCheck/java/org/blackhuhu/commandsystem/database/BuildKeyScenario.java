@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.database;
 
+import org.blackhuhu.commandsystem.api.subsystem.html.file.FileRoot;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
@@ -80,7 +81,10 @@ final class BuildKeyScenario {
         if (client) {
             selector = open("selector");
             var root = node(selector);
-            check(root.getNickname("main").orElseThrow().children().getFirst().path().equals("packs.css"), "选择页缺少依赖");
+            var main = (FileRoot) root.getNickname("main").orElseThrow();
+            check(main.getStyles().getFirst().origin() == main.children().getFirst()
+                    && main.getStyles().getFirst().origin().path().equals("packs.css")
+                    && main.getRoots().getFirst().children().size() == 2, "选择页缺少样式或模板");
         }
         var injected = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("key", "starter", "side", "server"));
         check(issue.apply("get_build", injected).getBridges().isEmpty(), "允许指定端别");
@@ -111,6 +115,9 @@ final class BuildKeyScenario {
             error(open("broken"), "FILE_NOT_FOUND");
             error(open("malformed"), "INVALID_REFERENCE");
             error(open("unknown"), "UNKNOWN_HANDLE");
+            var page = read(open("html_entry")).get("root").orElseThrow().toJava(FileRoot.class);
+            check(page.getRoots().getFirst().children().getFirst().getImport().orElseThrow()
+                    == page.getNickname("Panel").orElseThrow(), "get_build 未直接交付 HTML 文件根");
             if (client) {
                 check(text(node(selector).data(), "value").equals("moved") && !dirty(selector), "未读取移动后的选择页");
                 oldSource = issue.apply("command_system", new org.blackhuhu.commandsystem.util.data_object.DataObject(

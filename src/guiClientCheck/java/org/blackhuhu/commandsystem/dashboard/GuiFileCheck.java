@@ -22,6 +22,7 @@ import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.HtmlRef;
 import org.blackhuhu.commandsystem.database.ClientManager;
 import org.lwjgl.glfw.GLFW;
 
@@ -50,6 +51,9 @@ public final class GuiFileCheck {
     private static KeyMapping key;
     private static GuiFileScreen screen;
     private static DataHandle observer;
+    private static DataHandle beforeLogin;
+    private static CompletableFuture<DataObject> opening;
+    private static HtmlRef oldPage;
     private static BooleanSupplier dirty;
     private static CompletableFuture<DataObject> read;
     private static CompletableFuture<Void> reload;
@@ -90,6 +94,15 @@ public final class GuiFileCheck {
             switch (step) {
                 case 0 -> {
                     if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
+                    if (beforeLogin == null) {
+                        var input = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("build", "selector"));
+                        beforeLogin = ClientManager.getInstance().call("html_instance", input);
+                        opening = beforeLogin.get("read", null).toCompletableFuture();
+                        return;
+                    }
+                    if (!opening.isDone()) return;
+                    oldPage = opening.join().get("ref").orElseThrow().toJava(HtmlRef.class);
+                    check(!oldPage.isClosed(), "从 build 清单取得了失效的页面");
                     step++;
                     var rules = new GameRules();
                     rules.getRule(GameRules.RULE_SPAWN_CHUNK_RADIUS).set(0, null);
@@ -101,6 +114,11 @@ public final class GuiFileCheck {
                 }
                 case 1 -> {
                     if (game.player == null || game.screen != null || game.getOverlay() != null) return;
+                    check(oldPage.isClosed() && oldPage.getView().isEmpty(), "登录后旧账号 HTML 页面仍有效");
+                    var rejection = beforeLogin.get("read", null).toCompletableFuture().join();
+                    check(rejection.get("errorCode").orElseThrow().toJava(String.class).equals("REAPPLY"),
+                            "旧账号句柄可以跨登录创建页面");
+                    log("html_instance resolved selector via layers, login invalidated the previous page and handle");
                     key = Arrays.stream(game.options.keyMappings)
                             .filter(mapping -> mapping.getName().equals("key.commandsystem.gui_file"))
                             .findFirst().orElseThrow();

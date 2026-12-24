@@ -13,6 +13,7 @@ import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.GuiRegistry;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.RenderFrame;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.RenderLayer;
+import org.blackhuhu.commandsystem.subsystem.html.HtmlRegistryImpl;
 import org.blackhuhu.commandsystem.util.data_object.DataObject;
 
 import java.io.IOException;
@@ -43,12 +44,14 @@ public final class GuiClientCheck {
         final GuiRegistry registry = GuiRegistryImpl.getInstance();
         final GuiProbe first = new GuiProbe("left", "right");
         final GuiProbe second = new GuiProbe("right", "left");
+        final HtmlProbe html;
+        final HtmlPageScenario pages;
         final CompletableFuture<Void> wrongThread;
         CompletableFuture<Void> mail;
         Throwable failure;
         int frames;
 
-        CheckScreen() {
+        CheckScreen() throws IOException {
             super(Component.literal("GuiVM check"));
             var data = new DataObject();
             check(registry == GuiRegistryImpl.getInstance(), "客户端注册表应为单例");
@@ -66,17 +69,23 @@ public final class GuiClientCheck {
             first.build(registry);
             second.build(registry);
             check(GuiProbe.factories == 3 && GuiProbe.layers == 6, "工厂未共享或层被重复使用");
+            html = new HtmlProbe(registry);
+            pages = new HtmlPageScenario(registry);
         }
 
         @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-            if (failure != null || frames >= 3) return;
+            if (failure != null || pages.done()) return;
             try {
                 if (mail != null && !mail.isDone()) return;
                 if (mail != null) mail.join();
                 var frame = new Frame(graphics, mouseX, mouseY, partialTick);
                 check(frame.getScreenWidth() == width && frame.getScreenHeight() == height, "屏幕坐标不一致");
-                first.draw(frame);
-                second.draw(frame);
+                if (frames < 3) {
+                    first.draw(frame);
+                    second.draw(frame);
+                }
+                html.draw(frame);
+                pages.draw(frame);
                 if (frames == 0) mail = GuiProbe.sendFromLua(first, second);
                 frames++;
             } catch (Throwable error) {
@@ -90,7 +99,8 @@ public final class GuiClientCheck {
         if (REPORT == null || done) return;
         var game = Minecraft.getInstance();
         try {
-            check(System.nanoTime() - START < TimeUnit.SECONDS.toNanos(100), "等待客户端绘制超时");
+            check(System.nanoTime() - START < TimeUnit.SECONDS.toNanos(100),
+                    "等待客户端绘制超时 " + (screen == null ? "title" : screen.pages.status()));
             if (screen == null) {
                 if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
                 screen = new CheckScreen();
@@ -98,21 +108,27 @@ public final class GuiClientCheck {
                 return;
             }
             if (screen.failure != null) throw screen.failure;
-            if (screen.frames < 3 || !screen.wrongThread.isDone()) return;
+            if (screen.frames < 3 || !screen.wrongThread.isDone() || !screen.pages.done()) return;
             screen.wrongThread.join();
             check(GuiProbe.factories == 3 && GuiProbe.layers == 6, "绘制时重新创建了工厂或层");
             GuiProbe.checkRollback(screen.registry);
             GuiProbe.checkRetry(screen.registry);
             screen.first.checkClosed();
             screen.second.checkClosed();
+            screen.html.close();
             done = true;
             game.stop();
             expect(IllegalStateException.class, GuiRegistryImpl::getInstance);
+            expect(IllegalStateException.class, HtmlRegistryImpl::getInstance);
             expect(IllegalStateException.class, () -> screen.registry.create(List.of(), new DataObject()));
             report("FML versions 1.10 over 1.9, manual registration, duplicate/blank/unknown keys, render thread checked\n"
-                    + "Two VMs, 3 factories and 6 distinct layers reused over " + screen.frames + " Screen frames\n"
+                    + "Two VMs, 3 factories and 6 distinct layers reused over 3 Screen frames\n"
                     + "Stable order, mail before render, same-frame up, next-frame down, expiry, FIFO and top-only input\n"
                     + "Two Lua Refs sent async mail through a shared import, isolated UI delivery, copy, invalid arguments and closed senders verified\n"
+                    + "HTML four independent tables, versioned metadata, phase/order/key sorting, lazy factories, "
+                    + "exact layer lookup, rollback and isolated pages over "
+                    + screen.frames + " frames verified\n"
+                    + screen.pages.status() + "\n"
                     + "Incomplete VM blocked, reverse rollback, lazy factory retry, reuse and shutdown verified\nPASS");
         } catch (Throwable failure) {
             done = true;

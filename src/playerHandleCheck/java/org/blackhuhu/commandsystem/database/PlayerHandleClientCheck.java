@@ -136,6 +136,7 @@ public final class PlayerHandleClientCheck {
                     if (!files.tick()) return;
                     log("Resource pack override reloaded, other side key hidden, request path preserved, user edit kept, CSS recovered");
                     log("file_web/read: aliases, cycles, scoped parents, shared refresh, removal, recovery and resource reload verified");
+                    log("HTML FileRoot via file_web/get_build: templates, cyclic imports, CSS and Lua embedding and refresh verified");
                     log("Nested pack isolation, in-pack parent paths and custom in-memory resource parser verified");
                     log("get_build/read: client key isolation, direct root node, raw file, player identity, reload and dirty propagation");
                     var id = game.player.getUUID();
