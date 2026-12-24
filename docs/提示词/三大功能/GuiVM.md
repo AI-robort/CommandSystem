@@ -61,7 +61,37 @@ var ref = HtmlRegistryImpl.getInstance().getRef(gui).orElseThrow();
 3. 父节点分配宽度，子节点通过 `minHeight` 报告所需高度。同一节点各绘制项取最大值。默认按文档顺序纵向排列，排布扩展可在子节点前后调整候选几何。仅改色且测量高度与排布依赖未变时复用几何。
 4. 在渲染线程的帧间同时发布节点树、裁剪范围和命中结果。编译失败可用 `getLastError()` 查看原因。旧画面继续工作，过期候选及其独占资源被丢弃。操作使用数据里的 GUI 坐标 `x`、`y`，缺失时沿用最近一次鼠标位置，未消费的操作只沿父链传递。
 
-外部参数和局部字段可用 `{{title}}`、`{{player.name}}` 插入属性。已登记 CSS 的简单字段绑定也可读取同名外部路径。普通节点只执行已注册扩展交付的函数，内置文本、背景等绘制方法留待单独注册。验证入口见[隔离客户端场景](../../../src/guiClientCheck/java/org/blackhuhu/commandsystem/gui_vm/HtmlPageScenario.java)。
+外部参数和局部字段可用 `{{title}}`、`{{player.name}}` 插入属性。已登记 CSS 的简单字段绑定也可读取同名外部路径。验证入口见[隔离客户端场景](../../../src/guiClientCheck/java/org/blackhuhu/commandsystem/gui_vm/HtmlPageScenario.java)。
+
+### HTML 预览
+
+进入世界后按 **H** 打开 [HTML 预览屏](../../../src/main/java/org/blackhuhu/commandsystem/dashboard/HtmlPreviewScreen.java)，按 **Esc** 关闭。按键可在游戏控制设置中修改。开发环境入口为 `run/config/command_system/custom_gui_setting/packs.html`。通过 `html.path` 直接读取入口和它导入的样式。保存文件后沿用同一页面热更新，失败时保留最近成功的画面。**G** 仍然打开独立的 JSON 文本测试页。
+
+[组件工厂](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/builtin/Elements.java)按标签分别选版。`div` 默认纵向排列，`row` 和 `col` 分别提供横向和纵向的默认样式。`text` 按父节点分配的内容宽度测量并绘制文字。模板内的非空文本也会生成文字节点。
+
+```html
+<template>
+  <row padding="12px" gap="8px" background-color="#152633" color="#e6f5ff">
+    <text width="64px" text="HTML"/>
+    <col gap="4px">
+      <text font-size="15px" text="组件预览"/>
+      <text text="窗口变窄后，这一行会自动换行。"/>
+    </col>
+  </row>
+</template>
+```
+
+| [内置 CSS 属性](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/builtin/Styles.java) | 取值和用途 |
+|---|---|
+| `display`、`direction` | `block` 默认纵向，`flex` 默认横向。`row`、`column` 指定流向。`none` 隐藏整棵子树且不占间距 |
+| `width`、`height`、`min-width`、`max-width`、`min-height`、`max-height` | 非负数字、`px`、百分比和 `auto`。尺寸包含内边距和边框。父高度未定时，百分比高度按自动高度处理 |
+| `margin`、`padding`、`gap` | 前两项接受一至四个值，也可以分别写 `-top`、`-right`、`-bottom`、`-left`。`gap` 只放在可见子项之间 |
+| `justify-content`、`align-items` | 主轴和交叉轴均支持 `start`、`center`、`end`。主轴另有 `space-between`、`space-around`、`space-evenly`。横排可用 `stretch` 拉齐自动高度的子项 |
+| `background-color`、`background`、`border-color`、`border-width` | 两个背景键共用一个填充位置。颜色支持常用色名、CSS 十六进制、`rgb()`、`rgba()` 和 `0xAARRGGBB`。有边框颜色时默认宽度为 1 |
+| `text`、`color`、`font-size`、`line-height`、`text-shadow` | 文字内容、继承的颜色与字号、行高和布尔阴影。字号和行高用 GUI 像素，默认行高随字号变化 |
+| `text-align`、`white-space`、`text-overflow` | 左中右对齐。空白处理支持 `normal`、`nowrap`、`pre`、`pre-wrap`。文字溢出支持 `clip`、`ellipsis`、`scroll` |
+
+[排布](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/BoxLayout.java)先执行 `html.box`，计算可用内容区。横排扣除固定宽度、边距和间距，再按各项的最小和最大宽度分配剩余像素。原版字体的[断行结果](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/builtin/TextPaint.java)供测量和绘制共用。子项完成后，`html.flow` 汇总高度并对齐。背景与边框覆盖完整外框，文字和子节点共用内容区的偏移和裁剪。
 
 ### 虚拟节点的 Lua 嵌入和触发
 

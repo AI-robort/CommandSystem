@@ -23,6 +23,9 @@ class PageNode extends NodeData implements VirtualNode {
     final CompiledNode compiled;
     final PageNode parent;
     final int measured;
+    final RenderArea window;
+    final RenderArea content;
+    final RenderArea contentClip;
     private final RenderArea area;
     private final RenderArea screen;
     private final RenderArea visible;
@@ -34,11 +37,20 @@ class PageNode extends NodeData implements VirtualNode {
         this.parent = parent;
         measured = box.measured;
         area = box.getArea();
-        screen = parent == null ? area : new RenderArea(Math.addExact(parent.screen.x(), area.x()),
-                Math.addExact(parent.screen.y(), area.y()), area.w(), area.h());
+        screen = parent == null ? area : translate(area, parent.content);
+        window = box.window();
+        content = translate(window, screen);
         visible = intersect(screen, clip);
+        contentClip = intersect(content, visible);
         order.add(this);
-        children = box.children.stream().<VirtualNode>map(child -> new PageNode(child, this, visible, order)).toList();
+        children = box.children.stream().<VirtualNode>map(child -> new PageNode(child, this, contentClip, order)).toList();
+    }
+
+    private static RenderArea translate(RenderArea local, RenderArea origin) {
+        int x = Math.addExact(origin.x(), local.x()), y = Math.addExact(origin.y(), local.y());
+        Math.addExact(x, local.w());
+        Math.addExact(y, local.h());
+        return new RenderArea(x, y, local.w(), local.h());
     }
 
     private static RenderArea intersect(RenderArea area, RenderArea clip) {
@@ -55,6 +67,9 @@ class PageNode extends NodeData implements VirtualNode {
         measured = source.measured;
         area = source.area;
         screen = source.screen;
+        window = source.window;
+        content = source.content;
+        contentClip = source.contentClip;
         visible = source.visible;
         children = source.children;
     }

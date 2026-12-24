@@ -62,10 +62,16 @@ public final class GuiFileCheck {
     private static String shown;
     private static long malformedAt;
     private static Throwable problem;
+    private static HtmlPreviewCheck html;
 
     /** 仍由游戏驱动 Screen 渲染，记录真实居中绘制调用并转交给原版绘图方法。 */
     @SubscribeEvent
     public static void render(ScreenEvent.Render.Pre event) {
+        if (html != null && event.getScreen() instanceof HtmlPreviewScreen page) {
+            try { html.render(page, event); }
+            catch (Throwable failure) { problem = failure; }
+            return;
+        }
         if (REPORT == null || !(event.getScreen() instanceof GuiFileScreen page) || step < 0) return;
         event.setCanceled(true);
         try {
@@ -207,6 +213,12 @@ public final class GuiFileCheck {
                     if (!(game.screen instanceof GuiFileScreen page) || !FIXED.equals(shown)) return;
                     check(page != screen, "重新打开时未创建新界面");
                     log("Esc closed, G reopened with edited content. Centered draws = " + frames);
+                    check(page.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0), "关闭 G 预览失败");
+                    html = new HtmlPreviewCheck();
+                    step++;
+                }
+                case 14 -> {
+                    if (!html.tick(game)) return;
                     step = -1;
                     game.stop();
                     log("PASS");
@@ -238,7 +250,7 @@ public final class GuiFileCheck {
         if (!ok) throw new AssertionError(reason);
     }
 
-    private static void log(String line) {
+    static void log(String line) {
         try {
             Files.writeString(Path.of(REPORT), line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException error) {

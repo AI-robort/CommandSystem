@@ -51,10 +51,14 @@ public final class CommandSystemFiles implements FileModule, Config {
 
     @RegisterDataBridge
     private CompletionStage<DataObject> read(DataTable table, DataObject data, DirtyMarkTransfer dirty) {
-        String name = request(data);
+        return readFile(builds, resolve(request(data)), dirty);
+    }
+
+    static CompletionStage<DataObject> readFile(BuildReaderImpl builds, Optional<File> resolved, DirtyMarkTransfer dirty) {
         var sources = builds.sources();
         if (sources == null) return IssuedHandle.failure("BUILD_UNAVAILABLE");
-        if (resolve(name).isEmpty()) return IssuedHandle.failure("INVALID_PATH");
+        if (resolved.isEmpty()) return IssuedHandle.failure("INVALID_PATH");
+        String name = resolved.get().getPath().replace('\\', '/');
         return CompletableFuture.supplyAsync(() -> {
             try {
                 var file = BuildFiles.checkedFile(sources.root(), name);
@@ -78,7 +82,14 @@ public final class CommandSystemFiles implements FileModule, Config {
             String path = request(input);
             if ("build.json".equals(path)) return DefaultBuild.manifestHandle(table);
             if (!BuildFiles.publicFile(path)) return table.handle(Map.of());
-            var module = table.bridges(FileModuleRegister.ROOT, DataStorage.class).child(KEY, CommandSystemFiles.class);
+            var root = table.bridges(FileModuleRegister.ROOT, DataStorage.class);
+            if (path.startsWith(GuiSettingFiles.KEY + "/") && table.fileRegistry().has(GuiSettingFiles.KEY)) {
+                String relative = path.substring(GuiSettingFiles.KEY.length() + 1);
+                var directory = root.child(GuiSettingFiles.KEY, GuiSettingFiles.class);
+                return table.handle(Map.of("read", directory.watch((files, view, mark) ->
+                        files.read(relative, mark), () -> true)));
+            }
+            var module = root.child(KEY, CommandSystemFiles.class);
             return table.handle(Map.of("read", module.watch((files, view, mark) ->
                     files.read(view, input, mark), () -> true)));
         }

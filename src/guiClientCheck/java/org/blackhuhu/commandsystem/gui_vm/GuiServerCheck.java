@@ -21,6 +21,8 @@ public final class GuiServerCheck {
     @GameTest(template = "village/plains/houses/plains_small_house_1")
     public static void clientOnly(GameTestHelper test) {
         test.assertTrue(AutoRegistry.isReady(), "自动注册没有完成");
+        test.assertTrue(!ServerAccountManager.getInstance().getRegistry().fileRegistry().has("custom_gui_setting"),
+                "服务端加载了客户端的 HTML 目录模块");
         var input = new DataObject(java.util.Map.of("path", "example.html"));
         var handle = ServerAccountManager.getInstance().call(new CallIdentity.SystemIdentity() {}, "html_instance", input);
         test.assertTrue(handle.getBridges().isEmpty() && "UNKNOWN_HANDLE".equals(

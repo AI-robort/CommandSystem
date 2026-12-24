@@ -48,7 +48,7 @@ public final class CssWebParser implements FileWebParser {
         for (String part : statements(source, null)) {
             int colon = part.indexOf(':');
             if (colon < 1 || part.substring(colon + 1).isBlank()) throw new IOException("无效的内联样式 " + part);
-            result.put(part.substring(0, colon).strip().toLowerCase(Locale.ROOT), part.substring(colon + 1).strip());
+            result.putLast(part.substring(0, colon).strip().toLowerCase(Locale.ROOT), part.substring(colon + 1).strip());
         }
         return result;
     }

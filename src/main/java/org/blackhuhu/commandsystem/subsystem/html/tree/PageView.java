@@ -1,9 +1,11 @@
 package org.blackhuhu.commandsystem.subsystem.html.tree;
 
+import net.minecraft.locale.Language;
 import org.blackhuhu.commandsystem.api.subsystem.html.render.RenderArea;
 import org.blackhuhu.commandsystem.api.subsystem.html.render.VirtualNode;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.RenderFrame;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.HtmlRef;
+import org.blackhuhu.commandsystem.subsystem.html.builtin.BoxPaint;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -15,6 +17,7 @@ import java.util.Set;
 
 /** 正序绘制和反序命中只读同一批节点，不在绘制时重新取文件、匹配样式或查注册表。 */
 final class PageView implements HtmlRef.View {
+    final Language language = Language.getInstance();
     final RenderArea viewport;
     final List<PageNode> paint;
     final Map<Long, PageNode> byId;
@@ -56,11 +59,22 @@ final class PageView implements HtmlRef.View {
         for (var node : paint) {
             var clip = node.getVisibleArea();
             if (clip.w() == 0 || clip.h() == 0 || node.getRenderMethods().isEmpty()) continue;
-            graphics.enableScissor(clip.x(), clip.y(), clip.x() + clip.w(), clip.y() + clip.h());
+            RenderArea active = null;
             try {
-                for (var function : node.getRenderMethods()) function.render(frame, node, node.getScreenArea());
+                for (var function : node.getRenderMethods()) {
+                    boolean box = function instanceof BoxPaint;
+                    var bounds = box ? clip : node.contentClip;
+                    if (bounds.w() == 0 || bounds.h() == 0) continue;
+                    if (!bounds.equals(active)) {
+                        if (active != null) graphics.disableScissor();
+                        active = null;
+                        graphics.enableScissor(bounds.x(), bounds.y(), bounds.x() + bounds.w(), bounds.y() + bounds.h());
+                        active = bounds;
+                    }
+                    function.render(frame, node, box ? node.getScreenArea() : node.content);
+                }
             } finally {
-                graphics.disableScissor();
+                if (active != null) graphics.disableScissor();
             }
         }
     }

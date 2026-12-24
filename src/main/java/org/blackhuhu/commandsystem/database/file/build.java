@@ -9,6 +9,8 @@ import java.nio.file.Path;
 public enum build {
     ROOT("command_system"),
     CONTROL_PACK("custom"),
+    /** 客户端界面清单、页面与样式的目录。 */
+    GUI_SETTING(GuiSettingFiles.KEY),
     /** 两端静态烘焙共用的固定目录，不附加逻辑端或账号目录。 */
     BAKE("cache"),
     /** 交给主世界 DimensionDataStorage 的键，文件名和写入时机由 Minecraft 管理。 */

@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.subsystem.html.tree;
 
+import net.minecraft.locale.Language;
 import org.blackhuhu.commandsystem.api.subsystem.html.HtmlRegistry;
 import org.blackhuhu.commandsystem.api.subsystem.html.file.FileNode;
 import org.blackhuhu.commandsystem.api.subsystem.html.render.RenderArea;
@@ -15,6 +16,7 @@ final class LayoutFrame {
     final RenderArea viewport;
     private final List<Box> roots;
     private final List<Box> order = new ArrayList<>();
+    private boolean sameFont;
 
     LayoutFrame(HtmlRegistry registry, int width, int height) {
         this.registry = registry;
@@ -30,16 +32,20 @@ final class LayoutFrame {
     }
 
     List<Box> arrange(PageView before) {
-        boolean reuse = before != null && viewport.equals(before.viewport)
+        sameFont = before != null && before.language == Language.getInstance();
+        boolean reuse = sameFont && viewport.equals(before.viewport)
                 && order.size() == before.paint.size();
         for (int i = 0; reuse && i < order.size(); i++) {
             var box = order.get(i);
             var old = before.paint.get(i);
             reuse = box.old == old && box.compiled.sameLayout(old.compiled)
-                    && box.measure(old.getArea().w()) == old.measured;
+                    && box.measure(old.window.w()) == old.measured;
         }
         if (reuse) {
-            for (var box : order) box.area = box.old.getArea();
+            for (var box : order) {
+                box.area = box.old.getArea();
+                box.reusedWindow = box.old.window;
+            }
         } else {
             // 后置步骤也可以改变子宽度。下一轮按照最终宽度重新测量，拒绝不收敛的候选。
             for (int pass = 0; ; pass++) {
@@ -48,13 +54,17 @@ final class LayoutFrame {
                 for (var root : roots) y = Math.max(y, root.place(y));
                 boolean done = true;
                 for (var box : order) {
-                    if (box.measuredWidth != box.area.w()) {
+                    if (box.measuredWidth != box.window().w()) {
                         box.finalWidth = box.area.w();
                         done = false;
                     }
                 }
                 if (done) break;
-                for (var box : order) box.area = null;
+                for (var box : order) {
+                    box.area = null;
+                    box.plan = null;
+                    box.allocated = -1;
+                }
             }
         }
         return roots;
@@ -66,6 +76,9 @@ final class LayoutFrame {
         private final Box parent;
         private final PageNode old;
         private RenderArea area;
+        private RenderArea reusedWindow;
+        BoxLayout plan;
+        int allocated = -1;
         private int measuredWidth = -1;
         private int finalWidth = -1;
         int measured;
@@ -82,9 +95,21 @@ final class LayoutFrame {
 
         @Override public RenderArea getAvailableArea() {
             if (parent == null) return viewport;
-            var outer = parent.getArea();
-            int height = outer.h() == 0 ? parent.getAvailableArea().h() : outer.h();
+            var outer = parent.window();
+            int height = parent.heightKnown() ? outer.h() : parent.getAvailableArea().h();
             return new RenderArea(0, 0, outer.w(), height);
+        }
+
+        boolean hidden() { return plan != null && plan.hidden; }
+        private boolean heightKnown() { return plan == null ? getArea().h() > 0 : plan.definite(); }
+        int heightReference() {
+            return parent == null ? viewport.h() : parent.heightKnown() ? parent.window().h() : -1;
+        }
+
+        RenderArea window() {
+            if (reusedWindow != null) return reusedWindow;
+            var bounds = getArea();
+            return plan == null ? new RenderArea(0, 0, bounds.w(), bounds.h()) : plan.window(bounds);
         }
 
         @Override public RenderArea getArea() {
@@ -99,7 +124,7 @@ final class LayoutFrame {
         private int measure(int width) {
             if (measuredWidth == width) return measured;
             measuredWidth = width;
-            if (old != null && old.getArea().w() == width && old.compiled.data() == compiled.data()
+            if (sameFont && old != null && old.window.w() == width && old.compiled.data() == compiled.data()
                     && old.compiled.renders() == compiled.renders()) return measured = old.measured;
             measured = 0;
             for (var function : compiled.renders()) {
@@ -118,15 +143,26 @@ final class LayoutFrame {
         }
 
         private int place(int y) {
-            if (area == null) area = new RenderArea(0, y, getAvailableArea().w(), 0);
+            if (area == null) area = new RenderArea(0, y, allocated < 0 ? getAvailableArea().w() : allocated, 0);
             steps(false);
+            if (hidden()) {
+                collapse();
+                return y;
+            }
             if (finalWidth >= 0) area = new RenderArea(area.x(), area.y(), finalWidth, area.h());
-            int minimum = measure(area.w());
+            int minimum = measure(window().w());
             int bottom = 0;
-            for (var child : children) bottom = Math.max(bottom, child.place(bottom));
-            if (area.h() == 0) area = new RenderArea(area.x(), area.y(), area.w(), Math.max(bottom, minimum));
+            for (var child : children) bottom = Math.max(bottom, child.place(plan == null ? bottom : 0));
+            if (area.h() == 0 && (plan == null || !plan.definite()))
+                area = new RenderArea(area.x(), area.y(), area.w(), Math.max(bottom, minimum));
             steps(true);
-            return Math.addExact(area.y(), area.h());
+            return plan == null ? Math.addExact(area.y(), area.h()) : plan.end(area);
+        }
+
+        private void collapse() {
+            area = new RenderArea(0, 0, 0, 0);
+            measuredWidth = measured = 0;
+            for (var child : children) child.collapse();
         }
     }
 }

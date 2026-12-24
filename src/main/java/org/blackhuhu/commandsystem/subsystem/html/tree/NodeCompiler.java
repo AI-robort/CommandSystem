@@ -6,9 +6,11 @@ import org.blackhuhu.commandsystem.api.subsystem.html.render.RenderFunction;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.CssProperty;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.LayoutMethod;
+import org.blackhuhu.commandsystem.subsystem.html.builtin.BoxPaint;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -48,16 +50,16 @@ final class NodeCompiler {
         if (parent != null) parent.styles().forEach((key, value) -> {
             if (registry.css().declaration(key).orElseThrow().inherited()) styles.put(key, value);
         });
-        styles.putAll(component.defaults());
+        component.defaults().forEach((key, value) -> StyleSheet.put(styles, key, value));
         var matched = new LinkedHashMap<String, String>();
         sheet.apply(target, matched);
         matched.forEach((key, value) -> {
-            if (registry.css().declaration(key).isPresent()) styles.put(key, value);
+            if (registry.css().declaration(key).isPresent()) StyleSheet.put(styles, key, value);
         });
 
         var fields = new LinkedHashMap<String, Object>();
         literals.forEach((key, value) -> {
-            if (registry.css().declaration(key).isPresent()) styles.put(key.toLowerCase(Locale.ROOT), value);
+            if (registry.css().declaration(key).isPresent()) StyleSheet.put(styles, key.toLowerCase(Locale.ROOT), value);
             else fields.put(key, value);
         });
         if (bindings != null) bindings.apply(styles, scope);
@@ -65,7 +67,7 @@ final class NodeCompiler {
             String normalized = key.toLowerCase(Locale.ROOT);
             if (!key.isBlank() && !key.chars().anyMatch(Character::isWhitespace)
                     && registry.css().declaration(normalized).isPresent()) {
-                if (!value.current().isNull()) styles.put(normalized, value.toJava(Object.class).toString());
+                if (!value.current().isNull()) StyleSheet.put(styles, normalized, value.toJava(Object.class).toString());
                 else {
                     styles.remove(normalized);
                     fields.put(normalized, value);
@@ -89,6 +91,8 @@ final class NodeCompiler {
             if (declared.length != 0) inputs.add(key);
             for (String layout : declared) layoutKeys.add(layout.toLowerCase(Locale.ROOT));
         });
+        // 稳定排序只把背景移到底层、边框移到上层，组件固有项保留原顺序。
+        methods.sort(Comparator.comparingInt(BoxPaint::order));
         var layouts = new LinkedHashMap<String, LayoutMethod>();
         for (String name : registry.layouts().keys()) {
             if (!layoutKeys.contains(name) && !file.getLayoutMethods().containsKey(name)) continue;

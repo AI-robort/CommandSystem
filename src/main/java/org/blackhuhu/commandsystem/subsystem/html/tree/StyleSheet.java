@@ -123,6 +123,22 @@ final class StyleSheet {
     }
 
     void apply(Target target, Map<String, String> values) {
-        for (var rule : rules) if (rule.matches(target)) values.putAll(rule.fields);
+        for (var rule : rules) if (rule.matches(target))
+            rule.fields.forEach((key, value) -> put(values, key, value));
+    }
+
+    /** 高优先级简写覆盖低优先级的分项。两个背景键只允许一个产生最终绘制项。 */
+    static void put(Map<String, String> values, String key, String value) {
+        switch (key) {
+            case "background" -> values.remove("background-color");
+            case "background-color" -> values.remove("background");
+            case "padding", "margin" -> {
+                values.remove(key + "-top");
+                values.remove(key + "-right");
+                values.remove(key + "-bottom");
+                values.remove(key + "-left");
+            }
+        }
+        values.put(key, value);
     }
 }

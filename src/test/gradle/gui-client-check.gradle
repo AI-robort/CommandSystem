@@ -12,12 +12,17 @@ allprojects {
             def isClient = target != 'Server'
             def game = new File(output, target.toLowerCase(Locale.ROOT))
             def report = new File(game, 'gui-check.txt')
+            def previewSeconds = target == 'File' ? (project.findProperty('showHtmlPreview') ?: '0').toInteger() : 0
             neoForge.runs.register("gui${target}Check") {
                 if (isClient) client()
                 else type = 'gameTestServer'
                 sourceSet = fixture
                 gameDirectory = game
                 systemProperty(target == 'File' ? 'commandsystem.guiFileCheck' : 'commandsystem.guiCheck', report.absolutePath)
+                if (previewSeconds > 0) {
+                    systemProperty 'commandsystem.htmlPreviewSeconds', previewSeconds.toString()
+                    programArguments.addAll '--width', '1600', '--height', '960'
+                }
                 logLevel = org.slf4j.event.Level.INFO
             }
             tasks.named("runGui${target}Check") {
@@ -26,6 +31,14 @@ allprojects {
                     game.mkdirs()
                     if (isClient) {
                         new File(game, 'options.txt').setText('onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:4\nsimulationDistance:5\nmaxFps:60\n', 'UTF-8')
+                        if (previewSeconds > 0) {
+                            new File(game, 'options.txt').append('tutorialStep:none\nguiScale:4\n', 'UTF-8')
+                            project.copy {
+                                from project.file('run/config/command_system/custom_gui_setting')
+                                include 'packs.html', 'packs.css', 'gui.json'
+                                into new File(game, 'config/command_system/custom_gui_setting')
+                            }
+                        }
                     } else {
                         new File(game, 'server.properties').createNewFile()
                     }

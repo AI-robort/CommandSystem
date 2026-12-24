@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.subsystem.html.tree;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
+import net.minecraft.locale.Language;
 import org.blackhuhu.commandsystem.api.gui_vm.MailFrame;
 import org.blackhuhu.commandsystem.api.gui_vm.OperationFrame;
 import org.blackhuhu.commandsystem.api.subsystem.html.HtmlRegistry;
@@ -33,6 +34,7 @@ final class HtmlPage implements HtmlRef {
     private DataObject input;
     private long revision, processed = -1, published = -1, nextId;
     private int width, height, mouseX, mouseY;
+    private Language language;
     private PageView hoverView;
     private Set<Long> hovered = Set.of();
     private long retryAt;
@@ -105,7 +107,8 @@ final class HtmlPage implements HtmlRef {
         PageResources retained;
         synchronized (this) {
             if (!ready || closed) return;
-            if (width != w || height != h) {
+            if (width != w || height != h || language != Language.getInstance()) {
+                language = Language.getInstance();
                 width = w;
                 height = h;
                 revision++;

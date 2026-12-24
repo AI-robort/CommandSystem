@@ -126,7 +126,7 @@ public final class HtmlWebParser implements FileWebDocumentParser.ScriptProvider
                     String field = key.substring(0, key.length() - 1);
                     if (field.isBlank() || value.isBlank()) throw new IOException("空的 Lua 绑定");
                     bindings.put(field, value);
-                } else if (!key.equalsIgnoreCase("style")) values.put(key, value);
+                } else if (!key.equalsIgnoreCase("style")) values.putLast(key, value);
             }
             bindings.keySet().forEach(values::remove);
             var methods = factories.prepare(bindings, count, functions);

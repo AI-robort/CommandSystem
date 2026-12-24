@@ -17,17 +17,24 @@ import org.lwjgl.glfw.GLFW;
 public final class GuiFileKeys {
     private static final Lazy<KeyMapping> OPEN = Lazy.of(() -> new KeyMapping("key.commandsystem.gui_file",
             KeyConflictContext.IN_GAME, InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_G, "key.categories.commandsystem"));
+    private static final Lazy<KeyMapping> PREVIEW = Lazy.of(() -> new KeyMapping("key.commandsystem.html_preview",
+            KeyConflictContext.IN_GAME, InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_H, "key.categories.commandsystem"));
 
     private GuiFileKeys() {}
 
     @SubscribeEvent
     private static void register(RegisterKeyMappingsEvent event) {
         event.register(OPEN.get());
+        event.register(PREVIEW.get());
     }
 
     @SubscribeEvent
     private static void tick(ClientTickEvent.Post event) {
         var game = Minecraft.getInstance();
+        while (PREVIEW.get().consumeClick()) {
+            if (game.player != null && game.screen == null && game.getOverlay() == null)
+                game.setScreen(new HtmlPreviewScreen());
+        }
         while (OPEN.get().consumeClick()) {
             if (game.player != null && game.screen == null && game.getOverlay() == null)
                 game.setScreen(new GuiFileScreen());

@@ -98,7 +98,7 @@ final class PageScript implements AutoCloseable {
         void apply(Map<String, String> result, ScopeData scope) throws InterruptedException, ExecutionException {
             for (var entry : styles.entrySet()) {
                 String value = entry.getValue().read(scope);
-                if (value != null) result.put(entry.getKey(), value);
+                if (value != null) StyleSheet.put(result, entry.getKey(), value);
             }
         }
 
