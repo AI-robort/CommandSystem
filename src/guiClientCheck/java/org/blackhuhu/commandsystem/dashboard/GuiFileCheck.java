@@ -1,0 +1,230 @@
+package org.blackhuhu.commandsystem.dashboard;
+
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.LevelSettings;
+import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.ScreenEvent;
+import org.blackhuhu.commandsystem.Commandsystem;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
+import org.blackhuhu.commandsystem.database.ClientManager;
+import org.lwjgl.glfw.GLFW;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+
+/** 在隔离世界里通过实际键位打开页面。外部编辑只写本轮游戏目录中的配置副本。 */
+@EventBusSubscriber(modid = Commandsystem.MODID, value = Dist.CLIENT)
+public final class GuiFileCheck {
+    private static final String REPORT = System.getProperty("commandsystem.guiFileCheck");
+    private static final Path FILE = Path.of("config/command_system/custom_gui/gui_file.json");
+    private static final String ORIGINAL = "GuiVM 热更新测试";
+    private static final String EDITED = "即时更新 A";
+    private static final String REPLACED = "即时更新 B";
+    private static final String FIXED = "修复成功 B";
+    private static final long START = System.nanoTime();
+    private static KeyMapping key;
+    private static GuiFileScreen screen;
+    private static DataHandle observer;
+    private static BooleanSupplier dirty;
+    private static CompletableFuture<DataObject> read;
+    private static CompletableFuture<Void> reload;
+    private static int step;
+    private static int frames;
+    private static String shown;
+    private static long malformedAt;
+    private static Throwable problem;
+
+    /** 仍由游戏驱动 Screen 渲染，记录真实居中绘制调用并转交给原版绘图方法。 */
+    @SubscribeEvent
+    public static void render(ScreenEvent.Render.Pre event) {
+        if (REPORT == null || !(event.getScreen() instanceof GuiFileScreen page) || step < 0) return;
+        event.setCanceled(true);
+        try {
+            var graphics = new GuiGraphics(Minecraft.getInstance(), event.getGuiGraphics().bufferSource()) {
+                @Override public void drawCenteredString(Font font, String text, int x, int y, int color) {
+                    check(x == guiWidth() / 2 && y == (guiHeight() - font.lineHeight) / 2, "文字未居中");
+                    shown = text;
+                    frames++;
+                    super.drawCenteredString(font, text, x, y, color);
+                }
+            };
+            page.renderWithTooltip(graphics, event.getMouseX(), event.getMouseY(), event.getPartialTick());
+        } catch (Throwable failure) {
+            problem = failure;
+        }
+    }
+
+    @SubscribeEvent
+    public static void tick(ClientTickEvent.Post event) {
+        if (REPORT == null || step < 0) return;
+        var game = Minecraft.getInstance();
+        try {
+            if (problem != null) throw problem;
+            check(System.nanoTime() - START < TimeUnit.MINUTES.toNanos(3), "等待超时 " + game.screen);
+            if (step >= 3 && step <= 12) check(game.screen == screen, "刷新过程中替换了 Screen");
+            switch (step) {
+                case 0 -> {
+                    if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
+                    step++;
+                    var rules = new GameRules();
+                    rules.getRule(GameRules.RULE_SPAWN_CHUNK_RADIUS).set(0, null);
+                    var settings = new LevelSettings("GuiFileCheck", GameType.CREATIVE, false, Difficulty.PEACEFUL,
+                            true, rules, WorldDataConfiguration.DEFAULT);
+                    game.createWorldOpenFlows().createFreshLevel("GuiFileCheck", settings, new WorldOptions(42, false, false),
+                            registries -> registries.registryOrThrow(Registries.WORLD_PRESET).getHolderOrThrow(WorldPresets.FLAT)
+                                    .value().createWorldDimensions(), game.screen);
+                }
+                case 1 -> {
+                    if (game.player == null || game.screen != null || game.getOverlay() != null) return;
+                    key = Arrays.stream(game.options.keyMappings)
+                            .filter(mapping -> mapping.getName().equals("key.commandsystem.gui_file"))
+                            .findFirst().orElseThrow();
+                    check(key.getKey().getValue() == GLFW.GLFW_KEY_G, "默认键错误");
+                    KeyMapping.click(key.getKey());
+                    step++;
+                }
+                case 2 -> {
+                    if (!(game.screen instanceof GuiFileScreen page) || !ORIGINAL.equals(shown)) return;
+                    screen = page;
+                    var request = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("key", "gui_file"));
+                    observer = ClientManager.getInstance().call("get_build", request);
+                    dirty = observer.getBridges().get("read").getDirtyMark();
+                    refresh();
+                    log("G opened the registered layer and drew the default text at screen center");
+                    step++;
+                }
+                case 3 -> {
+                    if (!read.isDone()) return;
+                    verify(ORIGINAL);
+                    edit("{\"test\":\"" + EDITED + "\"}");
+                    step++;
+                }
+                case 4 -> {
+                    if (!dirty.getAsBoolean() || !EDITED.equals(shown)) return;
+                    refresh();
+                    step++;
+                }
+                case 5 -> {
+                    if (!read.isDone()) return;
+                    verify(EDITED);
+                    log("get_build read bridge clean -> dirty -> clean, same Screen drew " + shown);
+                    var temp = Files.createTempFile(FILE.getParent(), "editor-", ".tmp");
+                    Files.writeString(temp, "{\"test\":\"" + REPLACED + "\"}");
+                    Files.move(temp, FILE, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    step++;
+                }
+                case 6 -> {
+                    if (!dirty.getAsBoolean() || !REPLACED.equals(shown)) return;
+                    refresh();
+                    step++;
+                }
+                case 7 -> {
+                    if (!read.isDone()) return;
+                    verify(REPLACED);
+                    log("Same-length atomic file replacement marked dirty and drew " + shown);
+                    edit("{\"test\":");
+                    step++;
+                }
+                case 8 -> {
+                    if (!dirty.getAsBoolean()) return;
+                    refresh();
+                    malformedAt = System.nanoTime();
+                    step++;
+                }
+                case 9 -> {
+                    check(REPLACED.equals(shown), "无效 JSON 覆盖了可用文本");
+                    if (!read.isDone() || System.nanoTime() - malformedAt < TimeUnit.SECONDS.toNanos(1)) return;
+                    check(read.join().get("errorCode").isPresent(), "无效 JSON 未被拒绝");
+                    edit("{\"test\":\"" + FIXED + "\"}");
+                    step++;
+                }
+                case 10 -> {
+                    if (!FIXED.equals(shown)) return;
+                    log("Invalid JSON retained the last valid text, then the same Screen drew " + shown);
+                    reload = game.reloadResourcePacks();
+                    step++;
+                }
+                case 11 -> {
+                    if (!reload.isDone() || game.getOverlay() != null) return;
+                    reload.join();
+                    refresh();
+                    step++;
+                }
+                case 12 -> {
+                    if (!read.isDone()) return;
+                    verify(FIXED);
+                    check(FIXED.equals(shown), "资源重载后预览被覆盖");
+                    log("Resource reload kept the local file and screen");
+                    check(screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0) && game.screen == null, "Esc 关闭失败");
+                    shown = null;
+                    KeyMapping.click(key.getKey());
+                    step++;
+                }
+                case 13 -> {
+                    if (!(game.screen instanceof GuiFileScreen page) || !FIXED.equals(shown)) return;
+                    check(page != screen, "重新打开时未创建新界面");
+                    log("Esc closed, G reopened with edited content. Centered draws = " + frames);
+                    step = -1;
+                    game.stop();
+                    log("PASS");
+                }
+            }
+        } catch (Throwable error) {
+            error.printStackTrace();
+            log("FAIL step " + step + " shown=" + shown + " " + error);
+            step = -1;
+            game.stop();
+        }
+    }
+
+    private static void refresh() {
+        read = observer.get("read", null).toCompletableFuture().orTimeout(10, TimeUnit.SECONDS);
+    }
+
+    private static void verify(String expected) {
+        var root = read.join().get("root").orElseThrow().toJava(FileWebImport.class);
+        check(expected.equals(root.data().get("test").orElseThrow().toJava(String.class)), "文件网内容错误");
+        check(!dirty.getAsBoolean(), "完成读取后仍为脏");
+    }
+
+    private static void edit(String json) throws IOException {
+        Files.writeString(FILE, json, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+    }
+
+    private static void check(boolean ok, String reason) {
+        if (!ok) throw new AssertionError(reason);
+    }
+
+    private static void log(String line) {
+        try {
+            Files.writeString(Path.of(REPORT), line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
+    }
+}

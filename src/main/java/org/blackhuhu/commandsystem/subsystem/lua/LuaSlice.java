@@ -32,6 +32,9 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
     private LuaKernelImpl kernel;
     private LuaImage image;
     private final Map<String, LuaFields> locals = new HashMap<>();
+    Hosts hosts;
+    // 只缓存按名转发的 Lua 入口，实际调用时重新取得 Java 函数。
+    Map<String, LuaValue> hostViews;
     private Map<String, DataObject> inputs = Map.of();
     private Varargs arguments = Constants.NONE;
     private boolean initializing;
@@ -134,7 +137,8 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
         return locals.computeIfAbsent(page.path, key -> new LuaFields(inputs.get(key)));
     }
 
-    @Override public void refresh(Map<String, DataObject> current) {
+    @Override public void refresh(Map<String, DataObject> current, Hosts hosts) {
+        this.hosts = hosts;
         if (inputs == current) return;
         locals.forEach((path, values) -> values.refresh(current.get(path)));
         inputs = current;

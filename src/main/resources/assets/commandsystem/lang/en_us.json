@@ -1,0 +1,6 @@
+{
+  "key.categories.commandsystem": "Command System",
+  "key.commandsystem.gui_file": "Open GuiVM text preview",
+  "screen.commandsystem.gui_file": "GuiVM text preview",
+  "screen.commandsystem.gui_file.invalid": "Check the test text in gui_file.json"
+}

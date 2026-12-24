@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.database;
 
 import org.blackhuhu.commandsystem.api.subsystem.lua.LuaFrame;
+import org.blackhuhu.commandsystem.api.subsystem.lua.LuaPrivateFunctionTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.LuaFunction;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
@@ -28,7 +29,7 @@ import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 
-/** 玩家只经已注册的句柄获取实例，业务只使用返回的 luaRef 和只读帧视图。 */
+/** 玩家只经已注册的句柄取得 luaRef 和它的私有函数表。 */
 final class LuaHandleScenario {
     private static final Path DIR = Path.of("config/command_system/lua-check");
     private static final String MAIN = "lua-check/main.lua";
@@ -41,6 +42,7 @@ final class LuaHandleScenario {
     private UUID kernelId;
     private luaRef old, second, control;
     private DataHandle oldHandle;
+    private LuaPrivateFunctionTable oldFunctions;
 
     LuaHandleScenario(BiFunction<String, DataObject, DataHandle> issue, UUID player) {
         this.issue = issue;
@@ -75,7 +77,7 @@ final class LuaHandleScenario {
         return result.toCompletableFuture().orTimeout(10, TimeUnit.SECONDS).join();
     }
 
-    private static luaRef ref(DataHandle handle) {
+    private static DataObject readRef(DataHandle handle) {
         var output = await(handle.get("read", null));
         // 同账号的另一个帧可能恰好提交了新快照。只重读未提交的申请，沿用原授权，不重发脚本调用。
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
@@ -87,7 +89,15 @@ final class LuaHandleScenario {
         if (output.get("errorCode").isPresent())
             throw new AssertionError("Lua 申请失败 " + text(output, "errorCode") + " "
                     + output.get("detail").map(v -> v.toJava(String.class)).orElse(""));
-        return output.get("ref").orElseThrow().toJava(luaRef.class);
+        return output;
+    }
+
+    private static luaRef ref(DataHandle handle) {
+        return readRef(handle).get("ref").orElseThrow().toJava(luaRef.class);
+    }
+
+    private static LuaPrivateFunctionTable functions(DataObject answer) {
+        return answer.get("functions").orElseThrow().toJava(LuaPrivateFunctionTable.class);
     }
 
     private static String text(DataObject data, String key) {
@@ -774,6 +784,117 @@ final class LuaHandleScenario {
         check(ref.isDestroyed() && ref.getFrames().isEmpty() && delivered == cancelled, "帧取消与销毁结果不一致");
     }
 
+    private static void invalidTable(LuaPrivateFunctionTable table) {
+        try { table.get("private.value"); throw new AssertionError("失效的 Ref 仍能读函数表"); }
+        catch (IllegalStateException expected) {}
+        try { table.put("private.value", CompletableFuture::completedStage); throw new AssertionError("失效表可写"); }
+        catch (IllegalStateException expected) {}
+    }
+
+    private void privateFunctions(LuaHandleScenario peer) {
+        write("lib/private.lua", """
+                local public = gate.later
+                function get(n)
+                    return private.math.value(public(n))
+                end
+                function suspended()
+                    local saved = private.math.value
+                    local result = private.wait()
+                    return result, saved(2), private.math.value(3)
+                end
+                function removed()
+                    local saved = private.math.value
+                    private.wait()
+                    return pcall(saved, 4)
+                end
+                """);
+        write("bindings.lua", """
+                import lib/private.lua as child
+                function nested(n) return child.get(n) end
+                function pause() return child.suspended() end
+                function absent() return private == nil and gate.mine == nil end
+                function mixed()
+                    assert(not pcall(function() private.math.value = nil end))
+                    return gate.mine(5) + gate.later(2)
+                end
+                function protectedCall() return pcall(private.fail) end
+                function standard() return math.abs(-3) + math.extra(4) end
+                """);
+        var aHandle = open("lua-check/bindings.lua", "bindings-a", null);
+        var aData = readRef(aHandle);
+        var a = aData.get("ref").orElseThrow().toJava(luaRef.class);
+        var first = functions(aData);
+        var bData = readRef(open("lua-check/bindings.lua", "bindings-b", null));
+        var b = bData.get("ref").orElseThrow().toJava(luaRef.class);
+        var second = functions(bData);
+        check(first != second && first == functions(readRef(aHandle)), "函数表身份错误");
+        check(first.get("gate.later").isEmpty(), "私有函数表返回了公共宿主");
+        LuaFunction add = inputs -> CompletableFuture.completedStage(args(inputs.getFirst().toJava(Long.class) + 100));
+        first.put("private.math.value", add);
+        first.put("gate.mine", add);
+        first.put("math.extra", add);
+        check(value(a.call("standard", List.of())) == 107, "扩展标准库同名组后丢失标准函数");
+        check(first.get("private.math.value").orElseThrow() == add, "私有函数未按原引用登记");
+        for (String bad : List.of("name", "group.", ".test", "a..x", "a. x", "private.math", "gate.later.sub")) {
+            try { first.put(bad, add); throw new AssertionError("接受了非法函数键 " + bad); }
+            catch (IllegalArgumentException expected) {}
+        }
+        check(await(b.call("absent", List.of())).getFirst().toJava(Boolean.class), "私有声明泄漏到其他 Ref");
+        if (peer != null) {
+            var sameId = ref(peer.open("lua-check/bindings.lua", "bindings-a", null));
+            check(await(sameId.call("absent", List.of())).getFirst().toJava(Boolean.class), "同 ID 跨账号泄漏私有函数");
+        }
+        second.put("private.math.value", inputs -> CompletableFuture.completedStage(args(inputs.getFirst().toJava(Long.class) + 200)));
+        var left = a.call("nested", args(1L));
+        var right = b.call("nested", args(1L));
+        check(value(left) == 101 && value(right) == 201
+                && value(a.call(List.of("child"), "get", args(9L))) == 109, "跨页函数没有沿用原 Ref");
+        check(value(a.call("mixed", List.of())) == 107, "私有方法遮挡了同组公共方法");
+        first.put("gate.later", add);
+        check(value(a.call("mixed", List.of())) == 207 && value(a.call("nested", args(1L))) == 201
+                && value(b.call("nested", args(1L))) == 201, "同名私有覆盖或缓存的宿主别名错误");
+        check(first.remove("gate.later") && !first.remove("gate.later") && value(a.call("mixed", List.of())) == 107,
+                "移除后公共函数未恢复");
+
+        var held = new CompletableFuture<List<ValueContainer>>();
+        var entered = new CompletableFuture<Void>();
+        first.put("private.wait", input -> { entered.complete(null); return held; });
+        var paused = a.call("pause", List.of());
+        await(entered);
+        first.remove("private.wait");
+        first.put("private.math.value", input -> CompletableFuture.completedStage(args(300L)));
+        check(value(a.call("nested", args(1L))) == 300 && !paused.toCompletableFuture().isDone(),
+                "同一个 Ref 的挂起帧阻塞了新调用");
+        held.complete(args(42L));
+        var reply = await(paused);
+        check(reply.size() == 3 && reply.get(0).toJava(Long.class) == 42 && reply.get(1).toJava(Long.class) == 300
+                && reply.get(2).toJava(Long.class) == 300, "原回包和恢复后的函数绑定不一致");
+        first.put("private.fail", input -> CompletableFuture.failedStage(new IllegalArgumentException("test failure")));
+        check(!await(a.call("protectedCall", List.of())).getFirst().toJava(Boolean.class), "私有函数异常未进入 pcall");
+        var waiting = new CompletableFuture<Void>();
+        var resume = new CompletableFuture<List<ValueContainer>>();
+        first.put("private.wait", input -> { waiting.complete(null); return resume; });
+        var removed = a.call(List.of("child"), "removed", List.of());
+        await(waiting);
+        first.remove("private.math.value");
+        resume.complete(List.of());
+        check(!await(removed).getFirst().toJava(Boolean.class), "已移除的私有函数仍可通过旧别名调用");
+        first.remove("private.wait");
+        first.remove("private.fail");
+        first.remove("gate.mine");
+        check(await(a.call("absent", List.of())).getFirst().toJava(Boolean.class), "空函数组仍对脚本可见");
+        first.put("private.math.value", add);
+        check(functions(readRef(aHandle)) == first, "重取相同 Ref 时丢失函数绑定");
+        write("lib/private.lua", "function get(n) return private.math.value(n) + 1 end");
+        waitDirty(aHandle);
+        check(value(a.call("nested", args(1L))) == 102 && value(b.call("nested", args(1L))) == 202,
+                "代码页热更新后私有函数绑定丢失或串用");
+        await(a.destroy());
+        invalidTable(first);
+        ref(open(OTHER, "bindings-b", null));
+        invalidTable(second);
+    }
+
     private void functions(boolean client, long previous) {
         var gate = issue.apply("test:lua-functions", null);
         var status = await(gate.get("read", null));
@@ -850,6 +971,7 @@ final class LuaHandleScenario {
             check(await(control().call("worker", List.of())).getFirst().toJava(String.class)
                     .startsWith(side + "/CommandSystem-Lua-" + side + "-worker-"), "Lua 工作线程所属逻辑端错误");
             commands(peer == null, false);
+            privateFunctions(peer);
             if (peer != null) {
                 var secondActor = ref(peer.open("lua-check/commands.lua", "commands", null));
                 check(peer.player.toString().equals(text(exec(secondActor, "lua-check who"), "actor")),
@@ -863,6 +985,7 @@ final class LuaHandleScenario {
             editedDuringRefresh();
             oldHandle = open(MAIN, "same-player-id", null);
             old = ref(oldHandle);
+            oldFunctions = functions(readRef(oldHandle));
             set(old, 47);
             if (peer != null) {
                 second = ref(peer.open(MAIN, "same-player-id", null));
@@ -875,6 +998,7 @@ final class LuaHandleScenario {
 
     void revoked() {
         check(old.isDestroyed(), "旧绑定还能访问 LuaRef");
+        invalidTable(oldFunctions);
         error(oldHandle, "REAPPLY");
         if (second != null) check(!second.isDestroyed() && number(second) == 91, "退出影响另一个账号");
     }
@@ -886,7 +1010,9 @@ final class LuaHandleScenario {
         check(value(ref(open(KERNEL, "server-core", null)).call("increment", List.of())) == 1 && !kernelId.equals(client.kernelId),
                 "内置服务端和客户端复用了同一个 VM");
         var handle = open(MAIN, "fixed-auto", luaRef.Creation.AUTOMATIC);
-        var automatic = ref(handle);
+        var automaticData = readRef(handle);
+        var automatic = automaticData.get("ref").orElseThrow().toJava(luaRef.class);
+        functions(automaticData).put("session.test", CompletableFuture::completedStage);
         write("lib/b.lua", "import ../common.lua as updated\nfunction value() return updated.value() end");
         waitDirty(handle);
         set(automatic, 51);
@@ -924,7 +1050,9 @@ final class LuaHandleScenario {
         kernelId = vm();
         check(value(ref(open(KERNEL, "server-core", null)).call("increment", List.of())) == 1 && !kernelId.equals(previous),
                 "世界重开后沿用旧 VM 或旧闭包");
-        var automatic = ref(open(MAIN, "fixed-auto", luaRef.Creation.MANUAL));
+        var restored = readRef(open(MAIN, "fixed-auto", luaRef.Creation.MANUAL));
+        var automatic = restored.get("ref").orElseThrow().toJava(luaRef.class);
+        check(functions(restored).get("session.test").isEmpty(), "旧世界的私有函数跨重启复活");
         var manual = ref(open(MAIN, generated, luaRef.Creation.AUTOMATIC));
         var idle = ref(open(MAIN, "idle-manual", null));
         check(await(idle.get("score")).isEmpty() && idle.getFrames().isEmpty(), "空闲手动实例写入世界");

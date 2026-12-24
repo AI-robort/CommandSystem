@@ -1,0 +1,42 @@
+// gradle --offline --no-configuration-cache -I src/test/gradle/gui-client-check.gradle runGuiServerCheck runGuiClientCheck runGuiFileCheck
+// 两端扫描相同的测试声明，客户端在独立的 Screen 上检查真实绘制帧。
+allprojects {
+    afterEvaluate {
+        def output = layout.buildDirectory.dir("gui-check/${System.currentTimeMillis()}").get().asFile
+        def fixture = sourceSets.create('guiClientCheck') {
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.runtimeClasspath
+        }
+        neoForge.mods.named(project.mod_id) { sourceSet(fixture) }
+        ['Server', 'Client', 'File'].each { target ->
+            def isClient = target != 'Server'
+            def game = new File(output, target.toLowerCase(Locale.ROOT))
+            def report = new File(game, 'gui-check.txt')
+            neoForge.runs.register("gui${target}Check") {
+                if (isClient) client()
+                else type = 'gameTestServer'
+                sourceSet = fixture
+                gameDirectory = game
+                systemProperty(target == 'File' ? 'commandsystem.guiFileCheck' : 'commandsystem.guiCheck', report.absolutePath)
+                logLevel = org.slf4j.event.Level.INFO
+            }
+            tasks.named("runGui${target}Check") {
+                timeout = java.time.Duration.ofMinutes(4)
+                doFirst {
+                    game.mkdirs()
+                    if (isClient) {
+                        new File(game, 'options.txt').setText('onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:4\nsimulationDistance:5\nmaxFps:60\n', 'UTF-8')
+                    } else {
+                        new File(game, 'server.properties').createNewFile()
+                    }
+                    logger.lifecycle('GuiVM check {}', report)
+                }
+                doLast {
+                    if (!report.isFile() || report.readLines('UTF-8').last() != 'PASS')
+                        throw new GradleException("GuiVM check failed ${report}")
+                    logger.lifecycle('GuiVM check passed {}', report)
+                }
+            }
+        }
+    }
+}

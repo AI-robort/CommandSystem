@@ -125,6 +125,7 @@ public final class WatchedBakeGameCheck {
                                 + "Empty results, nil positions, async errors, pcall, shared rollback on error and budget exhaustion, UTF-8 verified\n"
                                 + "Lua kernel reused an imported page across roots, switched code versions and rejected late replies\n"
                                 + "Versioned Lua hosts exposed only annotated methods, with aliases, side filtering and non-callable groups\n"
+                                + "Private Lua functions: per-Ref and account isolation, imported pages, live replacement during yield, public fallback and invalidation\n"
                                 + "command.exec verified arguments, business errors, rejected opaque, unconvertible and imprecise fields\n"
                                 + "command.exec verified async depth 32/33, 1024/1025 quota and closed parent\n"
                                 + "command.exec verified player and system identities, rejected borrowed system Ref even in async error recovery, post-logout requests and late replies\n"

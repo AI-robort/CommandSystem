@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotatio
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.data.codec.RegisterDataCodec;
 import org.blackhuhu.commandsystem.api.database.file.RegisterFileCodec;
+import org.blackhuhu.commandsystem.api.gui_vm.RegisterRenderLayer;
 import org.blackhuhu.commandsystem.api.subsystem.file_web.RegisterFileWebParser;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.RegisterFileModule;
 import org.blackhuhu.commandsystem.api.subsystem.lua.RegisterLuaFunction;
@@ -33,5 +34,6 @@ public final class AutoRegistryHandler {
                 Map.of(RegisterLuaFunction.class, lua::collect));
         AutoRegistry.registerVersionedHandler(RegisterBackend.class, BackendMethodRegister::onScan,
                 Map.of(RegisterCommand.class, BackendMethodRegister::onMembers));
+        AutoRegistry.registerVersionedHandler(RegisterRenderLayer.class, GuiMethodRegister::onScan);
     }
 }

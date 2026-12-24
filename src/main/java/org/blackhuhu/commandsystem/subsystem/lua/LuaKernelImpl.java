@@ -35,6 +35,7 @@ public final class LuaKernelImpl implements LuaKernel {
     final LuaState state = LuaState.builder().interruptHandler(() -> InterruptAction.SUSPEND).build();
     final Object sharedAccess = new Object();
     private final LuaTable globals = new LuaTable();
+    private final Map<String, LuaValue> publicHosts = new HashMap<>();
     private volatile Side side;
     private volatile boolean closed;
 
@@ -54,7 +55,7 @@ public final class LuaKernelImpl implements LuaKernel {
                     lib.rawset("random", NIL);
                     lib.rawset("randomseed", NIL);
                 }
-                globals.rawset(name, readOnly(lib));
+                publicHosts.put(name, group(name, lib));
             }
         } catch (LuaError error) {
             throw new IllegalStateException("Lua 标准库装载失败", error);
@@ -68,8 +69,7 @@ public final class LuaKernelImpl implements LuaKernel {
         checkOpen();
         if (this.side != null) throw new IllegalStateException("Lua 核心已绑定 " + this.side);
         if (side != Side.CLIENT && side != Side.SERVER) throw new IllegalArgumentException("需要具体逻辑端");
-        try { install(Map.copyOf(hosts)); }
-        catch (LuaError error) { throw new IllegalStateException("Lua 宿主装配失败", error); }
+        install(Map.copyOf(hosts));
         this.side = side;
     }
 
@@ -79,28 +79,49 @@ public final class LuaKernelImpl implements LuaKernel {
         return side;
     }
 
-    /** 宿主只作为只读表出现。每个叶节点对应一个显式登记的方法。 */
-    private void install(Map<String, ? extends Supplier<LuaFunction>> selected) throws LuaError {
-        var groups = new HashMap<String, LuaTable>();
+    /** 只缓存本端公共入口。组的成员在 Lua 读取时查询，允许同组混用公共和私有方法。 */
+    private void install(Map<String, ? extends Supplier<LuaFunction>> selected) {
         for (var name : selected.keySet()) {
             if (!name.contains(".")) throw new IllegalArgumentException("Lua 函数缺少宿主组名 " + name);
-            var parent = globals;
-            int start = 0;
-            for (int dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', start)) {
+            for (int dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) {
                 var prefix = name.substring(0, dot);
-                var group = groups.get(prefix);
-                if (group == null) {
-                    if (selected.containsKey(prefix))
-                        throw new IllegalArgumentException("Lua 函数与函数组重名 " + prefix);
-                    group = new LuaTable();
-                    groups.put(prefix, group);
-                    parent.rawset(LuaValues.string(name.substring(start, dot)), readOnly(group));
-                }
-                parent = group;
-                start = dot + 1;
+                if (selected.containsKey(prefix))
+                    throw new IllegalArgumentException("Lua 函数与函数组重名 " + prefix);
+                publicHosts.computeIfAbsent(prefix, this::group);
             }
-            parent.rawset(LuaValues.string(name.substring(start)), new Host(name, selected.get(name)));
+            publicHosts.put(name, new Host(name, selected.get(name)));
         }
+    }
+
+    /** 组和方法只捕获路径。即使被共享闭包保留，也按当前执行片段重新定位。 */
+    private LuaTable group(String name) {
+        return group(name, null);
+    }
+
+    private LuaTable group(String name, LuaTable standard) {
+        return readOnly(LibFunction.create((LibFunction.TwoArg) (vm, table, key) -> {
+            if (!(key instanceof LuaString)) return NIL;
+            var part = LuaValues.name(key);
+            if (part.isEmpty() || part.indexOf('.') >= 0) return NIL;
+            var entry = host(name + "." + part);
+            return entry.isNil() && standard != null ? standard.rawget(key) : entry;
+        }));
+    }
+
+    private LuaValue host(String name) {
+        var registered = publicHosts.get(name);
+        if (registered != null) return registered;
+        var slice = LuaSlice.active(state);
+        if (slice == null || slice.hosts == null) return NIL;
+        boolean method = slice.hosts.find(name) != null;
+        if (!method && !slice.hosts.hasGroup(name)) return NIL;
+        if (slice.hostViews == null) slice.hostViews = new HashMap<>();
+        var entry = slice.hostViews.get(name);
+        if (entry == null || (entry instanceof Host) != method) {
+            entry = method ? new Host(name, null) : group(name);
+            slice.hostViews.put(name, entry);
+        }
+        return entry;
     }
 
     void checkOpen() {
@@ -128,7 +149,10 @@ public final class LuaKernelImpl implements LuaKernel {
         return new LuaImage(this, path, prototype, Map.copyOf(pages));
     }
 
-    LuaValue global(String name) { return globals.rawget(LuaValues.string(name)); }
+    LuaValue global(String name) {
+        var entry = name.indexOf('.') < 0 ? host(name) : NIL;
+        return entry.isNil() ? globals.rawget(LuaValues.string(name)) : entry;
+    }
 
     private static final LibFunction READ_ONLY = LibFunction.createV((vm, args) -> {
         throw LuaValues.error("不能修改 Lua 能力表");
@@ -139,7 +163,7 @@ public final class LuaKernelImpl implements LuaKernel {
         return meta != null && meta.rawget(Constants.NEWINDEX) == READ_ONLY;
     }
 
-    private LuaTable readOnly(LuaTable body) {
+    private LuaTable readOnly(LuaValue body) {
         var view = new LuaTable();
         var meta = new LuaTable();
         meta.rawset("__index", body);
@@ -164,7 +188,10 @@ public final class LuaKernelImpl implements LuaKernel {
             if (slice == null || slice.initializing()) throw LuaValues.error("顶层初始化不能调用宿主 " + name);
             if (slice.serial()) throw LuaValues.error("共享操作中不能发起宿主调用 " + name);
             try {
-                var result = target.get().function(LuaValues.freeze(args)).toCompletableFuture();
+                var function = slice.hosts == null ? null : slice.hosts.find(name);
+                if (function == null && target != null) function = target.get();
+                if (function == null) throw LuaValues.error("Lua 私有函数已移除 " + name);
+                var result = function.function(LuaValues.freeze(args)).toCompletableFuture();
                 if (result.isDone()) return LuaValues.thaw(result.join());
                 slice.await(result);
                 return LuaThread.yield(vm, Constants.NONE);

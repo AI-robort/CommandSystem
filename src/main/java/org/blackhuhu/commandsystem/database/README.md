@@ -121,6 +121,8 @@ private DataObject value(long n) {
 
 [LuaStorage](lua/LuaStorage.java) 在两端注册本地句柄 `lua_instance`。申请示例为 `{"path":"scripts/main.lua","luaID":"panel","creation":"MANUAL"}`。调用 `get("read", null)` 后检查 `errorCode`，成功时从 `ref` 取得 [luaRef](../api/zzz_read_only_interface/subsystem/lua/luaRef.java)。省略 `luaID` 时每次读取分配新标识。省略 `creation` 时默认手动创建。`getCreation()` 返回创建来源的名称。
 
+同一份成功回包中的 `functions` 是该 Ref 的 [LuaPrivateFunctionTable](../api/subsystem/lua/LuaPrivateFunctionTable.java)。需要实例专属的 Java 方法时，按完整键 `put`、`get` 或 `remove`。所有帧共用当前绑定，函数不写入存档。详见 [Ref 私有函数](../../../../../../../docs/提示词/下级方法/lua.md#ref-私有函数)。
+
 - [代码库](../subsystem/lua/LuaCodeLibrary.java)按申请者权限读取 `file_web`，复用公共文件网版本、编译原型和别名引用。玩家断线后旧视图失效，其他账号的实例仍可使用同一份代码。
 - 入口或依赖置脏后，继续调用原来的 `ref.call(...)` 即可。新帧按需刷新代码页，旧帧保留原版本。等待刷新期间可以取消，只有绑定成功的帧才进入存档。读取或编译失败时保留实例和私有值，文件修好后再调用即可。
 - [账号](lua/LuaAccount.java)强持有手动实例和有帧的自动实例。自动实例空闲时由外部持有者决定其内存寿命。两种来源均只在有待恢复帧时保存，最后一帧取消时清掉恢复记录。

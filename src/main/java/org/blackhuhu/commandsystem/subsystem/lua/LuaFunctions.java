@@ -9,10 +9,12 @@ import org.jetbrains.annotations.ApiStatus;
 
 import java.lang.invoke.MethodHandle;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
@@ -21,16 +23,20 @@ import java.util.function.Supplier;
 @ApiStatus.Internal
 public final class LuaFunctions {
     private final Map<String, Lazy<LuaFunction>> functions = new HashMap<>();
+    private final Set<String> prefixes = new HashSet<>();
 
     public LuaFunctions(Side side) {
         var groups = new IdentityHashMap<Supplier<?>, Lazy<?>>();
         LuaFunctionRegister.selected(side).forEach((key, entry) -> {
+            for (int dot = key.indexOf('.'); dot >= 0; dot = key.indexOf('.', dot + 1))
+                prefixes.add(key.substring(0, dot));
             var group = groups.computeIfAbsent(entry.factory(), factory -> Lazy.of(factory::get));
             functions.put(key, Lazy.of(() -> bind(entry.method().bindTo(group.get()))));
         });
     }
 
     public boolean has(String name) { return functions.containsKey(name); }
+    public boolean hasGroup(String name) { return prefixes.contains(name); }
 
     Map<String, Supplier<LuaFunction>> bindings() { return Map.copyOf(functions); }
 

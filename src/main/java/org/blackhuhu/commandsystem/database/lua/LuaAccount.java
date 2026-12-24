@@ -24,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Semaphore;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** 只存在于本账号的 lua_instance 运行态。账号节点来自 load，桥的临时节点仅用于本轮事务。 */
@@ -78,6 +79,7 @@ final class LuaAccount {
     }
 
     LuaScheduler.Lane newLane() { return library.newLane(); }
+    PrivateFunctions newFunctions(BooleanSupplier live) { return new PrivateFunctions(live, library.functions()); }
     CommandScope signer(AccountTable issuer) { return library.signer(issuer.commandIdentity()); }
 
     void start() {
@@ -182,7 +184,7 @@ final class LuaAccount {
             var restore = program == null ? null : ref.prepareRestore(program);
             var access = active.access();
             var view = ref.view(request.issuer, access);
-            var result = LuaData.object(Map.of("ref", view));
+            var result = LuaData.object(Map.of("ref", view, "functions", view.functions));
             if (replace && saved.contains(id)) transaction.remove(id);
             // 完成授权复核和数据库提交后才能换实例。失败时原 Ref、私有值和帧保持原样。
             active.afterCall(committed -> {

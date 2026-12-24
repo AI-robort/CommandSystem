@@ -152,6 +152,7 @@ public final class PlayerHandleClientCheck {
                     log("Empty results, nil positions, async errors, pcall, shared rollback on error and budget exhaustion, UTF-8 verified");
                     log("Lua kernel reused an imported page across roots, switched code versions and rejected late replies");
                     log("Versioned Lua hosts exposed only annotated methods, with aliases, side filtering and non-callable groups");
+                    log("Private Lua functions: per-Ref isolation, shared imports, public fallback, live replacement and revocation");
                     log("command.exec forwarded client to server to original client, validated server to client, restricted system to local calls");
                     log("lua_instance/read: compiled code pages, aliases, cycle rejection, ID reuse, weak/strong retention, frame cancellation, dirty refresh");
                     log("Lua: deferred refresh on frame request, one dependency read, alias change, failed compile recovery, pending cancel and destroy");
@@ -245,6 +246,7 @@ public final class PlayerHandleClientCheck {
                     log("Reopened world: refreshed alias survived, rejected alias left no frame");
                     log("Reopened world ran a queued invocation once and did not replay a previously started host operation");
                     log("Restored Lua invocation did not inherit command privileges");
+                    log("Restored Ref did not retain Java function bindings");
                     log("Lua stop checkpoint 42, per-page state and trailing nil restored from the world");
                     cleared = true;
                     step = Step.LEAVE;

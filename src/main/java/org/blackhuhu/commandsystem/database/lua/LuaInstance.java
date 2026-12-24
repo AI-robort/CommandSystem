@@ -170,6 +170,7 @@ final class LuaInstance {
         readers.clear();
         fields = Map.of();
         for (var view : views.values()) {
+            view.functions.close();
             view.waiting.clear();
             view.program = null;
         }
@@ -186,6 +187,7 @@ final class LuaInstance {
         private final WeakReference<AccountTable> issuer;
         private final BooleanSupplier access;
         private final CommandScope signer;
+        final PrivateFunctions functions;
         private final Map<DirtyMarkTransfer, DirtyMarkTransfer.Link> listeners = new WeakHashMap<>();
         private final List<UUID> waiting = new ArrayList<>();
         Program program;
@@ -194,6 +196,7 @@ final class LuaInstance {
             this.issuer = new WeakReference<>(issuer);
             this.access = access;
             signer = account.signer(issuer);
+            functions = account.newFunctions(() -> !isDestroyed());
         }
 
         private void check() {
@@ -222,6 +225,7 @@ final class LuaInstance {
                 check();
                 // 在账号许可外复制参数，避免宿主代码重入时阻塞本账号。
                 var call = new LuaCall(imports, function, args);
+                call.hosts = functions;
                 call.commands = signer.script(() -> call.active() && !destroyed && account.live() && access.getAsBoolean());
                 boolean first = use(() -> {
                     if (!program.current().getAsBoolean()) {

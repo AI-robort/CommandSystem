@@ -1,0 +1,6 @@
+{
+  "key.categories.commandsystem": "指令系统",
+  "key.commandsystem.gui_file": "打开 GuiVM 文本预览",
+  "screen.commandsystem.gui_file": "GuiVM 文本预览",
+  "screen.commandsystem.gui_file.invalid": "请检查 gui_file.json 中的 test 文本"
+}

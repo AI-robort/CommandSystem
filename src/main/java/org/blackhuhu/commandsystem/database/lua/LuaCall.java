@@ -26,6 +26,7 @@ final class LuaCall {
     private final DataObject origin;
     // 仅本次运行的能力，不参与 snapshot。重建的待执行帧没有旧连接或旧指令的授权。
     CommandScope commands = CommandScope.UNBOUND;
+    LuaSlice.Hosts hosts;
     private volatile boolean cancelled;
     // 重启恢复的帧已有有效记录。新调用必须等代码页绑定成功才能写入世界。
     private final boolean restored;
@@ -60,7 +61,7 @@ final class LuaCall {
         this.fields = fields;
         if (slice == null) slice = environment.prepare(page, function, arguments,
                 fields.getOrDefault(page.path(), LuaData.object(Map.of())));
-        slice.refresh(fields);
+        slice.refresh(fields, hosts);
         return slice;
     }
 

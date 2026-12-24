@@ -6,7 +6,7 @@
 
 ## 对外接口与内部分工
 
-业务调用与扩展声明使用 `api.zzz_read_only_interface.subsystem.lua` 下的两个对外接口。帧视图和注册注解保留在 `api.subsystem.lua`。
+`luaRef` 和 `LuaFunction` 沿用 `api.zzz_read_only_interface.subsystem.lua` 下的对外接口。私有函数表、帧视图和注册注解位于 `api.subsystem.lua`。
 
 框架内部的 [LuaKernel](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/LuaKernel.java) 负责绑定本端宿主、编译源码和装配账号内页面。[LuaSlice](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/LuaSlice.java) 负责推进一次调用、请求中断、取消和查询状态。[LuaThreadAccess](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/LuaThreadAccess.java) 只供 Mixin 路由当前协程。这些接口都不随 `ref` 或 `getFrames()` 交付。
 
@@ -14,6 +14,7 @@
 | --- | --- | --- |
 | 调用 Lua 的业务方 | [`luaRef`](../../../src/main/java/org/blackhuhu/commandsystem/api/zzz_read_only_interface/subsystem/lua/luaRef.java) | 代表一个已经取得的 Lua 实例。业务方持有它，直接通过它调用该实例的函数并取得结果 |
 | 向 Lua 提供 Java 函数的扩展作者 | [`LuaFunction`](../../../src/main/java/org/blackhuhu/commandsystem/api/zzz_read_only_interface/subsystem/lua/LuaFunction.java) | 只接收脚本传入的位置参数，异步交付返回值。接口不接收 `LuaFrame` 或 `CommandFrame` |
+| 需要绑定实例能力的业务方 | [`LuaPrivateFunctionTable`](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/LuaPrivateFunctionTable.java) | 管理同一次签发返回的 Ref 的私有 Java 函数，支持按完整函数键登记、查询和移除 |
 
 **Java 调用 Lua。** 业务方沿用现有的数据库句柄和数据桥，向当前账号的 `lua_instance` 请求 Ref。取得 Ref 后，后续函数调用无需再次提交文件路径，也无需直接操作 Lua 注册表、后端或调度器。
 
@@ -24,6 +25,22 @@
 3. 两级注解的 `side` 默认均为 `COMMON`。下级只能收窄所属组的端别。[本端函数表](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaFunctions.java)首次解析函数时才创建宿主，同组所有方法共用该实例。
 
 组名对应只读表，脚本只能调用表内的函数。以测试专用的 [`isolation` 宿主](../../../src/defaultFileGameCheck/java/org/blackhuhu/commandsystem/subsystem/lua/LuaKernelChecks.java) 为例，普通方法写成 `isolation.pause(...)`。注册键 `isolation.function` 在 Lua 中写成 `isolation["function"](...)`，因为 `function` 是保留字。也可为该方法标注 `@RegisterLuaFunction("run")`，改用 `isolation.run(...)`。
+
+### Ref 私有函数
+
+`lua_instance` 的 `read` 成功时同时返回 `ref` 和 `functions`。原有调用只需取 `ref`。需要绑定私有函数时，从同一份结果取得函数表。下面的 `data` 是成功回包，`sender` 是渲染层在接收[邮箱帧](../三大功能/GuiVM.md#邮箱帧与-lua)时取得的发送函数。
+
+```java
+var ref = data.get("ref").orElseThrow().toJava(luaRef.class);
+var functions = data.get("functions").orElseThrow().toJava(LuaPrivateFunctionTable.class);
+functions.put("mail.send", sender);
+```
+
+- 函数键沿用 `组名.方法名`，支持嵌套组。私有表的 `get` 和 `remove` 只操作本表。函数与分组不能占用同一路径。
+- 脚本仍先解析导入别名、页内函数和私有值。访问 Java 宿主时按完整键优先使用本 Ref 的私有绑定，同组未覆盖的方法仍可用。移除私有覆盖后恢复原公共方法，公共宿主保持按端选版和懒加载。
+- 同一个 Ref 的所有帧共享一张实时表。导入页、直接按别名调用和挂起恢复都沿用发起调用的 Ref。脚本局部变量保存的是按名查找的宿主入口。替换或移除会影响之后的调用，已发出的异步调用仍接收原结果。
+- 页面顶层初始化由账号内的多个实例共享。需要私有宿主时，在脚本函数体内查找。代码页热更新保留原 Ref 的绑定。销毁、换入口或原授权失效后，旧表停止服务。
+- 绑定只在本端运行期间有效，不写入世界。重开世界后需要由持有方重新登记。两个界面要向不同邮箱投递时，各自申请独立 Ref，可以共用同一份脚本和依赖页。
 
 ### 独立的 LuaFrame
 
