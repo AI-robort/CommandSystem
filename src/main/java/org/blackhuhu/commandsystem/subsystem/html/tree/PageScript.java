@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 
@@ -68,17 +69,22 @@ final class PageScript implements AutoCloseable {
 
     /** 节点移除时单独废弃该处绑定，不影响同文件的兄弟节点。 */
     final class Bindings implements AutoCloseable {
+        private final long nodeId;
         private final Map<String, EmbeddingFactory> factories;
         private final Map<String, Style> styles = new LinkedHashMap<>();
         final Map<String, LuaEmbedding> events;
         private volatile boolean removed;
 
-        Bindings(Map<String, EmbeddingFactory> factories) {
+        Bindings(long nodeId, Map<String, EmbeddingFactory> factories) {
+            this.nodeId = nodeId;
             this.factories = factories;
             var handlers = new LinkedHashMap<String, LuaEmbedding>();
             factories.forEach((name, factory) -> {
                 var method = factory.bind(ref);
-                if (factory.style()) styles.put(name.toLowerCase(Locale.ROOT), new Style(factory, method));
+                if (factory.style()) {
+                    String key = name.toLowerCase(Locale.ROOT);
+                    styles.put(key, new Style(key, factory, method));
+                }
                 else handlers.put(name, data -> {
                     if (!active()) return CompletableFuture.failedStage(new IllegalStateException("HTML 嵌入已经失效"));
                     return method.call(data).whenComplete((reply, failure) -> {
@@ -95,17 +101,27 @@ final class PageScript implements AutoCloseable {
             return script == PageScript.this && factories.equals(next);
         }
 
-        void apply(Map<String, String> result, ScopeData scope) throws InterruptedException, ExecutionException {
+        void index(InputIndex inputs) {
+            styles.forEach((key, style) -> inputs.style(nodeId, key, style.variable, style.withData));
+        }
+
+        Map<String, String> resolve(ScopeData scope, Set<String> dirty, Map<String, String> published)
+                throws InterruptedException, ExecutionException {
+            if (styles.isEmpty() || dirty != null && dirty.isEmpty()) return published;
+            var result = new LinkedHashMap<String, String>();
             for (var entry : styles.entrySet()) {
-                String value = entry.getValue().read(scope);
-                if (value != null) StyleSheet.put(result, entry.getKey(), value);
+                String key = entry.getKey();
+                String value = dirty == null || dirty.contains(key) ? entry.getValue().read(scope) : published.get(key);
+                if (value != null) result.put(key, value);
             }
+            return published.equals(result) ? published : Collections.unmodifiableMap(result);
         }
 
         @Override public void close() { removed = true; }
 
         /** 只由串行更新帧读写缓存。通知先置脏再请求新版本，不在回调或绘制帧中执行 Lua。 */
         private final class Style {
+            final String key;
             final String variable;
             final boolean withData;
             final LuaEmbedding method;
@@ -117,11 +133,12 @@ final class PageScript implements AutoCloseable {
             /** 每次求值只保留本次实际经过的分支。旧订阅即使尚未被回收也不能再触发刷新。 */
             private final class Read {
                 final DirtyMarkTransfer dirty = new DirtyMarkTransfer(() -> {
-                    if (read == this && !removed && !closed) owner.scriptChanged();
+                    if (read == this && !removed && !closed) owner.scriptChanged(nodeId, key, Bindings.this);
                 });
             }
 
-            Style(EmbeddingFactory factory, LuaEmbedding method) {
+            Style(String key, EmbeddingFactory factory, LuaEmbedding method) {
+                this.key = key;
                 variable = factory.variable();
                 this.method = method;
                 withData = factory.usesInput();

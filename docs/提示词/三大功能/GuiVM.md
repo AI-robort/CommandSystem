@@ -54,7 +54,7 @@ var ref = HtmlRegistryImpl.getInstance().getRef(gui).orElseThrow();
 
 ### 更新与发布
 
-首次传入有效尺寸的渲染帧时开始准备页面。`getView()` 在首次发布前返回空。每个页面最多有一个后台[更新帧](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/UpdateFrame.java)。外部数据、操作写入、悬停、屏幕尺寸以及文件句柄的脏标记都能触发更新。
+首次传入有效尺寸的渲染帧时开始准备页面。`getView()` 在首次发布前返回空。每个页面最多有一个后台[更新帧](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/UpdateFrame.java)。普通绘制帧沿用已发布视图，Screen 无需按 tick 轮询账号或重新申请句柄。
 
 1. 按文件声明展开导入、插槽和已注册的作用域。展开项按稳定键复用，同级重复键和循环导入导致本次更新失败。
 2. 每个虚拟节点持有[编译结果](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/CompiledNode.java)，保留该版文件节点、参数、组件、渲染函数和排布依赖。未变化的结果可复用。当前支持标签、ID、类、状态、后代、直属子级和逗号分组选择器。属性优先级依次为组件默认值、匹配样式、标签内样式、直接属性和实例写入。
@@ -62,6 +62,20 @@ var ref = HtmlRegistryImpl.getInstance().getRef(gui).orElseThrow();
 4. 在渲染线程的帧间同时发布节点树、裁剪范围和命中结果。编译失败可用 `getLastError()` 查看原因。旧画面继续工作，过期候选及其独占资源被丢弃。操作使用数据里的 GUI 坐标 `x`、`y`，缺失时沿用最近一次鼠标位置，未消费的操作只沿父链传递。
 
 外部参数和局部字段可用 `{{title}}`、`{{player.name}}` 插入属性。已登记 CSS 的简单字段绑定也可读取同名外部路径。验证入口见[隔离客户端场景](../../../src/guiClientCheck/java/org/blackhuhu/commandsystem/gui_vm/HtmlPageScenario.java)。
+
+### 局部更新
+
+[嵌入](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/PageScript.java)的脏标记从净变脏时立即回调。回调携带实例 ID、属性键和原绑定，由 [HtmlRef](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/HtmlPage.java) 校验来源，按节点合并待更新的键。回调只登记变化。下次收到渲染帧时，页面将待处理批次交给后台更新帧。暂停绘制期间的多次写入可以合并。仅在对应版本成功发布后清除待更新项，失败或被新通知打断时保留旧画面。
+
+| 变化来源 | 处理范围 |
+|---|---|
+| Lua 嵌入、组件操作写入 | 用稳定 ID 直接定位节点。嵌入只重新求值脏属性，未变属性沿用原结果。同一节点多个键合并处理 |
+| 继承样式 | 先处理父节点。只向实际继承该键的子节点传播，值不变或遇到显式覆盖时停止。与父值相同的显式声明也会阻断后续传播 |
+| 尺寸、文字和排布输入 | 从受影响的节点开始测量，占位变化才继续调整容器与兄弟位置。沿用约束未变的子树测量结果，按新偏移和裁剪窗口更新受影响的屏幕坐标 |
+| `ref.submit` 和悬停 | [输入索引](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/InputIndex.java)定位引用外部字段的插值和绑定。复杂表达式使用整张 `data` 时跟踪整表。悬停按变化的节点和依赖祖先状态的选择器定位 |
+| 文件版本、作用域结构、选择器身份、窗口或语言变化 | 重新核对展开顺序和结构索引，按稳定键复用兼容的组件、作用域、代码页和编译结果。窗口与字体变化重新确定排布 |
+
+[发布视图](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/PageView.java)按绘制顺序分块保存数据。局部更新共用原 ID 索引，只复制发生修改的块。父子关系与命中结果均从调用者持有的视图解析。验证见[千节点测试](../../../src/guiClientCheck/java/org/blackhuhu/commandsystem/subsystem/html/tree/IncrementalPageCheck.java)和[与新建页面的对照测试](../../../src/guiClientCheck/java/org/blackhuhu/commandsystem/subsystem/html/tree/ReflowCheck.java)。
 
 ### HTML 预览
 

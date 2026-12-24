@@ -21,66 +21,35 @@ import java.util.SequencedMap;
 /** 一次发布的虚拟节点。几何和父子关系只属于本版，未变的编译结果可以跨版本共享。 */
 class PageNode extends NodeData implements VirtualNode {
     final CompiledNode compiled;
-    final PageNode parent;
-    final int measured;
-    final RenderArea window;
-    final RenderArea content;
-    final RenderArea contentClip;
-    private final RenderArea area;
-    private final RenderArea screen;
-    private final RenderArea visible;
+    private final PageView view;
+    private final PageView.Item item;
     private final List<VirtualNode> children;
 
-    PageNode(LayoutFrame.Box box, PageNode parent, RenderArea clip, List<PageNode> order) {
-        super(box.compiled.data().fields, box.compiled.data().getStates());
-        compiled = box.compiled;
-        this.parent = parent;
-        measured = box.measured;
-        area = box.getArea();
-        screen = parent == null ? area : translate(area, parent.content);
-        window = box.window();
-        content = translate(window, screen);
-        visible = intersect(screen, clip);
-        contentClip = intersect(content, visible);
-        order.add(this);
-        children = box.children.stream().<VirtualNode>map(child -> new PageNode(child, this, contentClip, order)).toList();
-    }
-
-    private static RenderArea translate(RenderArea local, RenderArea origin) {
-        int x = Math.addExact(origin.x(), local.x()), y = Math.addExact(origin.y(), local.y());
-        Math.addExact(x, local.w());
-        Math.addExact(y, local.h());
-        return new RenderArea(x, y, local.w(), local.h());
-    }
-
-    private static RenderArea intersect(RenderArea area, RenderArea clip) {
-        int x = Math.max(area.x(), clip.x()), y = Math.max(area.y(), clip.y());
-        long right = Math.min((long) area.x() + area.w(), (long) clip.x() + clip.w());
-        long bottom = Math.min((long) area.y() + area.h(), (long) clip.y() + clip.h());
-        return new RenderArea(x, y, (int) Math.max(0, right - x), (int) Math.max(0, bottom - y));
+    PageNode(PageView view, PageView.Item item) {
+        super(item.compiled().data().fields, item.compiled().data().getStates());
+        compiled = item.compiled();
+        this.view = view;
+        this.item = item;
+        children = view.children(item.children());
     }
 
     private PageNode(PageNode source, DataObject data) {
         super(data, source.getStates());
         compiled = source.compiled;
-        parent = source.parent;
-        measured = source.measured;
-        area = source.area;
-        screen = source.screen;
-        window = source.window;
-        content = source.content;
-        contentClip = source.contentClip;
-        visible = source.visible;
+        view = source.view;
+        item = source.item;
         children = source.children;
     }
 
+    PageNode parent() { return view.node(item.parent()); }
+
     @Override public long getInstanceId() { return compiled.id(); }
     @Override public FileNode getFileNode() { return compiled.file(); }
-    @Override public Optional<VirtualNode> getParent() { return Optional.ofNullable(parent); }
+    @Override public Optional<VirtualNode> getParent() { return Optional.ofNullable(parent()); }
     @Override public List<VirtualNode> children() { return children; }
-    @Override public RenderArea getArea() { return area; }
-    @Override public RenderArea getScreenArea() { return screen; }
-    @Override public RenderArea getVisibleArea() { return visible; }
+    @Override public RenderArea getArea() { return item.box().area(); }
+    @Override public RenderArea getScreenArea() { return item.screen(); }
+    @Override public RenderArea getVisibleArea() { return item.visible(); }
     @Override public List<RenderFunction> getRenderMethods() { return compiled.renders(); }
     @Override public List<RenderFunction> getActiveRenderMethods() {
         return compiled.renders() == compiled.file().getRenderMethods() ? List.of() : compiled.renders();

@@ -12,6 +12,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.Ht
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.LuaFunction;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -24,6 +25,10 @@ import java.util.concurrent.TimeUnit;
 final class HtmlPage implements HtmlRef {
     private final HtmlRegistry registry;
     private final Map<Long, DataObject> edits = new HashMap<>();
+    // 脏项保留到匹配版本成功发布。等待期间再次置脏、取消或编译失败都不提前出队。
+    private final Map<Long, Set<String>> dirtyNodes = new HashMap<>();
+    private final Set<String> changedInputs = new HashSet<>();
+    private boolean rebuild = true;
     private volatile UpdateFrame.State current = new UpdateFrame.State();
     private volatile Throwable error;
     private volatile PageSource source;
@@ -35,7 +40,7 @@ final class HtmlPage implements HtmlRef {
     private long revision, processed = -1, published = -1, nextId;
     private int width, height, mouseX, mouseY;
     private Language language;
-    private PageView hoverView;
+    private Object hoverGeometry;
     private Set<Long> hovered = Set.of();
     private long retryAt;
     private Job job;
@@ -77,8 +82,20 @@ final class HtmlPage implements HtmlRef {
         var snapshot = NodeData.snapshot(Objects.requireNonNull(data));
         synchronized (this) {
             if (isClosed()) throw new IllegalStateException("HTML 页面已关闭");
-            if (error == null && NodeData.sameFields(input, snapshot)) return;
+            var before = input.values();
+            var after = snapshot.values();
+            var changed = new HashSet<>(before.keySet());
+            changed.addAll(after.keySet());
+            changed.removeIf(key -> NodeData.same(before.get(key), after.get(key)));
+            if (error == null && changed.isEmpty()) return;
             input = snapshot;
+            if (current.view == null || error != null || job != null && !job.local) rebuild = true;
+            if (!rebuild) {
+                changed.removeIf(key -> !current.inputs.reads(key));
+                if (changed.isEmpty()) return;
+                if (current.inputs.needsStructure(changed)) rebuild = true;
+                else changedInputs.addAll(changed);
+            }
             revision++;
         }
     }
@@ -87,7 +104,17 @@ final class HtmlPage implements HtmlRef {
         if (!closed && sender == null) sender = frame.getSender();
     }
 
-    synchronized void scriptChanged() { if (!closed) revision++; }
+    synchronized void scriptChanged(long id, String name, PageScript.Bindings origin) {
+        if (closed) return;
+        var index = current.view == null ? null : current.view.byId.get(id);
+        if (index != null && current.view.item(index).compiled().bindings() == origin) {
+            dirtyNodes.computeIfAbsent(id, ignored -> new HashSet<>()).add(name);
+        } else if (job == null || job.local) {
+            return; // 已移除节点的回调不能命中新建的同名节点。
+        }
+        // 新绑定在首次求值期间也可能收到通知，此时当前候选必须作废。
+        revision++;
+    }
     synchronized void scriptError(Throwable failure) { if (!closed) error = cause(failure); }
 
     @Override public void render(RenderFrame frame) {
@@ -111,13 +138,16 @@ final class HtmlPage implements HtmlRef {
                 language = Language.getInstance();
                 width = w;
                 height = h;
+                rebuild = true;
                 revision++;
             }
-            if (current.view != hoverView || x != mouseX || y != mouseY) {
-                hoverView = current.view;
+            var view = current.view;
+            var geometry = view == null ? null : view.geometry;
+            if (geometry != hoverGeometry || x != mouseX || y != mouseY) {
+                hoverGeometry = geometry;
                 mouseX = x;
                 mouseY = y;
-                var next = hoverView == null ? Set.<Long>of() : hoverView.hover(x, y);
+                var next = view == null ? Set.<Long>of() : view.hover(x, y);
                 if (!next.equals(hovered)) {
                     hovered = next;
                     revision++;
@@ -144,9 +174,11 @@ final class HtmlPage implements HtmlRef {
                     } else if (finished.fallback || !source.changed()) {
                         retired = current.resources;
                         current = finished.next;
-                        hoverView = null;
                         processed = published = revision;
-                        edits.keySet().retainAll(current.view.byId.keySet());
+                        if (!finished.local) edits.keySet().retainAll(current.view.byId.keySet());
+                        dirtyNodes.clear();
+                        changedInputs.clear();
+                        rebuild = false;
                         if (!finished.fallback) {
                             error = null;
                             retryAt = 0;
@@ -191,7 +223,7 @@ final class HtmlPage implements HtmlRef {
         var data = frame.getData();
         int x = coordinate(data, "x", mouseX);
         int y = coordinate(data, "y", mouseY);
-        for (var node = view.hit(x, y); node != null && !closed; node = node.parent) {
+        for (var node = view.hit(x, y); node != null && !closed; node = node.parent()) {
             if (node.triggerOperation(frame)) return;
             var instance = node.compiled.component().instance();
             if (instance == null) continue;
@@ -206,6 +238,7 @@ final class HtmlPage implements HtmlRef {
                     synchronized (this) {
                         if (closed || current.view != view) return;
                         edits.put(id, next);
+                        dirtyNodes.computeIfAbsent(id, ignored -> new HashSet<>());
                         revision++;
                     }
                 }
@@ -232,8 +265,10 @@ final class HtmlPage implements HtmlRef {
             pending = job;
             visible = current;
             current = new UpdateFrame.State();
-            hoverView = null;
+            hoverGeometry = null;
             edits.clear();
+            dirtyNodes.clear();
+            changedInputs.clear();
             input = null;
             job = null;
             if (pending != null && !pending.done) {
@@ -266,25 +301,41 @@ final class HtmlPage implements HtmlRef {
 
     private final class Job implements Runnable {
         final UpdateFrame.State before = current;
-        final UpdateFrame.State next = new UpdateFrame.State();
+        final UpdateFrame.State next;
         final PageSource files = source;
         final DataObject data = input;
         final long generation = revision;
-        final boolean fallback;
-        final UpdateFrame update = new UpdateFrame(HtmlPage.this, files, registry, before, next, width, height,
-                Map.copyOf(edits), hovered, () -> ++nextId);
+        final boolean fallback, local;
+        final Map<Long, Set<String>> changes = new HashMap<>();
+        final Set<String> inputs = Set.copyOf(changedInputs);
+        final UpdateFrame update;
         final Thread worker = Thread.ofVirtual().name("commandsystem-html-update").unstarted(this);
         volatile boolean compiling;
         boolean done, cancelled;
         Throwable failure;
 
-        Job(boolean fallback) { this.fallback = fallback; }
+        Job(boolean fallback) {
+            this.fallback = fallback;
+            local = !rebuild && before.view != null && (fallback || files.isCurrent(before.root) && !files.changed());
+            next = local ? new UpdateFrame.State(before) : new UpdateFrame.State();
+            Map<Long, DataObject> writes;
+            if (local) {
+                writes = new HashMap<>();
+                dirtyNodes.forEach((id, keys) -> {
+                    changes.put(id, new HashSet<>(keys));
+                    if (edits.containsKey(id)) writes.put(id, edits.get(id));
+                });
+            } else writes = Map.copyOf(edits);
+            update = new UpdateFrame(HtmlPage.this, files, registry, before, next, width, height,
+                    writes, hovered, () -> ++nextId);
+        }
 
         @Override public void run() {
             try {
-                var root = fallback ? before.root : files.read();
+                var root = local || fallback ? before.root : files.read();
                 compiling = true;
-                update.compile(root, data);
+                if (local) update.patch(changes, inputs, data);
+                else update.compile(root, data);
             } catch (Throwable problem) {
                 failure = cause(problem);
             }

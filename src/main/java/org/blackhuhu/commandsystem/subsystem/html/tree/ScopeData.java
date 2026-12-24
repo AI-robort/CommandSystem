@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -51,6 +52,18 @@ record ScopeData(FileNode owner, DataObject values, ScopeData parent) {
                         .map(value -> String.valueOf(value.toJava(Object.class))).orElse("")));
     }
 
+    static void references(String value, Consumer<String> accept) {
+        var fields = FIELD.matcher(value);
+        while (fields.find()) accept.accept(fields.group(1));
+    }
+
+    /** 保留局部变量和插槽声明方，只替换这次读取的外部参数。 */
+    ScopeData withInput(DataObject input) {
+        if (parent == null) return input == values ? this : new ScopeData(null, input, null);
+        var outer = parent.withInput(input);
+        return outer == parent ? this : new ScopeData(owner, values, outer);
+    }
+
     DataObject arguments() {
         var fields = new java.util.LinkedHashMap<String, ValueContainer>();
         for (ScopeData cursor = this; cursor != null; cursor = cursor.parent)
@@ -63,6 +76,8 @@ record ScopeData(FileNode owner, DataObject values, ScopeData parent) {
     /** 一次展开只跟踪该绑定实际读取的字段，未命中也记录，字段新增时才能重新展开。 */
     record Expansion(FileNode file, ScopeMethod.Binding binding, Map<Read, Optional<ValueContainer>> reads,
                      List<Row> rows) {
+        void index(InputIndex inputs) { reads.keySet().forEach(read -> inputs.structural(read.key)); }
+
         boolean reusable(FileNode next, ScopeData input) {
             if (file != next) return false;
             for (var entry : reads.entrySet()) {

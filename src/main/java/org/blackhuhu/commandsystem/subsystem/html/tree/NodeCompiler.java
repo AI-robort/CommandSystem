@@ -25,66 +25,118 @@ import java.util.concurrent.ExecutionException;
 final class NodeCompiler {
     record Input(String key, String value) {}
     record Property(Object value, List<RenderFunction> functions) {}
+    record Context(Map<String, String> literals, ScopeData scope, StyleSheet sheet,
+                   StyleSheet.Target target, Map<String, String> matched) {
+        static Context match(Map<String, String> literals, ScopeData scope, StyleSheet sheet, StyleSheet.Target target) {
+            var matched = new LinkedHashMap<String, String>();
+            sheet.apply(target, matched);
+            return new Context(literals, scope, sheet, target, matched);
+        }
+
+        Context hover(Set<Long> hovered) {
+            var updated = target.hovered(hovered);
+            return updated == target ? this : match(literals, scope, sheet, updated);
+        }
+
+        Context substitute(FileNode file, ScopeData input) {
+            var values = NodeCompiler.literals(file, input, 0, null);
+            return literals.equals(values) ? this : new Context(values, scope, sheet, target, matched);
+        }
+
+        boolean equivalent(Context other) {
+            return this == other || target.states().equals(other.target.states())
+                    && sameDeclarations(literals, other.literals) && sameDeclarations(matched, other.matched);
+        }
+
+        private static boolean sameDeclarations(Map<String, String> a, Map<String, String> b) {
+            if (a == b) return true;
+            if (a.size() != b.size()) return false;
+            // 背景别名、边距简写和扩展绘制均可能依赖声明顺序。
+            var values = b.entrySet().iterator();
+            for (var entry : a.entrySet()) if (!entry.equals(values.next())) return false;
+            return true;
+        }
+    }
 
     private final HtmlRegistry registry;
     private final Map<Input, Property> previous;
     final Map<Input, Property> properties = new HashMap<>();
+    int visits;
 
     NodeCompiler(HtmlRegistry registry, Map<Input, Property> previous) {
         this.registry = registry;
         this.previous = previous;
     }
 
-    static Map<String, String> literals(FileNode file, ScopeData scope) {
+    static Map<String, String> literals(FileNode file, ScopeData scope, long id, InputIndex inputs) {
         var literals = new LinkedHashMap<String, String>();
-        file.getRenderData().values().forEach((key, value) ->
-                literals.put(key, scope.substitute(value.toJava(String.class))));
+        file.getRenderData().values().forEach((key, value) -> {
+            String raw = value.toJava(String.class);
+            if (inputs != null) inputs.literal(id, file, key, raw);
+            literals.put(key, scope.substitute(raw));
+        });
         return literals;
     }
 
     CompiledNode compile(long id, FileNode file, CompiledNode old, ComponentBinding component,
-                         CompiledNode parent, Map<String, String> literals, DataObject edits,
-                         StyleSheet sheet, StyleSheet.Target target, ScopeData scope, PageScript.Bindings bindings)
+                         CompiledNode parent, Context context, DataObject edits, PageScript.Bindings bindings,
+                         ScopeData scope, Set<String> dirty)
             throws InterruptedException, ExecutionException {
-        var styles = new LinkedHashMap<String, String>();
-        if (parent != null) parent.styles().forEach((key, value) -> {
-            if (registry.css().declaration(key).orElseThrow().inherited()) styles.put(key, value);
-        });
-        component.defaults().forEach((key, value) -> StyleSheet.put(styles, key, value));
-        var matched = new LinkedHashMap<String, String>();
-        sheet.apply(target, matched);
-        matched.forEach((key, value) -> {
-            if (registry.css().declaration(key).isPresent()) StyleSheet.put(styles, key, value);
+        var resolved = bindings == null ? Map.<String, String>of() :
+                bindings.resolve(scope, dirty, old == null || old.bindings() != bindings ? Map.of() : old.embedded());
+        boolean sameComponent = old != null && old.component() == component && old.edits() == edits;
+        if (sameComponent && old.bindings() == bindings && old.embedded().equals(resolved)
+                && old.context().equivalent(context) && sameInheritance(old, parent)
+                && (old.file() == file || old.file().getRenderMethods().equals(file.getRenderMethods())
+                && old.file().getLayoutMethods().equals(file.getLayoutMethods()))) {
+            return old.rebind(file, context);
+        }
+        visits++;
+        var local = new LinkedHashMap<String, String>();
+        component.defaults().forEach((key, value) -> StyleSheet.put(local, key, value));
+        context.matched.forEach((key, value) -> {
+            if (registry.css().declaration(key).isPresent()) StyleSheet.put(local, key, value);
         });
 
         var fields = new LinkedHashMap<String, Object>();
-        literals.forEach((key, value) -> {
-            if (registry.css().declaration(key).isPresent()) StyleSheet.put(styles, key.toLowerCase(Locale.ROOT), value);
+        context.literals.forEach((key, value) -> {
+            if (registry.css().declaration(key).isPresent()) StyleSheet.put(local, key.toLowerCase(Locale.ROOT), value);
             else fields.put(key, value);
         });
-        if (bindings != null) bindings.apply(styles, scope);
+        resolved.forEach((key, value) -> StyleSheet.put(local, key, value));
+        var overrides = new HashSet<String>();
         if (edits != null) edits.values().forEach((key, value) -> {
             String normalized = key.toLowerCase(Locale.ROOT);
             if (!key.isBlank() && !key.chars().anyMatch(Character::isWhitespace)
                     && registry.css().declaration(normalized).isPresent()) {
-                if (!value.current().isNull()) StyleSheet.put(styles, normalized, value.toJava(Object.class).toString());
+                if (!value.current().isNull()) StyleSheet.put(local, normalized, value.toJava(Object.class).toString());
                 else {
-                    styles.remove(normalized);
+                    local.remove(normalized);
+                    if (inherited(normalized)) overrides.add(normalized);
                     fields.put(normalized, value);
                 }
             } else fields.put(key, value);
         });
 
-        boolean sameComponent = old != null && old.component() == component && old.edits() == edits;
+        var styles = new LinkedHashMap<String, String>();
+        for (var key : local.keySet()) if (inherited(key)) overrides.add(key);
+        if (parent != null) parent.styles().forEach((key, value) -> {
+            if (inherited(key) && !overrides.contains(key)) styles.put(key, value);
+        });
+        styles.putAll(local);
+
         var intrinsic = sameComponent ? old.intrinsic() : component.instance() == null
                 ? List.<RenderFunction>of() : List.copyOf(component.instance().render());
         var methods = new ArrayList<>(file.getRenderMethods());
         methods.addAll(intrinsic);
         var layoutKeys = new HashSet<>(component.layouts());
         var inputs = new HashSet<String>();
+        var applied = new HashMap<String, Property>();
         styles.forEach((key, raw) -> {
             var input = new Input(key, raw);
-            var property = properties.computeIfAbsent(input, this::prepare);
+            var property = properties.computeIfAbsent(input, k -> old != null && raw.equals(old.styles().get(key))
+                    ? old.properties().get(key) : prepare(k));
+            applied.put(key, property);
             fields.put(key, property.value());
             methods.addAll(property.functions());
             var declared = registry.css().declaration(key).orElseThrow().layouts();
@@ -101,15 +153,33 @@ final class NodeCompiler {
         }
 
         var data = new org.blackhuhu.commandsystem.util.data_object.DataObject(fields);
-        boolean sameData = old != null && old.data().getStates().equals(target.states())
+        boolean sameData = old != null && old.data().getStates().equals(context.target.states())
                 && NodeData.sameFields(old.data().fields, data);
-        if (sameComponent && sameData && old.file() == file && old.bindings() == bindings && old.styles().equals(styles)
+        if (sameComponent && sameData && old.context() == context && old.file() == file && old.bindings() == bindings
+                && old.embedded().equals(resolved) && old.styles().equals(styles) && old.overrides().equals(overrides)
                 && old.renders().equals(methods) && old.layouts().equals(layouts)) return old;
         var functions = methods.equals(file.getRenderMethods()) ? file.getRenderMethods()
                 : old != null && old.renders().equals(methods) ? old.renders() : List.copyOf(methods);
-        return new CompiledNode(id, file, component, bindings, sameData ? old.data() : new NodeData(data, target.states()),
-                edits, Collections.unmodifiableMap(styles), intrinsic, functions,
+        return new CompiledNode(id, file, component, bindings, context,
+                sameData ? old.data() : new NodeData(data, context.target.states()),
+                edits, resolved, Collections.unmodifiableMap(styles), Set.copyOf(overrides), Map.copyOf(applied), intrinsic, functions,
                 Collections.unmodifiableSequencedMap(layouts), Set.copyOf(inputs));
+    }
+
+    boolean inherited(String key) {
+        return registry.css().declaration(key).orElseThrow().inherited();
+    }
+
+    private boolean sameInheritance(CompiledNode old, CompiledNode parent) {
+        if (parent == null) return true;
+        for (var entry : parent.styles().entrySet()) {
+            String key = entry.getKey();
+            if (!old.overrides().contains(key) && inherited(key)
+                    && !entry.getValue().equals(old.styles().get(key))) return false;
+        }
+        for (var key : old.styles().keySet())
+            if (!old.overrides().contains(key) && inherited(key) && !parent.styles().containsKey(key)) return false;
+        return true;
     }
 
     private Property prepare(Input input) {

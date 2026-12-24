@@ -10,10 +10,13 @@ import org.blackhuhu.commandsystem.subsystem.html.file.EmbeddingFactory;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.LongSupplier;
 
 /** 每页最多一个更新帧。虚拟线程可以等待作用域结果，不占用客户端绘制线程。 */
@@ -29,16 +32,41 @@ final class UpdateFrame {
     private record Projection(List<FileNode> content, ScopeData caller, long callerId, Projection outer) {}
     private record Script(FileRoot file, PageScript session) {}
 
-    /** 只包含本次版本需要的缓存。发布后不引用上一版的索引或更新任务。 */
+    /** 同一棵树的局部更新只换视图。资源、模板索引和作用域从首次发布起保持只读。 */
     static final class State {
-        final PageResources resources = new PageResources();
-        final Map<Key, CompiledNode> nodes = new HashMap<>();
-        final Map<ScopeKey, ScopeData.Expansion> scopes = new HashMap<>();
-        final Map<FileRoot, StyleSheet> sheets = new IdentityHashMap<>();
-        final Map<Long, Script> scripts = new HashMap<>();
+        final PageResources resources;
+        final Map<Key, Integer> nodes;
+        final Map<ScopeKey, ScopeData.Expansion> scopes;
+        final Map<FileRoot, StyleSheet> sheets;
+        final Map<Long, Script> scripts;
+        final Map<Long, Set<Integer>> hoverTargets;
+        final InputIndex inputs;
         FileRoot root;
         PageView view;
+        Set<Long> hovered = Set.of();
         Map<NodeCompiler.Input, NodeCompiler.Property> properties = Map.of();
+
+        State() {
+            resources = new PageResources();
+            nodes = new HashMap<>();
+            scopes = new HashMap<>();
+            sheets = new IdentityHashMap<>();
+            scripts = new HashMap<>();
+            hoverTargets = new HashMap<>();
+            inputs = new InputIndex();
+        }
+
+        State(State base) {
+            resources = base.resources;
+            nodes = base.nodes;
+            scopes = base.scopes;
+            sheets = base.sheets;
+            scripts = base.scripts;
+            hoverTargets = base.hoverTargets;
+            inputs = base.inputs;
+            properties = base.properties;
+            root = base.root;
+        }
     }
 
     private final HtmlPage page;
@@ -62,6 +90,7 @@ final class UpdateFrame {
         this.next = next;
         this.edits = edits;
         this.hover = hover;
+        next.hovered = hover;
         this.ids = ids;
         compiler = new NodeCompiler(registry, previous.properties);
         layout = new LayoutFrame(registry, width, height);
@@ -72,7 +101,61 @@ final class UpdateFrame {
         path.add(root);
         children(root.getRoots(), null, null, new ScopeData(null, data, null), 0, null, 0);
         next.properties = compiler.properties;
-        next.view = new PageView(layout, previous.view);
+        next.view = new PageView(layout, previous.view, compiler.visits);
+    }
+
+    /** 编译顺序按树的前序下标。父节点与子节点同时变脏时，子节点只合并一次最新继承值。 */
+    void patch(Map<Long, Set<String>> changes, Set<String> inputs, DataObject data) throws Exception {
+        var view = previous.view;
+        var result = new PageView.Patch(view);
+        var pending = new TreeSet<Integer>();
+        var literals = new HashSet<Long>();
+        previous.inputs.collect(inputs, changes, literals);
+        for (var id : literals) pending.add(view.byId.get(id));
+        for (long id : changes.keySet()) {
+            var index = view.byId.get(id);
+            if (index != null) pending.add(index);
+        }
+        var selectors = new HashSet<Integer>();
+        for (long id : previous.hovered) if (!hover.contains(id)) hoverTargets(id, selectors);
+        for (long id : hover) if (!previous.hovered.contains(id)) hoverTargets(id, selectors);
+        pending.addAll(selectors);
+        var reflow = new HashSet<Integer>();
+        while (!pending.isEmpty()) {
+            if (Thread.interrupted()) throw new InterruptedException();
+            int index = pending.pollFirst();
+            var item = result.item(index);
+            var old = item.compiled();
+            var parent = item.parent() < 0 ? null : result.item(item.parent()).compiled();
+            var context = selectors.contains(index) ? old.context().hover(hover) : old.context();
+            var scope = context.scope().withInput(data);
+            if (literals.contains(old.id())) context = context.substitute(old.file(), scope);
+            var node = compiler.compile(old.id(), old.file(), old, old.component(), parent, context,
+                    edits.getOrDefault(old.id(), old.edits()), old.bindings(), scope, changes.getOrDefault(old.id(), Set.of()));
+            if (node == old) continue;
+            result.replace(index, node);
+            if (!old.sameLayout(node) || node.needsMeasure(old)) reflow.add(index);
+            if (item.children().length == 0) continue;
+            var keys = new HashSet<>(old.styles().keySet());
+            keys.addAll(node.styles().keySet());
+            for (var key : keys) {
+                if (Objects.equals(old.styles().get(key), node.styles().get(key)) || !compiler.inherited(key)) continue;
+                var mask = item.blocked().get(key);
+                int child = 0;
+                while (child < item.children().length) {
+                    if (mask != null) child = mask.nextClearBit(child);
+                    if (child < item.children().length) pending.add(item.children()[child++]);
+                }
+            }
+        }
+        layout.reflow(result, reflow);
+        next.view = result.publish(compiler.visits, layout.placements);
+    }
+
+    private void hoverTargets(long id, Set<Integer> selectors) {
+        Integer index = previous.view.byId.get(id);
+        if (index != null) selectors.add(index);
+        selectors.addAll(previous.hoverTargets.getOrDefault(id, Set.of()));
     }
 
     private void children(List<FileNode> files, LayoutFrame.Box parent, StyleSheet.Target selector,
@@ -103,6 +186,7 @@ final class UpdateFrame {
                     ? old.binding() : registry.scopes().get(attr.getKey()).orElseThrow().create(file, attr.getValue());
             next.resources.add(binding);
             var batch = old != null && old.reusable(file, scope) ? old : scope.expand(file, binding);
+            batch.index(next.inputs);
             if (next.scopes.putIfAbsent(bindingKey, batch) != null)
                 throw new IllegalArgumentException("重复的作用域宿主 " + key.anchor());
             for (var row : batch.rows()) {
@@ -113,19 +197,23 @@ final class UpdateFrame {
         }
         if (next.nodes.size() >= 65536) throw new IllegalArgumentException("HTML 展开节点过多");
         if (next.nodes.containsKey(key)) throw new IllegalArgumentException("重复的同级节点 " + key.anchor());
-        var old = previous.nodes.get(key);
+        var oldIndex = previous.nodes.get(key);
+        var old = oldIndex == null ? null : previous.view.item(oldIndex).compiled();
         long id = old == null ? ids.getAsLong() : old.id();
         var component = old != null && old.file().getAttributes().equals(file.getAttributes())
                 ? old.component() : ComponentBinding.create(file, registry);
         next.resources.add(component.instance());
-        var literals = NodeCompiler.literals(file, scope);
-        var target = StyleSheet.Target.of(file.getTag(), literals, hover.contains(id) ? Set.of("hover") : Set.of(), selector);
-        var bindings = bind(owner, file, old);
+        var literals = NodeCompiler.literals(file, scope, id, next.inputs);
+        var target = StyleSheet.Target.of(id, file.getTag(), literals, hover.contains(id) ? Set.of("hover") : Set.of(), selector);
+        var bindings = bind(owner, id, file, old);
+        if (bindings != null) bindings.index(next.inputs);
+        var sheet = sheet(file.getRoot());
+        var context = NodeCompiler.Context.match(literals, scope, sheet, target);
         var node = compiler.compile(id, file, old, component, parent == null ? null : parent.compiled,
-                literals, edits.get(id), sheet(file.getRoot()), target, scope, bindings);
-        next.nodes.put(key, node);
-        var previousNode = previous.view == null ? null : previous.view.byId.get(id);
-        var box = layout.append(parent, node, previousNode);
+                context, edits.get(id), bindings, scope, null);
+        var box = layout.append(parent, node, oldIndex == null ? null : previous.view.item(oldIndex));
+        next.nodes.put(key, box.index);
+        sheet.indexHover(target, box.index, next.hoverTargets);
         if (imported != null) {
             if (!path.add(imported)) throw new IllegalArgumentException("HTML 页面循环展开 " + imported.path());
             try {
@@ -144,7 +232,7 @@ final class UpdateFrame {
     }
 
     /** 0 属于页面入口。每处实际导入用自己的稳定宿主 ID，插槽沿用声明者的 ID。 */
-    private PageScript.Bindings bind(long owner, FileNode file, CompiledNode old) throws Exception {
+    private PageScript.Bindings bind(long owner, long id, FileNode file, CompiledNode old) throws Exception {
         if (file.getLuaBindings().isEmpty()) return null;
         var factories = EmbeddingFactory.of(file);
         if (factories.isEmpty()) return null;
@@ -159,7 +247,7 @@ final class UpdateFrame {
         }
         var binding = old == null ? null : old.bindings();
         if (binding == null || !binding.compatible(script.session, factories))
-            binding = script.session.new Bindings(factories);
+            binding = script.session.new Bindings(id, factories);
         next.resources.add(binding);
         return binding;
     }

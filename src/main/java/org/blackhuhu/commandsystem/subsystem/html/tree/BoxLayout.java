@@ -77,6 +77,10 @@ final class BoxLayout {
     private int clamp(int value) { return Math.max(minHeight, Math.min(maxHeight, value)); }
     boolean definite() { return height >= 0; }
 
+    boolean sameFootprint(BoxLayout other) {
+        return other != null && hidden == other.hidden && margin.equals(other.margin) && definite() == other.definite();
+    }
+
     RenderArea window(RenderArea area) {
         return new RenderArea(Math.min(padding.left, area.w()), Math.min(padding.top, area.h()),
                 Math.max(0, area.w() - padding.horizontal()), Math.max(0, area.h() - padding.vertical()));

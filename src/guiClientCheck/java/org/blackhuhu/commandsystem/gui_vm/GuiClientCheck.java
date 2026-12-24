@@ -14,6 +14,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.GuiRegistr
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.RenderFrame;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.RenderLayer;
 import org.blackhuhu.commandsystem.subsystem.html.HtmlRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.html.tree.IncrementalPageCheck;
 import org.blackhuhu.commandsystem.util.data_object.DataObject;
 
 import java.io.IOException;
@@ -47,6 +48,7 @@ public final class GuiClientCheck {
         final HtmlProbe html;
         final HtmlPageScenario pages;
         HtmlLuaScenario scripts;
+        IncrementalPageCheck incremental;
         final CompletableFuture<Void> wrongThread;
         CompletableFuture<Void> mail;
         Throwable failure;
@@ -75,7 +77,7 @@ public final class GuiClientCheck {
         }
 
         @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-            if (failure != null || scripts != null && scripts.done()) return;
+            if (failure != null || incremental != null && incremental.done()) return;
             try {
                 if (mail != null && !mail.isDone()) return;
                 if (mail != null) mail.join();
@@ -87,9 +89,12 @@ public final class GuiClientCheck {
                 }
                 html.draw(frame);
                 if (!pages.done()) pages.draw(frame);
-                else {
+                else if (scripts == null || !scripts.done()) {
                     if (scripts == null) scripts = new HtmlLuaScenario(registry);
                     scripts.draw(frame);
+                } else {
+                    if (incremental == null) incremental = new IncrementalPageCheck();
+                    incremental.draw(frame);
                 }
                 if (frames == 0) mail = GuiProbe.sendFromLua(first, second);
                 frames++;
@@ -106,6 +111,7 @@ public final class GuiClientCheck {
         try {
             check(System.nanoTime() - START < TimeUnit.SECONDS.toNanos(100),
                     "等待客户端绘制超时 " + (screen == null ? "title" :
+                            screen.incremental != null ? screen.incremental.status() :
                             screen.scripts == null ? screen.pages.status() : screen.scripts.status()));
             if (screen == null) {
                 if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
@@ -114,7 +120,7 @@ public final class GuiClientCheck {
                 return;
             }
             if (screen.failure != null) throw screen.failure;
-            if (screen.frames < 3 || !screen.wrongThread.isDone() || screen.scripts == null || !screen.scripts.done()) return;
+            if (screen.frames < 3 || !screen.wrongThread.isDone() || screen.incremental == null || !screen.incremental.done()) return;
             screen.wrongThread.join();
             check(GuiProbe.factories == 3 && GuiProbe.layers == 6, "绘制时重新创建了工厂或层");
             GuiProbe.checkRollback(screen.registry);
@@ -136,6 +142,7 @@ public final class GuiClientCheck {
                     + screen.frames + " frames verified\n"
                     + screen.pages.status() + "\n"
                     + screen.scripts.status() + "\n"
+                    + screen.incremental.status() + "\n"
                     + "Incomplete VM blocked, reverse rollback, lazy factory retry, reuse and shutdown verified\nPASS");
         } catch (Throwable failure) {
             done = true;

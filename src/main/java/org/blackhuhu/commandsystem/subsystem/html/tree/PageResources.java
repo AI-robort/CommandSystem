@@ -19,6 +19,7 @@ final class PageResources {
     boolean isEmpty() { return order.isEmpty(); }
 
     void releaseExcept(PageResources keep) {
+        if (this == keep) return; // 局部更新沿用上一版全部实例。
         for (var item : order.reversed()) {
             if (keep != null && keep.held.contains(item)) continue;
             try { item.close(); }
