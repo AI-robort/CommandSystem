@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.api.subsystem.html.file;
 
+import org.blackhuhu.commandsystem.api.subsystem.lua.LuaFile;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
 
 import java.util.List;
@@ -11,7 +12,7 @@ import java.util.Map;
  * 热更新发布新版本后，已取得的旧根及其节点仍描述原来的文件版本。
  * 根本身就是文件网的 HTML 节点，依赖、别名与访问权限均沿用本次文件网。
  */
-public interface FileRoot extends FileWebImport {
+public interface FileRoot extends LuaFile {
     /**
      * {@return 该文件在所属文件网中的逻辑路径}
      * 与 {@link FileWebImport#path()} 使用相同的相对路径规则，不能单凭此路径跨入口识别文件。

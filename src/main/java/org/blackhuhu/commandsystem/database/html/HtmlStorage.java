@@ -8,9 +8,11 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHand
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.HtmlRef;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
+import org.blackhuhu.commandsystem.database.lua.LuaStorage;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.util.Side;
 import org.jetbrains.annotations.ApiStatus;
@@ -22,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /** 页面只放在本次账号的运行态节点。共享存储不持有页面、玩家、脚本或签发令牌。 */
@@ -33,7 +36,8 @@ public final class HtmlStorage implements DataStorage {
     private static final String PAGES = "pages";
 
     /** 仅交付给本地 HTML 工厂。detach 捕获本次 ID 与登记对象，旧回调不能移除新页面。 */
-    public record Grant(DataHandle source, DataObject loaded, BooleanSupplier access, Runnable detach) {}
+    public record Grant(DataHandle source, DataObject loaded, BooleanSupplier access,
+                        BiFunction<String, luaRef, DataHandle> script, Runnable detach) {}
 
     private static final class Entry {
         final Object owner;
@@ -131,7 +135,8 @@ public final class HtmlStorage implements DataStorage {
                 var id = gui == null ? UUID.randomUUID() : gui;
                 var entry = new Entry(owner);
                 try {
-                    entry.ref = factory.apply(new Grant(source, reply, access, () -> {
+                    entry.ref = factory.apply(new Grant(source, reply, access,
+                            (path, previous) -> LuaStorage.forSnapshot(issuer, path, previous), () -> {
                         grant.onDirty(null);
                         pages.remove(id, entry);
                     }));

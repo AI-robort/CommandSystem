@@ -63,6 +63,7 @@ final class LuaImage implements LuaKernel.Image {
     }
 
     boolean belongsTo(LuaKernelImpl owner) { return kernel == owner; }
+    boolean shared(Upvalue cell) { return shared.contains(cell); }
 
     @Override public LuaSlice prepare(String function, List<ValueContainer> args, DataObject fields) {
         kernel.checkOpen();
@@ -81,7 +82,9 @@ final class LuaImage implements LuaKernel.Image {
         var method = methods.get(name);
         if (method != null) return method;
         if (initializing == null) {
-            var value = current().fields(this).read(name, defaults.get(name));
+            var slice = current();
+            if (slice.observe != null) slice.observe.field().accept(path, name);
+            var value = slice.fields(this).read(name, defaults.get(name));
             if (value != null) return value;
         }
         return kernel.global(name);

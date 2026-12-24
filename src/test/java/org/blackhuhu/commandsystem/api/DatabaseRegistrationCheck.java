@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDefaultFile;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
+import org.blackhuhu.commandsystem.api.database.file.BuildReader;
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
@@ -71,7 +72,10 @@ public final class DatabaseRegistrationCheck {
         private FileRegistry files;
         private Store() { created.incrementAndGet(); }
         @Override public void init(DataObject data) {
-            check(data.values().keySet().equals(Set.of(FILE_REGISTRY, CHILDREN, CHANGES)), "共享初始化只接收公共依赖");
+            check(data.values().keySet().equals(Set.of(FILE_REGISTRY, CHILDREN, CHANGES, BUILD_READER)),
+                    "共享初始化只接收四项公共依赖");
+            check(data.get(BUILD_READER).orElseThrow().toJava(Object.class) instanceof BuildReader,
+                    "共享初始化需要本端 BuildReader");
             files = data.get(FILE_REGISTRY).orElseThrow().toJava(FileRegistry.class);
             initialized.incrementAndGet();
         }

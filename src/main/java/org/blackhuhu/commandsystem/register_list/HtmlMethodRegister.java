@@ -65,6 +65,9 @@ public final class HtmlMethodRegister<M, A extends Annotation> {
         return key.toLowerCase(Locale.ROOT);
     }
 
+    /** 文件声明阶段只检查选中的键，不初始化客户端组件或方法。 */
+    public boolean declared(String key) { return selected.containsKey(normalize(key)); }
+
     private void onScan(ModFileScanData.AnnotationData data, Dist dist, String modId, String version) {
         if (dist != Dist.CLIENT) return;
         String key = normalize((String) data.annotationData().get("value"));

@@ -17,6 +17,7 @@ import org.blackhuhu.commandsystem.database.registry.RegisteredChildren;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaFunctions;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.Locale;
 import java.util.Map;
@@ -57,6 +58,14 @@ public final class LuaStorage implements DataStorage {
         return node.local(ACCOUNT).orElseThrow().toJava(LuaAccount.class);
     }
 
+    /** 由外层快照负责刷新和释放的实例。内部凭证不接受调用方指定 ID，也不绕过本端签发。 */
+    private record Snapshot(luaRef previous) {}
+
+    @ApiStatus.Internal
+    public static DataHandle forSnapshot(AccountTable issuer, String path, luaRef previous) {
+        return issuer.issueLocal(KEY, LuaData.object(Map.of("path", path, "creation", new Snapshot(previous))));
+    }
+
     @Override public void start(DataNode node) { account(node).start(); }
 
     @Override public CompletionStage<Void> stop(DataNode node) {
@@ -94,14 +103,18 @@ public final class LuaStorage implements DataStorage {
         final LuaCodeLibrary.Source source;
         final String id;
         final luaRef.Creation creation;
+        final boolean pinned;
+        final luaRef previous;
         private DirtyMarkTransfer.Link subscription;
         private volatile long serial;
 
-        Request(AccountTable issuer, String path, String id, luaRef.Creation creation) {
+        Request(AccountTable issuer, String path, String id, luaRef.Creation creation, Snapshot snapshot) {
             this.issuer = issuer;
             this.source = new LuaCodeLibrary.Source(issuer, path);
             this.id = id;
             this.creation = creation;
+            pinned = snapshot != null;
+            previous = pinned ? snapshot.previous : null;
         }
 
         synchronized void observe(LuaInstance ref, BooleanSupplier access, DirtyMarkTransfer dirty) {
@@ -126,12 +139,15 @@ public final class LuaStorage implements DataStorage {
                 if (id != null && (id.isBlank() || !id.equals(id.strip()) || id.indexOf('\0') >= 0
                         || id.indexOf('\\') >= 0 || id.startsWith("/") || id.matches("(^|.*/)\\.{1,2}(/.*|$)")))
                     return table.handle(Map.of());
-                var creation = input.get("creation").map(field -> {
+                var marker = input.get("creation").map(field -> field.toJava(Object.class)).orElse(null);
+                Snapshot snapshot = marker instanceof Snapshot pin ? pin : null;
+                if (snapshot != null && id != null) return table.handle(Map.of());
+                var creation = snapshot != null ? luaRef.Creation.AUTOMATIC : input.get("creation").map(field -> {
                     Object value = field.toJava(Object.class);
                     return value instanceof luaRef.Creation mode ? mode
                             : luaRef.Creation.valueOf(field.toJava(String.class).toUpperCase(Locale.ROOT));
                 }).orElse(luaRef.Creation.MANUAL);
-                var request = new Request(issuer, path, id, creation);
+                var request = new Request(issuer, path, id, creation, snapshot);
                 var bound = LuaData.object(Map.of("request", request));
                 var storage = table.bridges(KEY, LuaStorage.class);
                 return table.handle(Map.of("read", storage.watch((lua, active, mark) ->

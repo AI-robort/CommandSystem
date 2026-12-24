@@ -46,6 +46,7 @@ public final class GuiClientCheck {
         final GuiProbe second = new GuiProbe("right", "left");
         final HtmlProbe html;
         final HtmlPageScenario pages;
+        HtmlLuaScenario scripts;
         final CompletableFuture<Void> wrongThread;
         CompletableFuture<Void> mail;
         Throwable failure;
@@ -74,7 +75,7 @@ public final class GuiClientCheck {
         }
 
         @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-            if (failure != null || pages.done()) return;
+            if (failure != null || scripts != null && scripts.done()) return;
             try {
                 if (mail != null && !mail.isDone()) return;
                 if (mail != null) mail.join();
@@ -85,7 +86,11 @@ public final class GuiClientCheck {
                     second.draw(frame);
                 }
                 html.draw(frame);
-                pages.draw(frame);
+                if (!pages.done()) pages.draw(frame);
+                else {
+                    if (scripts == null) scripts = new HtmlLuaScenario(registry);
+                    scripts.draw(frame);
+                }
                 if (frames == 0) mail = GuiProbe.sendFromLua(first, second);
                 frames++;
             } catch (Throwable error) {
@@ -100,7 +105,8 @@ public final class GuiClientCheck {
         var game = Minecraft.getInstance();
         try {
             check(System.nanoTime() - START < TimeUnit.SECONDS.toNanos(100),
-                    "等待客户端绘制超时 " + (screen == null ? "title" : screen.pages.status()));
+                    "等待客户端绘制超时 " + (screen == null ? "title" :
+                            screen.scripts == null ? screen.pages.status() : screen.scripts.status()));
             if (screen == null) {
                 if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
                 screen = new CheckScreen();
@@ -108,7 +114,7 @@ public final class GuiClientCheck {
                 return;
             }
             if (screen.failure != null) throw screen.failure;
-            if (screen.frames < 3 || !screen.wrongThread.isDone() || !screen.pages.done()) return;
+            if (screen.frames < 3 || !screen.wrongThread.isDone() || screen.scripts == null || !screen.scripts.done()) return;
             screen.wrongThread.join();
             check(GuiProbe.factories == 3 && GuiProbe.layers == 6, "绘制时重新创建了工厂或层");
             GuiProbe.checkRollback(screen.registry);
@@ -129,6 +135,7 @@ public final class GuiClientCheck {
                     + "exact layer lookup, rollback and isolated pages over "
                     + screen.frames + " frames verified\n"
                     + screen.pages.status() + "\n"
+                    + screen.scripts.status() + "\n"
                     + "Incomplete VM blocked, reverse rollback, lazy factory retry, reuse and shutdown verified\nPASS");
         } catch (Throwable failure) {
             done = true;

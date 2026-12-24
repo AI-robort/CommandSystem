@@ -42,7 +42,7 @@ final class LuaInstance {
     private final LuaScheduler.Lane lane;
     // 发布后不再就地修改。根字段仍用原存档键 values，依赖页按规范化路径各自保存。
     private Map<String, DataObject> fields = Map.of();
-    private final Map<String, ChangeSignal> readers = new HashMap<>();
+    private final Map<LuaReads.Field, ChangeSignal> readers = new HashMap<>();
     private final Map<AccountTable, View> views = new WeakHashMap<>();
     volatile boolean destroyed;
 
@@ -101,6 +101,13 @@ final class LuaInstance {
         return views.computeIfAbsent(issuer, key -> new View(key, access));
     }
 
+    /** 同一签发者的兼容页面才能交接私有值。已发布的字段表按写入替换，旧帧仍持有原表。 */
+    boolean owns(AccountTable issuer, luaRef previous, String address) {
+        return !destroyed && path.equals(address) && views.get(issuer) == previous;
+    }
+
+    void inherit(LuaInstance previous) { fields = previous.fields; }
+
     boolean needsRefresh(AccountTable issuer) {
         var view = views.get(issuer);
         return view != null && view.program != null && !view.program.current().getAsBoolean()
@@ -146,9 +153,15 @@ final class LuaInstance {
                 failure.addSuppressed(error);
                 account.retain(this);
             }
-            var root = writes.get(path);
-            var marks = root == null ? List.<Runnable>of() : root.values().keySet().stream().map(readers::get).filter(Objects::nonNull)
-                    .map(ChangeSignal::advance).toList();
+            var marks = new ArrayList<Runnable>();
+            if (!readers.isEmpty()) writes.forEach((page, patch) -> patch.values().keySet().forEach(name -> {
+                var signal = readers.get(new LuaReads.Field(page, name));
+                if (signal != null) marks.add(signal.advance());
+            }));
+            if (call.reads != null && done) {
+                var notify = call.reads.watch(readers, old);
+                if (notify != null) marks.add(notify);
+            }
             return () -> {
                 marks.forEach(Runnable::run);
                 updates.changed();
@@ -226,8 +239,14 @@ final class LuaInstance {
                 // 在账号许可外复制参数，避免宿主代码重入时阻塞本账号。
                 var call = new LuaCall(imports, function, args);
                 call.hosts = functions;
+                var observer = LuaReads.current(this, call.id);
                 call.commands = signer.script(() -> call.active() && !destroyed && account.live() && access.getAsBoolean());
                 boolean first = use(() -> {
+                    if (observer != null) {
+                        var link = listeners.computeIfAbsent(observer, target -> new DirtyMarkTransfer.Link(target, access));
+                        link.activate();
+                        call.reads = new LuaReads(link.source());
+                    }
                     if (!program.current().getAsBoolean()) {
                         // 立即按调用顺序登记，先不保存。只有首帧发起读取，其他帧共用这次刷新。
                         calls.put(call.id, call);
@@ -357,7 +376,7 @@ final class LuaInstance {
                     if (key.isEmpty()) throw new IllegalArgumentException("私有数据键为空");
                     if (dirty != null) {
                         var link = listeners.computeIfAbsent(dirty, target -> new DirtyMarkTransfer.Link(target, access));
-                        readers.computeIfAbsent(key, ignored -> new ChangeSignal()).watch(link.source());
+                        readers.computeIfAbsent(new LuaReads.Field(path, key), ignored -> new ChangeSignal()).watch(link.source());
                         link.activate();
                     }
                     var root = fields.get(path);
@@ -384,7 +403,7 @@ final class LuaInstance {
                         fields = previous;
                         throw failure;
                     }
-                    var signal = readers.get(key);
+                    var signal = readers.get(new LuaReads.Field(path, key));
                     return signal == null ? null : signal.advance();
                 });
                 if (notification != null) notification.run();

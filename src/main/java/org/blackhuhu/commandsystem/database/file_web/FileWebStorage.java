@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.database.file_web;
 
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
+import org.blackhuhu.commandsystem.api.database.file.FileWebDocumentParser;
 import org.blackhuhu.commandsystem.api.database.file.FileWebParser;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
@@ -10,6 +11,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMar
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
 import org.blackhuhu.commandsystem.database.file.BuildReaderImpl;
@@ -54,6 +56,17 @@ public final class FileWebStorage implements DataStorage {
     @ApiStatus.Internal
     public static BooleanSupplier revision(FileWebHandle handle) {
         return ((WebView) handle).revision();
+    }
+
+    /** 从授权的原始节点取回可由同一账号重新申请的完整逻辑地址。 */
+    @ApiStatus.Internal
+    public static String address(FileWebImport file) { return WebView.address(file); }
+
+    /** 使用实际选版的声明，代码库无需维护支持脚本的文件后缀列表。 */
+    @ApiStatus.Internal
+    public static boolean providesScript(AccountTable issuer, String address) {
+        var parser = issuer.declaration(List.of(FileWebParser.ROOT, WebPath.root(address).suffix()));
+        return parser != null && FileWebDocumentParser.ScriptProvider.class.isAssignableFrom(parser.type());
     }
 
     /** 在读取前检查本端实际选中的后缀声明，不加载解析器，也不对建网失败做降级。 */

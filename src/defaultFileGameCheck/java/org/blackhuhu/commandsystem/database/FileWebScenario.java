@@ -364,6 +364,10 @@ final class FileWebScenario {
         catch (IllegalStateException expected) { }
         try { oldPage.getStyles(); throw new AssertionError("失效授权仍可访问 HTML 嵌入"); }
         catch (IllegalStateException expected) { }
+        try { oldPage.getLuaSource(); throw new AssertionError("失效授权仍可访问 Lua 源码"); }
+        catch (IllegalStateException expected) { }
+        try { oldPage.getLuaImports(); throw new AssertionError("失效授权仍可访问脚本依赖"); }
+        catch (IllegalStateException expected) { }
         try { oldItem.getImport(); throw new AssertionError("失效授权仍可访问模板节点"); }
         catch (IllegalStateException expected) { }
         if (!client) {

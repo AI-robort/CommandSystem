@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.subsystem.html.file.FileNode;
 import org.blackhuhu.commandsystem.api.subsystem.html.file.FileRoot;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.ScopeMethod;
+import org.blackhuhu.commandsystem.subsystem.html.file.EmbeddingFactory;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -25,7 +26,8 @@ final class UpdateFrame {
         }
     }
     private record ScopeKey(Key host, String name, String expression) {}
-    private record Projection(List<FileNode> content, ScopeData caller, Projection outer) {}
+    private record Projection(List<FileNode> content, ScopeData caller, long callerId, Projection outer) {}
+    private record Script(FileRoot file, PageScript session) {}
 
     /** 只包含本次版本需要的缓存。发布后不引用上一版的索引或更新任务。 */
     static final class State {
@@ -33,11 +35,14 @@ final class UpdateFrame {
         final Map<Key, CompiledNode> nodes = new HashMap<>();
         final Map<ScopeKey, ScopeData.Expansion> scopes = new HashMap<>();
         final Map<FileRoot, StyleSheet> sheets = new IdentityHashMap<>();
+        final Map<Long, Script> scripts = new HashMap<>();
         FileRoot root;
         PageView view;
         Map<NodeCompiler.Input, NodeCompiler.Property> properties = Map.of();
     }
 
+    private final HtmlPage page;
+    private final PageSource files;
     private final HtmlRegistry registry;
     private final State previous;
     private final State next;
@@ -48,8 +53,10 @@ final class UpdateFrame {
     private final LongSupplier ids;
     private final Set<FileRoot> path = Collections.newSetFromMap(new IdentityHashMap<>());
 
-    UpdateFrame(HtmlRegistry registry, State previous, State next, int width, int height,
+    UpdateFrame(HtmlPage page, PageSource files, HtmlRegistry registry, State previous, State next, int width, int height,
                 Map<Long, DataObject> edits, Set<Long> hover, LongSupplier ids) {
+        this.page = page;
+        this.files = files;
         this.registry = registry;
         this.previous = previous;
         this.next = next;
@@ -63,13 +70,13 @@ final class UpdateFrame {
     void compile(FileRoot root, DataObject data) throws Exception {
         next.root = root;
         path.add(root);
-        children(root.getRoots(), null, null, new ScopeData(null, data, null), null, 0);
+        children(root.getRoots(), null, null, new ScopeData(null, data, null), 0, null, 0);
         next.properties = compiler.properties;
         next.view = new PageView(layout, previous.view);
     }
 
     private void children(List<FileNode> files, LayoutFrame.Box parent, StyleSheet.Target selector,
-                          ScopeData scope, Projection projection, int depth) throws Exception {
+                          ScopeData scope, long owner, Projection projection, int depth) throws Exception {
         if (depth > 256) throw new IllegalArgumentException("HTML 展开层级过深");
         for (int i = 0; i < files.size(); i++) {
             var file = files.get(i);
@@ -80,13 +87,13 @@ final class UpdateFrame {
                     imported == null ? "" : imported.getPath(), List.of());
             var scopes = file.getAttributes().entrySet().stream()
                     .filter(entry -> registry.scopes().declaration(entry.getKey()).isPresent()).toList();
-            expand(file, imported, key, scopes, 0, parent, selector, scope, projection, depth);
+            expand(file, imported, key, scopes, 0, parent, selector, scope, owner, projection, depth);
         }
     }
 
     private void expand(FileNode file, FileRoot imported, Key key, List<Map.Entry<String, String>> scopes, int index,
                         LayoutFrame.Box parent, StyleSheet.Target selector, ScopeData scope,
-                        Projection projection, int depth) throws Exception {
+                        long owner, Projection projection, int depth) throws Exception {
         if (Thread.interrupted()) throw new InterruptedException();
         if (index < scopes.size()) {
             var attr = scopes.get(index);
@@ -100,7 +107,7 @@ final class UpdateFrame {
                 throw new IllegalArgumentException("重复的作用域宿主 " + key.anchor());
             for (var row : batch.rows()) {
                 expand(file, imported, key.row(row.key()), scopes, index + 1, parent, selector,
-                        new ScopeData(file, row.locals(), scope), projection, depth);
+                        new ScopeData(file, row.locals(), scope), owner, projection, depth);
             }
             return;
         }
@@ -113,8 +120,9 @@ final class UpdateFrame {
         next.resources.add(component.instance());
         var literals = NodeCompiler.literals(file, scope);
         var target = StyleSheet.Target.of(file.getTag(), literals, hover.contains(id) ? Set.of("hover") : Set.of(), selector);
+        var bindings = bind(owner, file, old);
         var node = compiler.compile(id, file, old, component, parent == null ? null : parent.compiled,
-                literals, edits.get(id), sheet(file.getRoot()), target, scope);
+                literals, edits.get(id), sheet(file.getRoot()), target, scope, bindings);
         next.nodes.put(key, node);
         var previousNode = previous.view == null ? null : previous.view.byId.get(id);
         var box = layout.append(parent, node, previousNode);
@@ -123,16 +131,37 @@ final class UpdateFrame {
             try {
                 // 导入页接收宿主的显式参数。插槽内容仍然使用调用位置的作用域。
                 var parameters = new ScopeData(file, new org.blackhuhu.commandsystem.util.data_object.DataObject(literals), scope);
-                children(imported.getRoots(), box, null, parameters,
-                        new Projection(file.children(), scope, projection), depth + 1);
+                children(imported.getRoots(), box, null, parameters, id,
+                        new Projection(file.children(), scope, owner, projection), depth + 1);
             } finally {
                 path.remove(imported);
             }
         } else if (file.getTag().equals("slot") && projection != null && !projection.content.isEmpty()) {
-            children(projection.content, box, null, projection.caller, projection.outer, depth + 1);
+            children(projection.content, box, null, projection.caller, projection.callerId, projection.outer, depth + 1);
         } else {
-            children(file.children(), box, target, scope, projection, depth + 1);
+            children(file.children(), box, target, scope, owner, projection, depth + 1);
         }
+    }
+
+    /** 0 属于页面入口。每处实际导入用自己的稳定宿主 ID，插槽沿用声明者的 ID。 */
+    private PageScript.Bindings bind(long owner, FileNode file, CompiledNode old) throws Exception {
+        if (file.getLuaBindings().isEmpty()) return null;
+        var factories = EmbeddingFactory.of(file);
+        if (factories.isEmpty()) return null;
+        var script = next.scripts.get(owner);
+        if (script == null) {
+            var last = previous.scripts.get(owner);
+            var root = file.getRoot();
+            script = last != null && root == last.file ? last : new Script(root,
+                    PageScript.open(page, files, root, last == null ? null : last.session));
+            next.resources.add(script.session);
+            next.scripts.put(owner, script);
+        }
+        var binding = old == null ? null : old.bindings();
+        if (binding == null || !binding.compatible(script.session, factories))
+            binding = script.session.new Bindings(factories);
+        next.resources.add(binding);
+        return binding;
     }
 
     private StyleSheet sheet(FileRoot file) throws Exception {

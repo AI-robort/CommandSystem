@@ -57,7 +57,7 @@ public final class HtmlLayerFactory implements HtmlRef.Factory {
                 path != null ? Map.of("root", path) : Map.of("key", build));
         return HtmlStorage.issue(table, mount == null ? null : mount.id, path != null ? "file_web" : "get_build",
                 request, grant -> {
-                    var source = new PageSource(grant.source(), page, grant.access());
+                    var source = new PageSource(grant, page);
                     if (grant.loaded() != null) source.accept(grant.loaded());
                     var ref = mount != null ? mount.ref : new HtmlPage(HtmlRegistryImpl.getInstance(), NodeData.snapshot(initial));
                     ref.attach(source, grant.detach(), mount == null);

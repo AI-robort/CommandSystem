@@ -65,9 +65,17 @@ var ref = HtmlRegistryImpl.getInstance().getRef(gui).orElseThrow();
 
 ### 虚拟节点的 Lua 嵌入和触发
 
-以下是后续脚本阶段的契约。本阶段保留文件里的表达式，尚未创建可执行绑定，操作、定时和条件绑定集合均为空。HTML 将通过 [LuaEmbedding.call(DataObject)](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/html/lua/LuaEmbedding.java) 调用所属页面作用域的脚本。输入按一次提交的快照作为表参数传递，异步返回有序结果列表，显式 nil 保留位置。调用方不指定账号、Ref 或调用帧。节点移除、绑定被替换或页面关闭后，旧入口失效。
+文件解析时，[嵌入工厂](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/file/EmbeddingFactory.java)为每处 `:=` 声明保存函数编号。模板重复展开时复用声明，虚拟节点分别绑定 [所属文件实例的 Ref](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/PageScript.java)。普通子节点沿用当前实例，导入页按每次展开独立申请，插槽内容沿用声明方。没有活跃嵌入的模板无需单独申请脚本。
 
-[NodeTriggers](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/html/trigger/NodeTriggers.java) 约定三种触发方式。它们由虚拟节点持有，不占用注册表。
+操作通过 [LuaEmbedding.call(DataObject)](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/html/lua/LuaEmbedding.java) 异步提交，操作数据按快照作为单个 Lua 表参数 `data` 传入。返回值保留顺序和显式 nil。GuiVM 挂载的页面给本层各 Ref 登记私有的 `mail.send`。移除节点、替换绑定和关闭页面都会使旧入口失效。
+
+已注册的 CSS 键把右侧当作值表达式，取第一个返回值进行属性转换。表达式可使用 `data` 读取页面和循环项参数。简单变量路径读取 Lua 得到 nil 时，继续查找同名外部字段。样式函数宜只读数据，写操作放在事件里。
+
+- 更新帧首次求值并缓存结果。每轮只订阅[本次读取的私有字段](../../../src/main/java/org/blackhuhu/commandsystem/database/lua/LuaReads.java)，包括依赖页的字段。普通表内部变化按所属字段通知，顶层 `local` 按同账号共享的闭包变量和表进行通知。改变条件分支后，旧分支不再触发刷新。
+- 绘制只读已发布的参数。字段变更或表达式输入变化后，后台更新帧重新求值。等待期间再次变更会丢弃过期结果，更新任务被替换时只取消它发起的样式调用。
+- 同一代码页可复用原 Ref。切换脚本版本时按原授权准备候选并继承兼容私有字段，发布前旧画面仍使用旧代码。失败时旧页面和操作继续工作。验证入口见 [HTML Lua 客户端场景](../../../src/guiClientCheck/java/org/blackhuhu/commandsystem/gui_vm/HtmlLuaScenario.java)。
+
+[NodeTriggers](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/html/trigger/NodeTriggers.java) 约定三种触发方式。操作触发已接入，定时和条件触发暂留接口。它们由虚拟节点持有，不占用注册表。
 
 | 触发入口 | 绑定来源 | 触发规则 |
 |---|---|---|
@@ -77,7 +85,7 @@ var ref = HtmlRegistryImpl.getInstance().getRef(gui).orElseThrow();
 
 [VirtualNode.getOperations()](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/html/render/VirtualNode.java) 约定每个虚拟节点持有自己的只读映射，键是操作名，值是对应的 Lua 嵌入对象。只有带 `:=` 且属性名未命中 CSS 表的绑定才属于事件。操作名保留原始大小写，与 `OperationFrame.getKey()` 精确匹配，无需登记，也无需以 `on` 开头。
 
-例如，若已登记 `color` 属性，`color:="tint"` 是样式绑定。`openPanel="open()"` 是普通属性。只有 `openPanel:="open()"` 对应操作键 `openPanel` 和 Lua 片段 `open()`。文件阶段只收集绑定表达式，实例绑定、调度和执行留待页面接入。
+例如，若已登记 `color` 属性，`color:="tint"` 生成返回 `tint` 的样式函数。`openPanel="open()"` 是普通属性。只有 `openPanel:="open(data)"` 对应操作键 `openPanel`，触发时将本次操作数据传给 `open`。
 
 ## 邮箱帧与 Lua
 

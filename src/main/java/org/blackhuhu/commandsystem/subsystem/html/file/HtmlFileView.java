@@ -4,9 +4,12 @@ import net.neoforged.neoforge.common.util.Lazy;
 import org.blackhuhu.commandsystem.api.subsystem.html.file.FileNode;
 import org.blackhuhu.commandsystem.api.subsystem.html.file.FileRoot;
 import org.blackhuhu.commandsystem.api.subsystem.html.render.RenderFunction;
+import org.blackhuhu.commandsystem.api.subsystem.lua.LuaFile;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.LayoutMethod;
+import org.blackhuhu.commandsystem.subsystem.file_web.LuaFileView;
+import org.blackhuhu.commandsystem.subsystem.file_web.LuaWebParser;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -17,33 +20,28 @@ import java.util.SequencedMap;
 import java.util.function.Function;
 
 /** 一份授权视图中的 HTML 根。所有跨文件引用都从同一视图取回，不递归展开目标。 */
-final class HtmlFileView implements FileRoot {
+final class HtmlFileView extends LuaFileView implements FileRoot {
     private final HtmlDocument document;
-    private final FileWebImport file;
     private final Function<String, FileWebImport> resolve;
     private final Lazy<List<FileNode>> roots;
     private final Lazy<List<Style>> styles;
     private final Lazy<List<Script>> scripts;
+    private final Lazy<Code> code = Lazy.of(this::assemble);
+
+    private record Code(String source, Map<String, LuaFile> imports) {}
 
     HtmlFileView(HtmlDocument document, FileWebImport file, Function<String, FileWebImport> resolve) {
+        super(file);
         this.document = document;
-        this.file = file;
         this.resolve = resolve;
         roots = Lazy.of(() -> nodes(document.roots(), null));
         styles = Lazy.of(() -> document.styles().stream().map(this::style).toList());
         scripts = Lazy.of(() -> document.scripts().stream().map(this::script).toList());
     }
 
-    @Override public String path() { return file.path(); }
     @Override public String getPath() { return path(); }
-    @Override public DataObject data() { return file.data(); }
-    @Override public List<String> imports() { return file.imports(); }
-    @Override public List<FileWebImport> parents() { return file.parents(); }
-    @Override public List<FileWebImport> children() { return file.children(); }
-    @Override public Optional<FileWebImport> getNickname(String name) { return file.getNickname(name); }
-
-    // path() 与其他文件网入口共用授权检查，命中已构建的列表时也要检查。
-    private void check() { file.path(); }
+    @Override protected String source() { return code.get().source; }
+    @Override protected Map<String, LuaFile> dependencies() { return code.get().imports; }
     @Override public List<FileNode> getRoots() { check(); return roots.get(); }
     @Override public List<Style> getStyles() { check(); return styles.get(); }
     @Override public List<Script> getScripts() { check(); return scripts.get(); }
@@ -63,13 +61,37 @@ final class HtmlFileView implements FileRoot {
             for (var entry : block.imports()) aliases.put(entry.nickname(), resolve.apply(entry.path()));
             return new Script(this, "", block.source(), Collections.unmodifiableMap(aliases));
         }
-        var lua = resolve.apply(block.path());
-        var data = lua.data();
-        var imports = data.get("import").orElseThrow().toJava(DataObject.class);
-        for (String alias : imports.values().keySet())
-            aliases.put(alias, lua.getNickname(alias).orElseThrow());
-        return new Script(lua, block.alias(), data.get("source").orElseThrow().toJava(String.class),
+        var lua = (LuaFile) resolve.apply(block.path());
+        aliases.putAll(lua.getLuaImports());
+        return new Script(lua, block.alias(), lua.getLuaSource(),
                 Collections.unmodifiableMap(aliases));
+    }
+
+    /** 具名外部脚本是独立子页；无别名的脚本按声明顺序并入本页，依赖保持原文件的基准目录。 */
+    private Code assemble() {
+        var source = new StringBuilder();
+        var imports = new LinkedHashMap<String, LuaFile>();
+        for (var script : getScripts()) {
+            if (!script.alias().isEmpty()) {
+                link(imports, script.alias(), script.origin());
+            } else {
+                source.append(script.source()).append('\n');
+                script.imports().forEach((alias, child) -> link(imports, alias, child));
+            }
+        }
+        return new Code(LuaWebParser.withFunctions(source.toString(), document.functions()),
+                Collections.unmodifiableMap(imports));
+    }
+
+    private static void link(Map<String, LuaFile> imports, String key, FileWebImport target) {
+        var old = imports.putIfAbsent(key, (LuaFile) target);
+        if (old != null && old != target) throw new IllegalArgumentException("页面脚本导入冲突 " + key);
+    }
+
+    static Map<String, EmbeddingFactory> factories(FileNode file) {
+        if (!(file instanceof Node node)) return Map.of();
+        node.getRoot();
+        return node.tag.factories();
     }
 
     private List<FileNode> nodes(List<HtmlDocument.Tag> tags, FileNode parent) {

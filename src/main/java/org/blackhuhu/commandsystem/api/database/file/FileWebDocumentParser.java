@@ -11,6 +11,9 @@ import java.util.function.Function;
 /** 需要专属文件视图的解析器。文件版本只缓存静态声明，每次签发单独装配授权视图。 */
 @ApiStatus.Internal
 public interface FileWebDocumentParser extends FileWebParser {
+    /** 声明解析结果实现 LuaFile，供签发时检查本端选中的解析器，无需提前加载实例。 */
+    interface ScriptProvider extends FileWebDocumentParser {}
+
     Document parseDocument(DataObject file) throws IOException;
 
     @Override default List<Import> parse(DataObject file) throws IOException {

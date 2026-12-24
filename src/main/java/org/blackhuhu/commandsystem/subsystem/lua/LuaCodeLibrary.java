@@ -1,13 +1,13 @@
 package org.blackhuhu.commandsystem.subsystem.lua;
 
 import org.blackhuhu.commandsystem.api.database.file.FileWebParser;
+import org.blackhuhu.commandsystem.api.subsystem.lua.LuaFile;
 import org.blackhuhu.commandsystem.api.subsystem.lua.LuaKernel;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebHandle;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
 import org.blackhuhu.commandsystem.backend.command.CommandDispatcher;
 import org.blackhuhu.commandsystem.backend.command.CommandScope;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
@@ -24,7 +24,6 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -35,6 +34,7 @@ import java.util.function.BooleanSupplier;
 @ApiStatus.Internal
 public final class LuaCodeLibrary {
     public static final class Failure extends RuntimeException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
         public final String code;
         public Failure(String code, String detail) {
             super(detail);
@@ -106,8 +106,8 @@ public final class LuaCodeLibrary {
         public Source(AccountTable issuer, String path) {
             this.issuer = issuer;
             this.path = FileWebStorage.canonical(path, "");
-            if (!this.path.toLowerCase(Locale.ROOT).endsWith(".lua"))
-                throw new IllegalArgumentException("Lua 入口必须是 .lua 文件");
+            if (!FileWebStorage.providesScript(issuer, this.path))
+                throw new IllegalArgumentException("文件没有提供 Lua 代码页");
         }
 
         public String path() { return path; }
@@ -139,7 +139,8 @@ public final class LuaCodeLibrary {
             return programs.compute(source.path, (path, old) -> {
                 if (!version.getAsBoolean()) throw new Failure("REAPPLY", path);
                 if (old != null && old.current == version) return old;
-                Page root = link(path, web.root(), version);
+                if (!(web.root() instanceof LuaFile file)) throw new Failure("INVALID_INPUT", path);
+                Page root = link(path, file, version);
                 if (!version.getAsBoolean()) throw new Failure("REAPPLY", path);
                 return new Program(version, root, functions());
             });
@@ -147,19 +148,19 @@ public final class LuaCodeLibrary {
     }
 
     private static final class Visit {
-        final FileWebImport node;
-        final Iterator<FileWebImport> children;
-        Visit(FileWebImport node) {
+        final LuaFile node;
+        final Iterator<LuaFile> children;
+        Visit(LuaFile node) {
             this.node = node;
-            children = node.children().iterator();
+            children = node.getLuaImports().values().iterator();
         }
     }
 
     /** 后序遍历使子页先就绪。共享依赖只连接一次，当前路径上的回边才构成循环。 */
-    private Page link(String root, FileWebImport first, BooleanSupplier current) {
+    private Page link(String root, LuaFile first, BooleanSupplier current) {
         var pending = new ArrayDeque<Visit>();
         var visiting = new HashSet<String>();
-        var pages = new IdentityHashMap<FileWebImport, Page>();
+        var pages = new IdentityHashMap<LuaFile, Page>();
         pending.push(new Visit(first));
         visiting.add(first.path());
         while (!pending.isEmpty()) {
@@ -172,15 +173,10 @@ public final class LuaCodeLibrary {
                 continue;
             }
             var node = visit.node;
-            var data = node.data();
-            var names = data.get("import").orElseThrow().toJava(DataObject.class);
             var links = new LinkedHashMap<String, Page>();
-            for (String alias : names.values().keySet()) {
-                var child = node.getNickname(alias).orElseThrow(() -> new Failure("LUA_IMPORT_NOT_FOUND", alias));
-                links.put(alias, pages.get(child));
-            }
+            node.getLuaImports().forEach((alias, child) -> links.put(alias, pages.get(child)));
             String file = FileWebStorage.canonical(root, node.path());
-            String source = data.get("source").orElseThrow().toJava(String.class);
+            String source = node.getLuaSource();
             // 不同入口可以到达同一页。别名及其目标版本也一致时，复用页身份和账号内的初始化结果。
             var compiled = files.compute(file, (path, old) -> {
                 if (!current.getAsBoolean()) throw new Failure("REAPPLY", path);

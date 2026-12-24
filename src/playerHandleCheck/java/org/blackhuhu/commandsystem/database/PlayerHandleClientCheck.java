@@ -155,6 +155,7 @@ public final class PlayerHandleClientCheck {
                     log("Versioned Lua hosts exposed only annotated methods, with aliases, side filtering and non-callable groups");
                     log("Private Lua functions: per-Ref isolation, shared imports, public fallback, live replacement and revocation");
                     log("command.exec forwarded client to server to original client, validated server to client, restricted system to local calls");
+                    log("lua_instance/read: HTML entry, script-only dependencies, exported functions, isolation and reload verified");
                     log("lua_instance/read: compiled code pages, aliases, cycle rejection, ID reuse, weak/strong retention, frame cancellation, dirty refresh");
                     log("Lua: deferred refresh on frame request, one dependency read, alias change, failed compile recovery, pending cancel and destroy");
                     log("Lua: superseded refresh retried, next change observed on the original Ref");

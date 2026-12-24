@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** 仅解析外部字段路径与作用域局部值。脚本表达式仍保存在文件节点中，不在更新线程运行。 */
+/** 解析外部字段路径与作用域局部值，给嵌入函数提供独立的参数表。 */
 record ScopeData(FileNode owner, DataObject values, ScopeData parent) {
     private static final Pattern FIELD = Pattern.compile("\\{\\{\\s*([\\w.-]+)\\s*}}");
 
@@ -49,6 +49,13 @@ record ScopeData(FileNode owner, DataObject values, ScopeData parent) {
         return FIELD.matcher(text).replaceAll(match -> Matcher.quoteReplacement(
                 find(match.group(1)).filter(value -> !value.current().isNull())
                         .map(value -> String.valueOf(value.toJava(Object.class))).orElse("")));
+    }
+
+    DataObject arguments() {
+        var fields = new java.util.LinkedHashMap<String, ValueContainer>();
+        for (ScopeData cursor = this; cursor != null; cursor = cursor.parent)
+            cursor.values.values().forEach(fields::putIfAbsent);
+        return new org.blackhuhu.commandsystem.util.data_object.DataObject(fields);
     }
 
     private record Read(int depth, String key) {}

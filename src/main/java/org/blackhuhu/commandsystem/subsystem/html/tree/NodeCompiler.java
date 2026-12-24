@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 
 /** 按属性键与生效值复用已转换参数和 CSS 函数。每一版只保留本次仍在使用的组合。 */
 final class NodeCompiler {
@@ -41,7 +42,8 @@ final class NodeCompiler {
 
     CompiledNode compile(long id, FileNode file, CompiledNode old, ComponentBinding component,
                          CompiledNode parent, Map<String, String> literals, DataObject edits,
-                         StyleSheet sheet, StyleSheet.Target target, ScopeData scope) {
+                         StyleSheet sheet, StyleSheet.Target target, ScopeData scope, PageScript.Bindings bindings)
+            throws InterruptedException, ExecutionException {
         var styles = new LinkedHashMap<String, String>();
         if (parent != null) parent.styles().forEach((key, value) -> {
             if (registry.css().declaration(key).orElseThrow().inherited()) styles.put(key, value);
@@ -58,13 +60,7 @@ final class NodeCompiler {
             if (registry.css().declaration(key).isPresent()) styles.put(key.toLowerCase(Locale.ROOT), value);
             else fields.put(key, value);
         });
-        // 已登记样式的简单字段引用可从外部参数取值。其他表达式留给所属脚本作用域。
-        file.getLuaBindings().forEach((key, expression) -> {
-            if (registry.css().declaration(key).isPresent() && expression.matches("[\\w.-]+")) {
-                scope.find(expression).filter(v -> !v.current().isNull()).ifPresent(value ->
-                        styles.put(key.toLowerCase(Locale.ROOT), value.toJava(Object.class).toString()));
-            }
-        });
+        if (bindings != null) bindings.apply(styles, scope);
         if (edits != null) edits.values().forEach((key, value) -> {
             String normalized = key.toLowerCase(Locale.ROOT);
             if (!key.isBlank() && !key.chars().anyMatch(Character::isWhitespace)
@@ -103,11 +99,11 @@ final class NodeCompiler {
         var data = new org.blackhuhu.commandsystem.util.data_object.DataObject(fields);
         boolean sameData = old != null && old.data().getStates().equals(target.states())
                 && NodeData.sameFields(old.data().fields, data);
-        if (sameComponent && sameData && old.file() == file && old.styles().equals(styles)
+        if (sameComponent && sameData && old.file() == file && old.bindings() == bindings && old.styles().equals(styles)
                 && old.renders().equals(methods) && old.layouts().equals(layouts)) return old;
         var functions = methods.equals(file.getRenderMethods()) ? file.getRenderMethods()
                 : old != null && old.renders().equals(methods) ? old.renders() : List.copyOf(methods);
-        return new CompiledNode(id, file, component, sameData ? old.data() : new NodeData(data, target.states()),
+        return new CompiledNode(id, file, component, bindings, sameData ? old.data() : new NodeData(data, target.states()),
                 edits, Collections.unmodifiableMap(styles), intrinsic, functions,
                 Collections.unmodifiableSequencedMap(layouts), Set.copyOf(inputs));
     }

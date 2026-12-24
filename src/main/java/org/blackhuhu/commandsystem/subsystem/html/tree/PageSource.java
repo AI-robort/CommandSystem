@@ -7,11 +7,14 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContain
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
+import org.blackhuhu.commandsystem.database.html.HtmlStorage;
 
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BooleanSupplier;
+import java.util.function.BiFunction;
 
 /** 每页一份授权和脏状态。已发布的节点持有原始文件根，刷新不会就地替换引用。 */
 final class PageSource {
@@ -19,10 +22,13 @@ final class PageSource {
     private final String page;
     private final BooleanSupplier dirty;
     private final BooleanSupplier access;
+    final BiFunction<String, luaRef, DataHandle> script;
     private volatile FileRoot loaded;
 
-    PageSource(DataHandle handle, String page, BooleanSupplier owner) {
-        this.handle = handle;
+    PageSource(HtmlStorage.Grant grant, String page) {
+        handle = grant.source();
+        script = grant.script();
+        var owner = grant.access();
         this.page = page;
         var read = handle.getBridges().get("read");
         if (read == null) throw new IllegalArgumentException("无法签发 HTML 文件句柄 " + handle.key().orElse(""));

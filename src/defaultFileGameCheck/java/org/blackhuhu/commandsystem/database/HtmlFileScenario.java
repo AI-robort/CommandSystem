@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.database;
 
 import org.blackhuhu.commandsystem.api.subsystem.html.file.FileRoot;
+import org.blackhuhu.commandsystem.api.subsystem.lua.LuaFile;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebHandle;
 
 import java.io.IOException;
@@ -100,6 +101,17 @@ final class HtmlFileScenario {
         var external = scripts.getFirst();
         var inline = scripts.getLast();
         var common = handle.node("common.lua").orElseThrow();
+        check(common instanceof LuaFile && page.getLuaImports().size() == 2
+                && page.getLuaImports().get("inner") == common
+                && page.getLuaImports().get("outside").getLuaImports().get("shared") == common,
+                "Lua 视图未复用脚本节点，或将样式与循环模板纳入了依赖");
+        String compiled = page.getLuaSource();
+        check(compiled.contains("open(data)") && compiled.contains("return title")
+                && compiled.contains("_ENV[\"") && !compiled.contains("<template>")
+                && !page.data().get("content").orElseThrow().toJava(String.class).contains("_ENV["),
+                "HTML 未分离嵌入方法或改动文件原文");
+        try { page.getLuaImports().clear(); throw new AssertionError("代码依赖表可写"); }
+        catch (UnsupportedOperationException expected) {}
         check(scripts.size() == 2 && external.alias().equals("outside")
                 && external.origin() == page.getNickname("outside").orElseThrow()
                 && external.imports().get("shared") == common && inline.origin() == page

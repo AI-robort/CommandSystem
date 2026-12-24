@@ -14,7 +14,7 @@ import java.util.function.Function;
 /** 同一文件版本可跨入口复用的静态声明。仅保存原始引用，不持有已签发的文件节点。 */
 @ApiStatus.Internal
 public record HtmlDocument(List<Import> imports, Map<String, String> aliases, List<Tag> roots,
-                           List<Block> styles, List<Block> scripts) implements FileWebDocumentParser.Document {
+                           List<Block> styles, List<Block> scripts, String functions) implements FileWebDocumentParser.Document {
     public HtmlDocument {
         imports = List.copyOf(imports);
         aliases = Map.copyOf(aliases);
@@ -30,7 +30,7 @@ public record HtmlDocument(List<Import> imports, Map<String, String> aliases, Li
 
     /** 同一份标签可展开多次。引用的子页面不属于 children，避免跨文件复制和递归展开。 */
     public record Tag(String name, String reference, Map<String, String> attributes, Map<String, String> bindings,
-                      Map<String, String> values, List<Tag> children) {
+                      Map<String, String> values, Map<String, EmbeddingFactory> factories, List<Tag> children) {
         public Tag {
             attributes = snapshot(attributes);
             bindings = snapshot(bindings);

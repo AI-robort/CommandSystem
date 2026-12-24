@@ -117,6 +117,7 @@ public final class WatchedBakeGameCheck {
                                 + "HTML FileRoot via file_web/get_build: templates, cyclic imports, CSS and Lua embedding, grants and refresh verified\n"
                                 + "Nested pack isolation, in-pack parent paths and custom in-memory resource parser verified\n"
                                 + "get_build/read: server key isolation, direct root node, raw file, player identity, reload and dirty propagation\n"
+                                + "lua_instance/read: HTML entry, script-only dependencies, exported functions, isolation and reload verified\n"
                                 + "lua_instance/read: two players with the same ID, private data, compiled imports, frame cancellation, hot reload and logout verified\n"
                                 + "Lua: deferred refresh on frame request, one dependency read across accounts, alias change, failed compile recovery, pending cancel and destroy\n"
                                 + "Lua: superseded refresh retried, next change observed, logout rejected the in-flight result\n"

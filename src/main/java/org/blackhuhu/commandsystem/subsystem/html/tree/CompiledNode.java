@@ -14,7 +14,7 @@ import java.util.Set;
  * 只属于一次成功准备的节点结果。保留当时的文件节点，绘制不再从句柄或注册表查最新版。
  * 位置由排布单独保存，因此仅移动、滚动或调整宽度时也可以复用这个结果。
  */
-record CompiledNode(long id, FileNode file, ComponentBinding component, NodeData data,
+record CompiledNode(long id, FileNode file, ComponentBinding component, PageScript.Bindings bindings, NodeData data,
                     DataObject edits, Map<String, String> styles, List<RenderFunction> intrinsic,
                     List<RenderFunction> renders, SequencedMap<String, LayoutMethod> layouts,
                     Set<String> layoutInputs) {

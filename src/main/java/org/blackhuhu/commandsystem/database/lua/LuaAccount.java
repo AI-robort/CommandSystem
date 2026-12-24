@@ -173,6 +173,17 @@ final class LuaAccount {
             if (stopping || closed || !active.valid() || (program != null && !program.current().getAsBoolean()))
                 throw new IllegalStateException("Lua 申请已过期");
             clean();
+            // 外层拥有发布时机。上一版继续使用原程序，候选不能提前改变屏幕上的点击行为。
+            LuaInstance compatible = null;
+            if (request.previous != null) {
+                var previous = find(request.previous.getLuaID());
+                if (previous != null && previous.owns(request.issuer, request.previous, request.source.path())) {
+                    compatible = previous;
+                    var view = (LuaInstance.View) request.previous;
+                    if (view.program.root() == program.root())
+                        return LuaData.object(Map.of("ref", view, "functions", view.functions));
+                }
+            }
             String id = request.id;
             if (id == null) {
                 do { id = UUID.randomUUID().toString(); } while (find(id) != null || saved.contains(id));
@@ -181,6 +192,7 @@ final class LuaAccount {
             boolean replace = old != null && !old.path.equals(request.source.path());
             if (program == null && (old == null || replace || !old.needsRefresh(request.issuer))) return null;
             var ref = old == null || replace ? new LuaInstance(this, id, request.source.path(), request.creation) : old;
+            if (compatible != null) ref.inherit(compatible);
             var restore = program == null ? null : ref.prepareRestore(program);
             var access = active.access();
             var view = ref.view(request.issuer, access);
@@ -197,7 +209,7 @@ final class LuaAccount {
                         }
                         if (restore != null) {
                             restore.run();
-                            view.program = program;
+                            view.program = request.pinned ? new Program(() -> true, program.root(), program.functions()) : program;
                         }
                         retain(ref);
                         request.observe(ref, access, dirty);

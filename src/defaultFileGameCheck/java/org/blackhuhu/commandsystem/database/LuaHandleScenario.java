@@ -909,6 +909,44 @@ final class LuaHandleScenario {
                 && status.get("direct").orElseThrow().toJava(Long.class) == previous + 1, "函数未按端懒加载");
     }
 
+    private void htmlPage() {
+        write("ui/main.html", """
+                <style>div { color: red; }</style>
+                <import path="other.html" as="Child"/>
+                <import path="actions.lua" as="events"/>
+                <lua src="lib/include.lua"/>
+                <lua>
+                  import extra.lua as extra
+                  local base = 7
+                  function step() count = (count or 0) + 1 return count end
+                  return { total = function() return base + extra.read() + events.read() + shared() end }
+                </lua>
+                <template><Child/><div onclick:="step()" title:="count"/></template>
+                """);
+        write("ui/other.html", "<import path='main.html' as='main'/><lua>not valid lua!</lua>");
+        write("ui/actions.lua", "function read() return 3 end");
+        write("ui/extra.lua", "function read() return 5 end");
+        write("ui/lib/include.lua", "import value.lua as inner\nfunction shared() return inner.read() end");
+        write("ui/lib/value.lua", "function read() return 2 end");
+        var handle = open("lua-check/ui/main.html", "html-source", null);
+        var first = ref(handle);
+        var second = ref(open("lua-check/ui/./main.html", null, luaRef.Creation.AUTOMATIC));
+        check(first != second && first.getPath().equals("lua-check/ui/main.html")
+                && value(first.call("total", List.of())) == 17
+                && value(first.call(List.of("events"), "read", List.of())) == 3,
+                "HTML 入口混入了模板依赖，或别名、相对路径和导出表错误");
+        check(value(first.call("step", List.of())) == 1 && value(first.call("step", List.of())) == 2
+                && value(second.call("step", List.of())) == 1, "HTML 两个 Ref 共用了私有值");
+        check(ref(handle) == first && !dirty(handle), "HTML 入口不能按原 ID 复用");
+        write("ui/extra.lua", "function read() return 8 end");
+        waitDirty(handle);
+        check(value(first.call("total", List.of())) == 20 && value(first.call("step", List.of())) == 3,
+                "HTML 依赖刷新失败或重置了 Ref");
+        error(open("lua-check/ui/other.html", null, null), "LUA_COMPILE_ERROR");
+        await(first.destroy());
+        await(second.destroy());
+    }
+
     CompletableFuture<Void> run(LuaHandleScenario peer) {
         return CompletableFuture.runAsync(() -> {
             write("commands.lua", """
@@ -965,6 +1003,7 @@ final class LuaHandleScenario {
             write("other.lua", "function main() return 42 end function park() gate.park() end");
             write("loop.lua", "import loop.lua as loop");
             write("args.json", "{\"number\":7,\"nil\":null}");
+            htmlPage();
             references();
             functions(peer == null, 0);
             String side = peer == null ? "CLIENT" : "SERVER";

@@ -8,7 +8,9 @@ import org.squiddev.cobalt.debug.DebugFrame;
 import org.squiddev.cobalt.debug.Upvalue;
 import org.squiddev.cobalt.function.LuaFunction;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,6 +35,9 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
     private LuaImage image;
     private final Map<String, LuaFields> locals = new HashMap<>();
     Hosts hosts;
+    LuaEnvironment.Observer observe;
+    StaticUndo.Readers readers;
+    private Set<Upvalue> sharedReads;
     // 只缓存按名转发的 Lua 入口，实际调用时重新取得 Java 函数。
     Map<String, LuaValue> hostViews;
     private Map<String, DataObject> inputs = Map.of();
@@ -240,7 +245,12 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
 
     public static void beforeAccess(Upvalue cell) throws LuaError, UnwindThrowable {
         var frame = current();
-        if (frame == null || frame.shared == null || !frame.shared.contains(cell)) return;
+        if (frame == null) return;
+        if (frame.observe != null && frame.image.shared(cell)) {
+            if (frame.sharedReads == null) frame.sharedReads = new HashSet<>();
+            frame.sharedReads.add(cell);
+        }
+        if (frame.shared == null || !frame.shared.contains(cell)) return;
         frame.returnPoint = frame.safeReturn();
         frame.transfer = true;
         frame.state.handleInterrupt(); // 当前 LuaState 的处理器固定返回 SUSPEND
@@ -277,10 +287,14 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
                     var result = run(input);
                     return result == null || !finished() ? null : LuaValues.freeze(result);
                 }
+                var notifications = new ArrayList<Runnable>();
+                List<ValueContainer> result;
                 synchronized (kernel.sharedAccess) {
                     checkActive();
-                    return runShared(input);
+                    result = runShared(input, notifications);
                 }
+                notifications.forEach(Runnable::run);
+                return result;
             } catch (LuaError | RuntimeException | Error failure) {
                 failed = true;
                 throw failure;
@@ -290,7 +304,7 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
         }
     }
 
-    private List<ValueContainer> runShared(Varargs input) throws LuaError {
+    private List<ValueContainer> runShared(Varargs input, List<Runnable> notifications) throws LuaError {
         var protectedCells = shared;
         enterSerial();
         deferPreemption(50_000);
@@ -298,13 +312,18 @@ public final class LuaSlice implements org.blackhuhu.commandsystem.api.subsystem
         try {
             var result = run(input);
             if (exhausted) throw LuaValues.error("Lua 共享操作超出执行限额");
-            if (backToPool) {
-                rejoin(protectedCells);
-                return null;
-            }
-            if (!finished() || result == null) throw LuaValues.error("共享操作中不能挂起");
+            if (!backToPool && (!finished() || result == null)) throw LuaValues.error("共享操作中不能挂起");
             // 返回的表可能仍由共享闭包持有，必须先取快照再交还执行权。
-            return LuaValues.freeze(result);
+            var values = backToPool ? null : LuaValues.freeze(result);
+            if (readers != null) {
+                for (var snapshot : undo) snapshot.changed(readers, notifications);
+                if (sharedReads != null) {
+                    readers.subscribe(state, sharedReads, observe.mark());
+                    sharedReads.clear();
+                }
+            }
+            if (backToPool) rejoin(protectedCells);
+            return values;
         } catch (LuaError | RuntimeException | Error failure) {
             for (var snapshot : undo) snapshot.restore();
             throw failure;

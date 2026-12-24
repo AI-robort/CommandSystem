@@ -8,6 +8,7 @@ import org.blackhuhu.commandsystem.api.subsystem.html.HtmlRegistry;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.RenderFrame;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.HtmlRef;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.LuaFunction;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -26,6 +27,7 @@ final class HtmlPage implements HtmlRef {
     private volatile Throwable error;
     private volatile PageSource source;
     private volatile boolean closed;
+    volatile LuaFunction sender;
     private Runnable detach;
     private boolean ready;
     private DataObject input;
@@ -80,8 +82,11 @@ final class HtmlPage implements HtmlRef {
     }
 
     @Override public void receiveMail(MailFrame frame) {
-        // 本阶段没有绑定 Lua 或约定的收件键，不消费其他层的消息。
+        if (!closed && sender == null) sender = frame.getSender();
     }
+
+    synchronized void scriptChanged() { if (!closed) revision++; }
+    synchronized void scriptError(Throwable failure) { if (!closed) error = cause(failure); }
 
     @Override public void render(RenderFrame frame) {
         RenderSystem.assertOnRenderThread();
@@ -233,6 +238,7 @@ final class HtmlPage implements HtmlRef {
                 visible = null; // 由未完成的任务统一归还它正在借用的资源。
             }
             source = null;
+            sender = null;
         }
         if (unregister != null) unregister.run();
         if (visible != null) dispose(visible, pending == null ? null : pending.next);
@@ -262,7 +268,7 @@ final class HtmlPage implements HtmlRef {
         final DataObject data = input;
         final long generation = revision;
         final boolean fallback;
-        final UpdateFrame update = new UpdateFrame(registry, before, next, width, height,
+        final UpdateFrame update = new UpdateFrame(HtmlPage.this, files, registry, before, next, width, height,
                 Map.copyOf(edits), hovered, () -> ++nextId);
         final Thread worker = Thread.ofVirtual().name("commandsystem-html-update").unstarted(this);
         volatile boolean compiling;

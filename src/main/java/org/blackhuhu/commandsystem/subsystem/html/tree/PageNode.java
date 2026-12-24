@@ -75,11 +75,18 @@ class PageNode extends NodeData implements VirtualNode {
         return compiled.layouts().equals(compiled.file().getLayoutMethods()) ? Map.of() : compiled.layouts();
     }
 
-    // 文件上的表达式仍由 FileNode 持有。本阶段未装入 Lua 运行实例，没有可提交的脚本触发器。
-    @Override public Map<String, LuaEmbedding> getOperations() { return Map.of(); }
+    @Override public Map<String, LuaEmbedding> getOperations() {
+        return compiled.bindings() == null ? Map.of() : compiled.bindings().events;
+    }
     @Override public List<Timer> getTimers() { return List.of(); }
     @Override public List<Condition> getConditions() { return List.of(); }
-    @Override public boolean triggerOperation(OperationFrame frame) { return false; }
+    @Override public boolean triggerOperation(OperationFrame frame) {
+        var method = getOperations().get(frame.getKey());
+        if (method == null || !compiled.bindings().active()) return false;
+        var data = frame.getData();
+        method.call(data == null ? new org.blackhuhu.commandsystem.util.data_object.DataObject() : data);
+        return true;
+    }
     @Override public void triggerTime(long tick) {}
     @Override public void triggerConditions() {}
 

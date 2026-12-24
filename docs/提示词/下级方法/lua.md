@@ -135,7 +135,9 @@ CompletionStage<List<ValueContainer>> result = handle.get("read", null).thenComp
 
 ### 文件网和代码页
 
-1. Lua 自己申请 `file_web` 并持有本次授权的读取句柄。以 `source` 字段编译源码，从 `import` 取得别名，用 `getNickname` 逐层连接子页。一个文件可以有多个别名，两个分支也能引用同一页。
+客户端和服务端的 `lua_instance` 都接受 `.lua` 或 `.html` 入口。例如传入 `{"path":"ui/main.html"}`，通过 `get("read", null)` 取得 `ref`，就能调用文件内具名的 Lua 函数。这个操作只申请脚本实例，无需创建界面。模板使用的实例由 [HTML 层](../三大功能/GuiVM.md#虚拟节点的-lua-嵌入和触发)独立申请。
+
+1. Lua 自己申请 `file_web` 并持有本次授权的读取句柄。按本端选中的文件解析器确认入口具备脚本能力。用 [LuaFile](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/lua/LuaFile.java) 的 `getLuaSource()` 编译源码，只沿 `getLuaImports()` 返回的别名连接子页。一个文件可以有多个别名，两个分支也能引用同一页。HTML 样式和仅用于模板展开的导入不产生代码依赖。
 2. 同一逻辑端的代码库保留公共文件网版本和编译原型。每个入口版本有完整的代码页关系。解析过程先准备子页，公共依赖只编译一次。遇到循环导入返回 `LUA_IMPORT_CYCLE`，语法错误返回 `LUA_COMPILE_ERROR`，取实例时不执行脚本。
 3. 账号在授权提交成功后登记实例。换入口时先验证新代码，再于提交时销毁旧 Ref 及其帧，防止失败申请破坏原数据。省略 ID 时，同一句柄连续读取也会创建独立实例。
 
@@ -214,7 +216,7 @@ flowchart TD
 
 例如只有一条工作线程，Ref A 有 100 帧就绪，Ref B 只有 1 帧就绪。即使 A 先提交了全部调用，B 也应在 A 用完这一轮的执行额度后获得机会。若有两条空闲工作线程，A 和 B 可以各运行一帧。
 
-后续 HTML 界面中，**每个文件节点各自持有一个 Ref**。一个界面有 100 个文件节点，其中 2 个有就绪帧，其余 98 个空闲或等待回包时，只有这 2 个 Ref 参与调度。
+HTML 文件实例按需取得 Ref。同文件实例中的普通标签共用一个 Ref，重复导入同一模板的各次展开独立持有 Ref。一个界面有 100 个脚本实例，其中 2 个有就绪帧，其余 98 个空闲或等待回包时，只有这 2 个 Ref 参与调度。
 
 ### 运行、挂起与唤醒
 

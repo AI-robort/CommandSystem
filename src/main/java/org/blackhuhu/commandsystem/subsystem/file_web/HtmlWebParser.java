@@ -4,6 +4,7 @@ import org.blackhuhu.commandsystem.api.database.file.FileWebDocumentParser;
 import org.blackhuhu.commandsystem.api.subsystem.file_web.RegisterFileWebParser;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
+import org.blackhuhu.commandsystem.subsystem.html.file.EmbeddingFactory;
 import org.blackhuhu.commandsystem.subsystem.html.file.HtmlDocument;
 import org.blackhuhu.commandsystem.subsystem.html.file.HtmlDocument.Block;
 import org.blackhuhu.commandsystem.subsystem.html.file.HtmlDocument.Tag;
@@ -23,7 +24,8 @@ import java.util.regex.Pattern;
 /** 每次只解析一份 HTML。所有外部路径都由文件网从声明文件所在目录连接。 */
 @Version("1.0")
 @RegisterFileWebParser("html")
-public final class HtmlWebParser implements FileWebDocumentParser {
+public final class HtmlWebParser implements FileWebDocumentParser.ScriptProvider {
+    private final EmbeddingFactory.Pool factories = new EmbeddingFactory.Pool();
     private static final int MAX_DEPTH = 256;
     private static final Pattern LINE = Pattern.compile(
             "(?:\"([^\"]+)\"|'([^']+)'|([^\\s\"']+))(?:\\s+(?i:as)\\s+(\\S+))?");
@@ -36,7 +38,8 @@ public final class HtmlWebParser implements FileWebDocumentParser {
         var page = Jsoup.parse(protect(source), "", Parser.xmlParser());
         var builder = new Builder();
         var roots = builder.children(page, 0);
-        return new HtmlDocument(builder.imports, builder.aliases, roots, builder.styles, builder.scripts);
+        return new HtmlDocument(builder.imports, builder.aliases, roots, builder.styles, builder.scripts,
+                builder.functions.toString());
     }
 
     /** 先隔离原文块。Lua 比较、字符串中的标签、CSS 选择器和实体原文均不参与标记解析。 */
@@ -72,7 +75,9 @@ public final class HtmlWebParser implements FileWebDocumentParser {
     }
 
     /** 解析器由本端共享，所有构建期间的可变状态均属于本次调用。 */
-    private static final class Builder {
+    private final class Builder {
+        private final StringBuilder functions = new StringBuilder();
+        private int count;
         private final List<Import> imports = new ArrayList<>();
         private final Map<String, String> aliases = new LinkedHashMap<>();
         private final List<Block> styles = new ArrayList<>();
@@ -85,7 +90,7 @@ public final class HtmlWebParser implements FileWebDocumentParser {
             for (var child : parent.childNodes()) {
                 if (child instanceof TextNode text && !text.isBlank()) {
                     var attrs = Map.of("text", text.getWholeText());
-                    result.add(new Tag("text", "", attrs, Map.of(), attrs, List.of()));
+                    result.add(new Tag("text", "", attrs, Map.of(), attrs, Map.of(), List.of()));
                 }
                 if (!(child instanceof Element element)) continue;
                 String name = element.normalName();
@@ -124,7 +129,9 @@ public final class HtmlWebParser implements FileWebDocumentParser {
                 } else if (!key.equalsIgnoreCase("style")) values.put(key, value);
             }
             bindings.keySet().forEach(values::remove);
-            return new Tag(element.normalName(), reference, attrs, bindings, values, children(element, depth + 1));
+            var methods = factories.prepare(bindings, count, functions);
+            count += methods.size();
+            return new Tag(element.normalName(), reference, attrs, bindings, values, methods, children(element, depth + 1));
         }
 
         private void block(Element element, boolean lua) throws IOException {
