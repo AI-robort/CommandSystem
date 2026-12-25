@@ -39,7 +39,7 @@ public final class HtmlWebParser implements FileWebDocumentParser.ScriptProvider
         var builder = new Builder();
         var roots = builder.children(page, 0);
         return new HtmlDocument(builder.imports, builder.aliases, roots, builder.styles, builder.scripts,
-                builder.functions.toString());
+                builder.functions.toString(), builder.onLoad);
     }
 
     /** 先隔离原文块。Lua 比较、字符串中的标签、CSS 选择器和实体原文均不参与标记解析。 */
@@ -83,6 +83,7 @@ public final class HtmlWebParser implements FileWebDocumentParser.ScriptProvider
         private final List<Block> styles = new ArrayList<>();
         private final List<Block> scripts = new ArrayList<>();
         private boolean template;
+        private EmbeddingFactory onLoad;
 
         private List<Tag> children(Element parent, int depth) throws IOException {
             if (depth > MAX_DEPTH) throw new IOException("HTML 标签嵌套过深");
@@ -98,6 +99,11 @@ public final class HtmlWebParser implements FileWebDocumentParser.ScriptProvider
                     case "template" -> {
                         if (depth != 0 || template) throw new IOException("重复或嵌套的 template");
                         template = true;
+                        if (element.hasAttr("onload:")) {
+                            String body = element.attr("onload:");
+                            if (body.isBlank()) throw new IOException("模板 onload 绑定为空");
+                            onLoad = factories.prepare(Map.of("onload", body), count++, functions).get("onload");
+                        }
                         result.addAll(children(element, depth + 1));
                     }
                     case "import" -> {

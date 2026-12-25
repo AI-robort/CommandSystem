@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.subsystem.html.tree;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.locale.Language;
+import net.minecraft.network.chat.Component;
 import org.blackhuhu.commandsystem.api.gui_vm.MailFrame;
 import org.blackhuhu.commandsystem.api.gui_vm.OperationFrame;
 import org.blackhuhu.commandsystem.api.subsystem.html.HtmlRegistry;
@@ -10,6 +11,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.RenderFrame;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.HtmlRef;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.LuaFunction;
+import org.blackhuhu.commandsystem.gui_vm.BackgroundLayer;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -22,7 +24,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /** 页面以一个串行更新任务准备下一版。锁只保护输入与交接，不包围文件、组件、排布或绘制。 */
-final class HtmlPage implements HtmlRef {
+final class HtmlPage implements HtmlRef, BackgroundLayer {
     private final HtmlRegistry registry;
     private final Map<Long, DataObject> edits = new HashMap<>();
     // 脏项保留到匹配版本成功发布。等待期间再次置脏、取消或编译失败都不提前出队。
@@ -89,7 +91,7 @@ final class HtmlPage implements HtmlRef {
             changed.removeIf(key -> NodeData.same(before.get(key), after.get(key)));
             if (error == null && changed.isEmpty()) return;
             input = snapshot;
-            if (current.view == null || error != null || job != null && !job.local) rebuild = true;
+            if (current.view == null || error != null || job != null && !job.local || current.loadsInput()) rebuild = true;
             if (!rebuild) {
                 changed.removeIf(key -> !current.inputs.reads(key));
                 if (changed.isEmpty()) return;
@@ -117,13 +119,27 @@ final class HtmlPage implements HtmlRef {
     }
     synchronized void scriptError(Throwable failure) { if (!closed) error = cause(failure); }
 
+    @Override public void updateHidden(int width, int height) {
+        RenderSystem.assertOnRenderThread();
+        if (isClosed()) { close(); return; }
+        advance(width, height, -1, -1);
+    }
+
     @Override public void render(RenderFrame frame) {
         RenderSystem.assertOnRenderThread();
         if (isClosed()) { close(); return; }
         if (frame.getScreenWidth() <= 0 || frame.getScreenHeight() <= 0) return;
         advance(frame.getScreenWidth(), frame.getScreenHeight(), frame.getMouseX(), frame.getMouseY());
         var view = current.view;
-        if (view == null || closed) return;
+        if (closed) return;
+        if (view == null) {
+            if (error != null) {
+                var font = Minecraft.getInstance().font;
+                frame.getGuiGraphics().drawCenteredString(font, Component.translatable("screen.commandsystem.html.invalid"),
+                        frame.getScreenWidth() / 2, (frame.getScreenHeight() - font.lineHeight) / 2, 0xffffb9a1);
+            }
+            return;
+        }
         callbacks++;
         try { view.draw(frame); }
         finally { endCallback(); }
@@ -171,7 +187,7 @@ final class HtmlPage implements HtmlRef {
                         processed = !finished.fallback && current.view != null && !source.isCurrent(current.root)
                                 ? published : revision;
                         retryAt = now + TimeUnit.MILLISECONDS.toNanos(300);
-                    } else if (finished.fallback || !source.changed()) {
+                    } else if ((finished.fallback || !source.changed()) && !finished.next.queriesChanged()) {
                         retired = current.resources;
                         current = finished.next;
                         processed = published = revision;
@@ -188,7 +204,7 @@ final class HtmlPage implements HtmlRef {
             }
             retained = current.resources;
             if (job == null) {
-                boolean dirty = source.changed();
+                boolean dirty = source.changed() || current.queriesChanged();
                 boolean retry = dirty && now >= retryAt;
                 if (processed != revision || retry) {
                     // 文件暂不可用时，仍允许在最后一次成功的文件版本上处理节点写入。
@@ -316,7 +332,8 @@ final class HtmlPage implements HtmlRef {
 
         Job(boolean fallback) {
             this.fallback = fallback;
-            local = !rebuild && before.view != null && (fallback || files.isCurrent(before.root) && !files.changed());
+            local = !rebuild && before.view != null && !before.queriesChanged()
+                    && (fallback || files.isCurrent(before.root) && !files.changed());
             next = local ? new UpdateFrame.State(before) : new UpdateFrame.State();
             Map<Long, DataObject> writes;
             if (local) {

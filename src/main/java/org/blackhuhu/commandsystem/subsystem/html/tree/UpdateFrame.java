@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.subsystem.html.file.FileRoot;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.ScopeMethod;
 import org.blackhuhu.commandsystem.subsystem.html.file.EmbeddingFactory;
+import org.blackhuhu.commandsystem.subsystem.html.file.HtmlDocument;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -39,6 +40,7 @@ final class UpdateFrame {
         final Map<ScopeKey, ScopeData.Expansion> scopes;
         final Map<FileRoot, StyleSheet> sheets;
         final Map<Long, Script> scripts;
+        final Map<Long, PageScript.Load> loads;
         final Map<Long, Set<Integer>> hoverTargets;
         final InputIndex inputs;
         FileRoot root;
@@ -52,6 +54,7 @@ final class UpdateFrame {
             scopes = new HashMap<>();
             sheets = new IdentityHashMap<>();
             scripts = new HashMap<>();
+            loads = new HashMap<>();
             hoverTargets = new HashMap<>();
             inputs = new InputIndex();
         }
@@ -62,10 +65,21 @@ final class UpdateFrame {
             scopes = base.scopes;
             sheets = base.sheets;
             scripts = base.scripts;
+            loads = base.loads;
             hoverTargets = base.hoverTargets;
             inputs = base.inputs;
             properties = base.properties;
             root = base.root;
+        }
+
+        boolean queriesChanged() {
+            for (var load : loads.values()) if (load.dirty()) return true;
+            return false;
+        }
+
+        boolean loadsInput() {
+            for (var load : loads.values()) if (load.factory().usesInput()) return true;
+            return false;
         }
     }
 
@@ -99,7 +113,8 @@ final class UpdateFrame {
     void compile(FileRoot root, DataObject data) throws Exception {
         next.root = root;
         path.add(root);
-        children(root.getRoots(), null, null, new ScopeData(null, data, null), 0, null, 0);
+        var input = load(0, root, new ScopeData(null, data, null));
+        children(root.getRoots(), null, null, input, 0, null, 0);
         next.properties = compiler.properties;
         next.view = new PageView(layout, previous.view, compiler.visits);
     }
@@ -219,7 +234,7 @@ final class UpdateFrame {
             try {
                 // 导入页接收宿主的显式参数。插槽内容仍然使用调用位置的作用域。
                 var parameters = new ScopeData(file, new org.blackhuhu.commandsystem.util.data_object.DataObject(literals), scope);
-                children(imported.getRoots(), box, null, parameters, id,
+                children(imported.getRoots(), box, null, load(id, imported, parameters), id,
                         new Projection(file.children(), scope, owner, projection), depth + 1);
             } finally {
                 path.remove(imported);
@@ -231,23 +246,35 @@ final class UpdateFrame {
         }
     }
 
-    /** 0 属于页面入口。每处实际导入用自己的稳定宿主 ID，插槽沿用声明者的 ID。 */
-    private PageScript.Bindings bind(long owner, long id, FileNode file, CompiledNode old) throws Exception {
-        if (file.getLuaBindings().isEmpty()) return null;
-        var factories = EmbeddingFactory.of(file);
-        if (factories.isEmpty()) return null;
+    private ScopeData load(long owner, FileRoot root, ScopeData scope) throws Exception {
+        var factory = HtmlDocument.loader(root);
+        if (factory == null) return scope;
+        var load = script(owner, root).load(factory, scope, previous.loads.get(owner));
+        next.loads.put(owner, load);
+        return new ScopeData(scope.owner(), load.data(), scope);
+    }
+
+    /** 0 属于页面入口。加载函数和普通绑定共用同一文件实例，重复导入各自拥有独立的实例。 */
+    private PageScript script(long owner, FileRoot root) throws Exception {
         var script = next.scripts.get(owner);
         if (script == null) {
             var last = previous.scripts.get(owner);
-            var root = file.getRoot();
             script = last != null && root == last.file ? last : new Script(root,
                     PageScript.open(page, files, root, last == null ? null : last.session));
             next.resources.add(script.session);
             next.scripts.put(owner, script);
         }
+        return script.session;
+    }
+
+    private PageScript.Bindings bind(long owner, long id, FileNode file, CompiledNode old) throws Exception {
+        if (file.getLuaBindings().isEmpty()) return null;
+        var factories = EmbeddingFactory.of(file);
+        if (factories.isEmpty()) return null;
+        var script = script(owner, file.getRoot());
         var binding = old == null ? null : old.bindings();
-        if (binding == null || !binding.compatible(script.session, factories))
-            binding = script.session.new Bindings(id, factories);
+        if (binding == null || !binding.compatible(script, factories))
+            binding = script.new Bindings(id, factories);
         next.resources.add(binding);
         return binding;
     }

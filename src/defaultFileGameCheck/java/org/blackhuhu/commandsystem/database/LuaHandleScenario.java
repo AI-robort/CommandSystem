@@ -173,6 +173,10 @@ final class LuaHandleScenario {
 
     private void commands(boolean client, boolean integrated) {
         var ref = ref(open("lua-check/commands.lua", "commands", null));
+        var local = result(ref.call("database", List.of()));
+        check(!local.get("system").orElseThrow().toJava(Boolean.class)
+                        && local.get("remote").orElseThrow().toJava(Boolean.class) == client
+                        && text(local, "request").equals("query.lua"), "数据库宿主的本端、远端或玩家授权错误");
         var who = result(ref.call("delayed", args("lua-check who")));
         check(text(who, "actor").equals(player.toString()) && text(who, "side").equals(client ? "CLIENT" : "SERVER"),
                 "指令来源或逻辑端错误");
@@ -206,6 +210,8 @@ final class LuaHandleScenario {
 
         var system = ref(ServerAccountManager.getInstance().call(new CallIdentity.SystemIdentity() {},
                 "lua_instance", data(Map.of("path", "lua-check/commands.lua", "luaID", "commands"))));
+        check(result(system.call("database", List.of())).get("system").orElseThrow().toJava(Boolean.class),
+                "系统脚本的本端查询没有使用系统身份");
         check("system".equals(text(exec(system, "lua-check who"), "actor")), "系统脚本没有保持系统身份");
         denied(exec(system, "lua-check client 11"), "FORBIDDEN");
         if (integrated) {
@@ -950,6 +956,11 @@ final class LuaHandleScenario {
     CompletableFuture<Void> run(LuaHandleScenario peer) {
         return CompletableFuture.runAsync(() -> {
             write("commands.lua", """
+                    function database()
+                        local value = db.read("test:build-request", "read", {request = "query.lua"})
+                        value.remote = db.remote ~= nil
+                        return value
+                    end
                     function send(...) return command.exec(...) end
                     function delayed(text)
                         local input = gate.later(text)

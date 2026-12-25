@@ -57,12 +57,14 @@ public final class ClientDatabaseSession extends DatabaseSession implements Cros
         this.playerId = playerId;
     }
 
-    @Override void bind(UUID token, long generation) {
+    @Override void bind(UUID token, long generation, boolean firstAccount) {
         if (generation <= epoch || session != null && !token.equals(session)) return;
+        // 同一连接首次建号只撤销旧的远端镜像。页面、客户端表及 Lua 实例继续使用原本地授权。
+        boolean keepLocal = firstAccount && session != null && generation == epoch + 1;
         session = token;
         epoch = generation;
         reset("REAPPLY");
-        ClientManager.Lifecycle.bind(this, playerId);
+        if (!keepLocal) ClientManager.Lifecycle.bind(this, playerId);
     }
 
     private void reset(String code) {

@@ -30,7 +30,7 @@ sourceSets.main.java {
         'event/file_save': ['ClientFileEvents', 'ServerFileEvents'],
         'subsystem/DataBase': ['GestureStorage', 'GestureHandle'],
         'subsystem/file_save': ['RootFiles', 'FileRegistryImpl', 'RootFileStorage', 'RootFileHandle'],
-        'subsystem/control_pack': ['ClientPacks', 'ControlPackHandle']
+        'subsystem/control_pack': ['ClientPacks']
     ].each { directory, names ->
         names.each { name -> exclude "org/blackhuhu/commandsystem/${directory}/${name}.java" }
     }

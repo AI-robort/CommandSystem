@@ -40,6 +40,7 @@ final class HtmlFileView extends LuaFileView implements FileRoot {
     }
 
     @Override public String getPath() { return path(); }
+    EmbeddingFactory loader() { check(); return document.onLoad(); }
     @Override protected String source() { return code.get().source; }
     @Override protected Map<String, LuaFile> dependencies() { return code.get().imports; }
     @Override public List<FileNode> getRoots() { check(); return roots.get(); }

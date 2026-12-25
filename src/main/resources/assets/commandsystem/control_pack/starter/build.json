@@ -1,6 +1,9 @@
 {
   "packinfo": {
     "id": "commandsystem:starter",
+    "name": "初始控制包",
+    "author": "Command System",
+    "description": "提供基础科技定义和初始指挥界面，展示控制包如何组合客户端页面与服务端数据。",
     "uuid": "1739b289-85c6-45b7-9c67-b2b047924cf6",
     "version": "1.0"
   },

@@ -9,6 +9,7 @@ import org.blackhuhu.commandsystem.version.VersionManager;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,6 +21,7 @@ final class PackIndex {
     private static final String BUILD = "build.json";
     private final Side side;
     private final BuildReaderImpl builds;
+    private final ChangeSignal catalog = new ChangeSignal();
     private volatile Scan current;
 
     PackIndex(Side side, BuildReaderImpl builds) {
@@ -56,6 +58,7 @@ final class PackIndex {
     private List<Runnable> publish(Scan scan) {
         var before = current;
         var notify = new ArrayList<Runnable>();
+        if (before != null && !before.listings.equals(scan.listings)) notify.add(catalog::changed);
         if (before != null) before.winners.forEach((key, old) -> {
             if (scan.get(key) != old) notify.add(old.changes::changed);
             else if (scan.files != before.files && old.pack.source() instanceof ResourcePackSource resource)
@@ -72,9 +75,13 @@ final class PackIndex {
     /** 未换版的包沿用原有对象，其他身份的刷新不会撤销该包的在途读取或依赖订阅。 */
     final class Choice {
         final PackBuild pack;
+        final PackSummary summary;
         private final ChangeSignal changes = new ChangeSignal();
 
-        Choice(PackBuild pack) { this.pack = pack; }
+        Choice(PackBuild pack) {
+            this.pack = pack;
+            summary = PackSummary.of(pack);
+        }
 
         boolean live() {
             var scan = current;
@@ -120,6 +127,7 @@ final class PackIndex {
         private final DirtyMarkTransfer dirty = new DirtyMarkTransfer(
                 () -> Thread.startVirtualThread(() -> refresh(this)));
         private final Map<String, Choice> winners;
+        private final List<PackSummary> listings;
         private final Map<String, Local> local;
 
         private Scan(BuildReaderImpl.Sources files, PackDefaults defaults, Scan previous) {
@@ -154,6 +162,15 @@ final class PackIndex {
                 selected.put(key, old != null && sameSource(previous, old.pack, pack) ? old : new Choice(pack));
             });
             winners = Map.copyOf(selected);
+            listings = winners.values().stream().map(choice -> choice.summary).filter(java.util.Objects::nonNull)
+                    .sorted(Comparator.comparing(PackSummary::key)).toList();
+        }
+
+        List<PackSummary> listings(DirtyMarkTransfer dirty) {
+            catalog.watch(dirty);
+            var latest = current;
+            if (latest == null || latest != this && !latest.listings.equals(listings)) dirty.markDirty();
+            return listings;
         }
 
         private boolean sameSource(Scan previous, PackBuild old, PackBuild next) {

@@ -11,6 +11,7 @@ import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaCodeLibrary.Program;
+import org.blackhuhu.commandsystem.subsystem.lua.LuaDatabaseHost;
 import org.blackhuhu.commandsystem.subsystem.lua.LuaScheduler;
 
 import java.lang.ref.WeakReference;
@@ -238,9 +239,11 @@ final class LuaInstance {
                 check();
                 // 在账号许可外复制参数，避免宿主代码重入时阻塞本账号。
                 var call = new LuaCall(imports, function, args);
-                call.hosts = functions;
-                var observer = LuaReads.current(this, call.id);
-                call.commands = signer.script(() -> call.active() && !destroyed && account.live() && access.getAsBoolean());
+                var request = LuaReads.current(this, call.id);
+                var observer = request == null ? null : request.mark;
+                BooleanSupplier live = () -> call.active() && !destroyed && account.live() && access.getAsBoolean();
+                call.commands = signer.script(live);
+                call.hosts = LuaDatabaseHost.bind(functions, issuer, live, request == null ? null : request.queries);
                 boolean first = use(() -> {
                     if (observer != null) {
                         var link = listeners.computeIfAbsent(observer, target -> new DirtyMarkTransfer.Link(target, access));

@@ -1,12 +1,92 @@
 #selector {
-    display: flex;
-    direction: column;
-    padding: 12px;
-    background-color: #152633;
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+    background-color: #040c164d;
     color: #e6f5ff;
+    font-size: 10px;
 }
-
-#title {
-    font-size: 15px;
+#panel, #footer {
+    width: 492px;
+    max-width: 94%;
+}
+#panel {
+    height: 80%;
+    max-height: 292px;
+    padding: 10px;
+    border-color: #395065;
+    background-color: #101d2b;
+}
+#heading {
+    height: 22px;
     margin-bottom: 8px;
+    gap: 8px;
+    align-items: center;
 }
+#emblem { width: 15px; gap: 2px; }
+.stripe { height: 3px; background-color: #69e3cb; }
+.stripe.middle { width: 11px; }
+.stripe.short { width: 7px; }
+#title { font-size: 15px; }
+#mode {
+    width: 60px;
+    color: #82d9cb;
+    text-align: right;
+    font-size: 9px;
+}
+#browser { height: 80%; gap: 8px; }
+#catalog { width: 39%; height: 100%; background-color: #0c1622; }
+#catalog-head {
+    height: 20px;
+    padding: 0 7px;
+    align-items: center;
+    color: #a8bfce;
+    font-size: 9px;
+}
+#count { width: 30px; text-align: right; color: #72e4cb; }
+#packs { height: 85%; gap: 2px; }
+.entry { height: 35px; background-color: #172a3c; gap: 6px; align-items: center; }
+.rail { width: 3px; height: 100%; background-color: #304659; }
+.entry.active { background-color: #194244; }
+.entry.active .rail { background-color: #69e3cb; }
+.entry.active .label { color: #92f8de; }
+.summary { gap: 4px; padding-right: 6px; }
+.label, .meta, #current, #author, #version {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.label { font-size: 11px; }
+.meta { font-size: 9px; color: #9eb6c7; }
+#info { height: 100%; background-color: #172838; }
+#prompt {
+    height: 100%;
+    padding: 10px;
+    justify-content: center;
+    align-items: center;
+    gap: 8px;
+    text-align: center;
+}
+#info.ready #prompt { display: none; }
+.rule { width: 26px; height: 2px; background-color: #69e3cb; }
+#prompt-title { font-size: 13px; }
+#hint { color: #b4ccdb; }
+#details { height: 100%; padding: 10px; }
+#preview { font-size: 9px; color: #69e3cb; margin-bottom: 5px; }
+#detail-name { font-size: 14px; line-height: 17px; margin-bottom: 3px; }
+#identifier { color: #9fb9cc; font-size: 9px; }
+#byline { margin-top: 8px; gap: 4px; font-size: 9px; color: #bfd5df; }
+#version { width: 38%; color: #ffce8a; text-align: right; }
+.divider { height: 1px; margin: 8px 0; background-color: #374f61; }
+#description { color: #d8e8f1; line-height: 14px; white-space: pre-wrap; }
+#uuid { color: #93aebf; font-size: 8px; margin-top: 10px; }
+#footer {
+    height: 22px;
+    padding: 0 11px;
+    background-color: #0a1420;
+    font-size: 9px;
+    color: #b1c6d4;
+    gap: 5px;
+    align-items: center;
+}
+#current { color: #8cddce; }
+#help { width: 108px; text-align: right; }

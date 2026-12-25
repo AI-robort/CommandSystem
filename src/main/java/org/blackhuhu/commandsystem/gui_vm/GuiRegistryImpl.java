@@ -100,6 +100,18 @@ public final class GuiRegistryImpl implements GuiRegistry {
     public static final class Lifecycle {
         private Lifecycle() {}
 
+        /** 只推进已打开过的常驻界面。绑定失效后停止旧层，等宿主再次使用时重新创建。 */
+        public static GuiVM retain(GuiVM gui, boolean visible, int width, int height) {
+            if (gui == null) return null;
+            if (!(gui instanceof GuiVMImpl vm)) throw new IllegalArgumentException("需要本端创建的界面");
+            if (!vm.valid()) {
+                vm.close();
+                return null;
+            }
+            if (!visible && width > 0 && height > 0) vm.updateHidden(width, height);
+            return gui;
+        }
+
         public static synchronized void start() {
             if (instance != null) throw new IllegalStateException("客户端界面注册表已启动");
             var registry = new GuiRegistryImpl();

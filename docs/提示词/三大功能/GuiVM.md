@@ -50,7 +50,7 @@ var gui = GuiRegistryImpl.getInstance().create(List.of("html"),
 var ref = HtmlRegistryImpl.getInstance().getRef(gui).orElseThrow();
 ```
 
-每个 `GuiVM.getKey()` 在调用工厂前分配一个 UUID。HTML 层沿用这个 ID，回滚或关闭界面时自动从[当前账号的运行态记录](../../../src/main/java/org/blackhuhu/commandsystem/database/html/HtmlStorage.java)中撤销。直接用[数据库句柄](数据库.md#html-页面句柄)取得的独立页面由调用方关闭。
+每个 `GuiVM.getKey()` 在调用工厂前分配一个 UUID。HTML 层沿用这个 ID，创建回滚或真正释放 GuiVM 时自动从[当前账号的运行态记录](../../../src/main/java/org/blackhuhu/commandsystem/database/html/HtmlStorage.java)中撤销。直接用[数据库句柄](数据库.md#html-页面句柄)取得的独立页面由调用方关闭。关掉用来显示常驻 GuiVM 的 Screen 不会释放页面。
 
 ### 更新与发布
 
@@ -79,7 +79,13 @@ var ref = HtmlRegistryImpl.getInstance().getRef(gui).orElseThrow();
 
 ### HTML 预览
 
-进入世界后按 **H** 打开 [HTML 预览屏](../../../src/main/java/org/blackhuhu/commandsystem/dashboard/HtmlPreviewScreen.java)，按 **Esc** 关闭。按键可在游戏控制设置中修改。开发环境入口为 `run/config/command_system/custom_gui_setting/packs.html`。通过 `html.path` 直接读取入口和它导入的样式。保存文件后沿用同一页面热更新，失败时保留最近成功的画面。**G** 仍然打开独立的 JSON 文本测试页。
+进入世界后用 **H** 开关[控制包选择器](../../../src/main/java/org/blackhuhu/commandsystem/dashboard/ControlPackScreen.java)，用 **G** 开关[文字测试页](../../../src/main/java/org/blackhuhu/commandsystem/dashboard/GuiFileScreen.java)。**Esc** 隐藏当前屏幕。沿用原键位设置。鼠标、滚轮和键盘暂不向 GuiVM 发送操作帧，待操作 JSON 接入后再处理点击和滚动。
+
+两个 Screen 首次打开时各自创建静态 GuiVM，重开沿用原实例。Screen 不保存 HtmlRef，也不按 tick 取账号或查询列表。前台由 Screen 提供绘制帧，隐藏期间由 [RenderFrameEvent.Pre 回调](../../../src/main/java/org/blackhuhu/commandsystem/dashboard/GuiFileKeys.java) 推进邮箱和待更新数据。[HTML 页面](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/HtmlPage.java)仍可完成后台编译和排布，隐藏期间没有绘图调用。旧授权失效后撤销相关界面，离开世界或退出游戏时释放常驻实例。
+
+H 只创建已有的 `html` 层，传入 `html.build = selector`。HTML 通过 `get_build` 找到 `custom_gui_setting/gui.json`，读取 HTML 层的 `data.page`，沿 `main` 别名找到 [packs.html](../../../src/main/resources/assets/commandsystem/defaults/selector/packs.html)。页面自己用 Lua 读取[控制包公共查询句柄](../下级方法/控制包.md#控制包公共查询句柄)。Screen 无需知道页面查什么数据。
+
+[循环作用域 each](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/builtin/EachScope.java) 使用普通属性 `each="packs"` 读取列表或对象。每行有 `item`、`key` 和从 1 开始的 `index`。用 `{{item.name}}` 引用当前项。对象沿用字段名，列表优先用元素自身的 `key`，缺省用位置。需在增删、排序后保留实例的列表应提供稳定键。空值展开零行，重复键会使更新失败并保留上一版。
 
 [组件工厂](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/builtin/Elements.java)按标签分别选版。`div` 默认纵向排列，`row` 和 `col` 分别提供横向和纵向的默认样式。`text` 按父节点分配的内容宽度测量并绘制文字。模板内的非空文本也会生成文字节点。
 
@@ -106,6 +112,14 @@ var ref = HtmlRegistryImpl.getInstance().getRef(gui).orElseThrow();
 | `text-align`、`white-space`、`text-overflow` | 左中右对齐。空白处理支持 `normal`、`nowrap`、`pre`、`pre-wrap`。文字溢出支持 `clip`、`ellipsis`、`scroll` |
 
 [排布](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/BoxLayout.java)先执行 `html.box`，计算可用内容区。横排扣除固定宽度、边距和间距，再按各项的最小和最大宽度分配剩余像素。原版字体的[断行结果](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/builtin/TextPaint.java)供测量和绘制共用。子项完成后，`html.flow` 汇总高度并对齐。背景与边框覆盖完整外框，文字和子节点共用内容区的偏移和裁剪。
+
+### 模板加载与查询
+
+在 `<template onload:="return loadPacks(data)">` 上声明初始化函数。文件网只准备声明，页面的更新帧在展开模板之前调用。加载函数与本文件的其他嵌入共用 Lua Ref。参数 `data` 取自当前可见的外部输入和局部变量。返回一张表后，模板可以用插值、`each` 和样式表达式读取字段。返回字段只在当前展开范围覆盖同名输入，不会写回账号。重复导入的模板分别拥有自己的结果。
+
+HTML 为每次加载记录 [db.read 和 db.remote](../下级方法/lua.md#从-lua-查询数据库) 实际读取的桥。首次读取后复用结果，干净帧和普通悬停不会重跑加载函数。桥置脏或加载所用的输入改变时，由更新帧重新求值。新结果、依赖集合和视图同时发布。分支变化后旧依赖不再触发刷新，失败时保留旧画面。后台更新沿用同一流程。
+
+同一连接首次建号时，旧的远端镜像失效，页面自动用新授权重读。本地页面和脚本实例继续使用。换号或断线后旧授权失效，不能把查询结果交给新账号。
 
 ### 虚拟节点的 Lua 嵌入和触发
 

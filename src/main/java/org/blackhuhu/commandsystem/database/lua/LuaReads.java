@@ -3,6 +3,7 @@ package org.blackhuhu.commandsystem.database.lua;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 import org.jetbrains.annotations.ApiStatus;
@@ -12,6 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** 一次求值的读取集合。只在提交期间传递订阅意图，之后由具体调用帧持有，不依赖执行线程。 */
@@ -24,14 +26,16 @@ public final class LuaReads {
         }
     }
 
-    private static final class Request {
+    static final class Request {
         final luaRef ref;
         final DirtyMarkTransfer mark;
+        final Consumer<PermissionBridge> queries;
         UUID call;
 
-        Request(luaRef ref, DirtyMarkTransfer mark) {
+        Request(luaRef ref, DirtyMarkTransfer mark, Consumer<PermissionBridge> queries) {
             this.ref = ref;
             this.mark = mark;
+            this.queries = queries;
         }
     }
     private static final ThreadLocal<Request> ACTIVE = new ThreadLocal<>();
@@ -39,7 +43,17 @@ public final class LuaReads {
     /** 仅更新线程等待结果。更新被替换时只取消它自己提交的帧，不能取消玩家的其他调用。 */
     public static <T> T evaluate(luaRef ref, DirtyMarkTransfer mark, Supplier<CompletionStage<T>> submit)
             throws InterruptedException, ExecutionException {
-        var request = new Request(ref, mark);
+        return run(new Request(ref, mark, null), submit);
+    }
+
+    /** 模板加载只记录实际读过的数据库桥，不把加载函数自身改写的 Lua 变量当成重入条件。 */
+    public static <T> T load(luaRef ref, Consumer<PermissionBridge> queries, Supplier<CompletionStage<T>> submit)
+            throws InterruptedException, ExecutionException {
+        return run(new Request(ref, null, queries), submit);
+    }
+
+    private static <T> T run(Request request, Supplier<CompletionStage<T>> submit)
+            throws InterruptedException, ExecutionException {
         var previous = ACTIVE.get();
         CompletionStage<T> result;
         ACTIVE.set(request);
@@ -51,16 +65,16 @@ public final class LuaReads {
         try {
             return result.toCompletableFuture().get();
         } catch (InterruptedException superseded) {
-            if (request.call != null) ref.cancel(request.call);
+            if (request.call != null) request.ref.cancel(request.call);
             throw superseded;
         }
     }
 
-    static DirtyMarkTransfer current(luaRef ref, UUID id) {
+    static Request current(luaRef ref, UUID id) {
         var request = ACTIVE.get();
         if (request == null || request.ref != ref || request.call != null) return null;
         request.call = id;
-        return request.mark;
+        return request;
     }
 
     private final DirtyMarkTransfer mark;

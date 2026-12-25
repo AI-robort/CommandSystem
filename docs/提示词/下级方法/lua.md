@@ -55,6 +55,19 @@ public interface LuaFrame {
 }
 ```
 
+### 从 Lua 查询数据库
+
+[LuaDatabaseHost](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaDatabaseHost.java) 用现有的 `@RegisterLuaHost("db")` 与 `@RegisterLuaFunction` 登记公共函数。普通脚本和 [HTML 模板的 onload](../三大功能/GuiVM.md#模板加载与查询) 都可调用。
+
+| 调用 | 作用 |
+| --- | --- |
+| `db.read(handle, bridge, request, input)` | 通过签发当前 Ref 的本端权限申请句柄，再执行对应桥 |
+| `db.remote(handle, bridge, request, input)` | 仅客户端提供，沿当前玩家的真实连接向服务端申请并调用。系统身份不能跨端 |
+
+前两个参数是句柄键和桥键。第三个参数是申请句柄时的表，第四个参数是调用桥时的表。两者都可以省略或传 `nil`。例如只给调用桥传参数时使用 `db.remote("control_pack", "detail", nil, { key = key })`。玩家身份、账号和逻辑端均由框架确定。脚本拿到一张结果表，空对象对应空表，业务错误保留 `errorCode`，不能传输的结果返回 `NOT_TRANSFERABLE`。
+
+宿主返回异步结果，当前帧挂起等待，其他帧仍可执行。模板加载期间，查询依赖随当前 Lua 调用帧穿过等待、换线程和子页调用，结束后只交给发起本次加载的页面。普通调用不会把依赖登记到其他页面。
+
 ### 从 Lua 调用指令
 
 [内置宿主](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/lua/LuaCommandHost.java)只提供 `command.exec(text)`。传一条完整的指令字符串，沿用[后端指令树](../三大功能/后端.md#指令树)的注册、参数解析、调用方向和权限检查。它只匹配项目登记的后端指令。脚本不能另传玩家、目标端或帧。

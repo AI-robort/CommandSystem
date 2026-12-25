@@ -248,6 +248,14 @@ public final class AccountTable implements DataTable {
         return IssuedHandle.issue(state.registry, this, key, request, false);
     }
 
+    /** 只有本端真实玩家的签发视图可以沿当前连接向服务端申请句柄。 */
+    public DataHandle issueRemote(String key, DataObject request) {
+        requireIssuer();
+        if (state.system || state.account != null || binding.player == null) return IssuedHandle.reject("FORBIDDEN");
+        var result = state.registry.remote().getHandle(key, request);
+        return valid() ? result : IssuedHandle.reject("REAPPLY");
+    }
+
     /** 交付本端对象时只带走本次分支和账号绑定的有效性，不延长事务或账号表的寿命。 */
     public BooleanSupplier access() {
         require();

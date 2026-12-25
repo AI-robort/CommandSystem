@@ -6,7 +6,7 @@ allprojects {
         def fixture = sourceSets.create('playerHandleCheck') {
             java.srcDirs('src/accountGameCheck/java', 'src/defaultFileGameCheck/java')
             java.include('**/AccountGameProbe.java', '**/WatchedModel.java', '**/WatchedModelScenario.java',
-                    '**/WatchedBakeGameCheck.java', '**/PlayerHandleClientCheck.java',
+                    '**/WatchedBakeGameCheck.java', '**/PlayerHandleClientCheck.java', '**/HtmlQueryScenario.java',
                     '**/BuildHandleScenario.java', '**/BuildKeyScenario.java', '**/BuildProbe.java',
                     '**/FileWebScenario.java', '**/HtmlFileScenario.java', '**/FileWebProbe.java', '**/LuaHandleScenario.java', '**/LuaValueProbe.java',
                     '**/LuaFunctionProbe.java', '**/LuaKernelProbe.java', '**/LuaKernelChecks.java',

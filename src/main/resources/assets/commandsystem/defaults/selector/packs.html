@@ -1,7 +1,93 @@
 <import path="packs.css"/>
-<template>
-    <div id="selector">
-        <text id="title" text="控制包选择"/>
-        <div id="packs"/>
-    </div>
+<lua>
+    function loadPacks()
+        local catalog = db.remote("control_pack", "list")
+        local selected = db.remote("control_pack", "current")
+        local key = selected.controlPackKey
+        local rows = {}
+        for i, pack in ipairs(catalog.packs or {}) do
+            local active = key == pack.key
+            local author = pack.author ~= "" and pack.author or pack.id
+            rows[i] = {
+                key = pack.key, name = pack.name, state = active and "active" or "",
+                mark = (active and "使用中   " or "") .. "v" .. pack.version .. "   " .. author
+            }
+        end
+
+        local view = {
+            packs = rows, count = #rows, current = "未选择", mode = "empty", details = {},
+            hint = #rows == 0 and "暂无可浏览的控制包" or "当前未使用控制包"
+        }
+        if catalog.errorCode or selected.errorCode then
+            view.hint = "暂时无法读取服务端目录"
+        elseif key then
+            local pack = db.remote("control_pack", "detail", nil, {key = key})
+            if pack.errorCode then
+                view.current = "暂不可用"
+                view.hint = "当前控制包不可用"
+            else
+                if pack.author == "" then pack.author = "未提供" end
+                if pack.description == "" then pack.description = "此控制包暂未提供简介。" end
+                view.current = pack.name
+                view.mode = "ready"
+                view.details = {pack}
+            end
+        end
+        return view
+    end
+</lua>
+<template onload:="return loadPacks()">
+    <col id="selector">
+        <col id="panel">
+            <row id="heading">
+                <col id="emblem">
+                    <div class="stripe"/>
+                    <div class="stripe middle"/>
+                    <div class="stripe short"/>
+                </col>
+                <text id="title" text="控制包选择"/>
+                <text id="mode" text="只读浏览"/>
+            </row>
+            <row id="browser">
+                <col id="catalog">
+                    <row id="catalog-head">
+                        <text text="服务端目录"/>
+                        <text id="count" text="{{count}}"/>
+                    </row>
+                    <col id="packs">
+                        <row class="entry {{item.state}}" each="packs" pack-key="{{item.key}}">
+                            <div class="rail"/>
+                            <col class="summary">
+                                <text class="label" text="{{item.name}}"/>
+                                <text class="meta" text="{{item.mark}}"/>
+                            </col>
+                        </row>
+                    </col>
+                </col>
+                <col id="info" class="{{mode}}">
+                    <col id="prompt">
+                        <div class="rule"/>
+                        <text id="prompt-title" text="控制包详情"/>
+                        <text id="hint" text="{{hint}}"/>
+                    </col>
+                    <col id="details" each="details">
+                        <text id="preview" text="当前控制包"/>
+                        <text id="detail-name" text="{{item.name}}"/>
+                        <text id="identifier" text="{{item.id}}"/>
+                        <row id="byline">
+                            <text id="author" text="作者  {{item.author}}"/>
+                            <text id="version" text="v{{item.version}}"/>
+                        </row>
+                        <div class="divider"/>
+                        <text id="description" text="{{item.description}}"/>
+                        <text id="uuid" text="{{item.uuid}}"/>
+                    </col>
+                </col>
+            </row>
+        </col>
+        <row id="footer">
+            <text id="current" text="当前使用   {{current}}"/>
+            <text id="help" text="Esc 关闭"/>
+        </row>
+    </col>
 </template>

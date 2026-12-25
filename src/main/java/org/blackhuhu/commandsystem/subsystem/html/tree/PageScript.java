@@ -6,13 +6,16 @@ import org.blackhuhu.commandsystem.api.subsystem.lua.LuaPrivateFunctionTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.luaRef;
 import org.blackhuhu.commandsystem.database.lua.LuaReads;
 import org.blackhuhu.commandsystem.subsystem.file_web.LuaFileView;
 import org.blackhuhu.commandsystem.subsystem.html.file.EmbeddingFactory;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -65,6 +68,28 @@ final class PageScript implements AutoCloseable {
         if (closed) return;
         closed = true;
         ref.destroy();
+    }
+
+    /** 加载结果和本次实际读取的桥一起发布。旧快照在新一批成功前仍可用。 */
+    record Load(PageScript script, EmbeddingFactory factory, DataObject arguments, DataObject data,
+                List<PermissionBridge> queries) {
+        boolean dirty() {
+            for (var query : queries) if (query.getDirtyMark().getAsBoolean()) return true;
+            return false;
+        }
+    }
+
+    Load load(EmbeddingFactory factory, ScopeData scope, Load previous) throws InterruptedException, ExecutionException {
+        var input = factory.usesInput() ? scope.arguments() : new org.blackhuhu.commandsystem.util.data_object.DataObject();
+        if (previous != null && previous.script == this && previous.factory == factory
+                && !previous.dirty() && NodeData.sameFields(previous.arguments, input)) return previous;
+        var queries = new ArrayList<PermissionBridge>();
+        var values = LuaReads.load(ref, queries::add, () -> factory.bind(ref).call(input));
+        if (closed || owner.isClosed()) throw new IllegalStateException("页面已释放");
+        var result = values.isEmpty() || values.getFirst().current().isNull()
+                ? new org.blackhuhu.commandsystem.util.data_object.DataObject()
+                : values.getFirst().toJava(DataObject.class);
+        return new Load(this, factory, input, NodeData.snapshot(result), List.copyOf(queries));
     }
 
     /** 节点移除时单独废弃该处绑定，不影响同文件的兄弟节点。 */

@@ -19,6 +19,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
 import org.blackhuhu.commandsystem.Commandsystem;
+import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
@@ -47,9 +48,12 @@ public final class GuiFileCheck {
     private static final String EDITED = "即时更新 A";
     private static final String REPLACED = "即时更新 B";
     private static final String FIXED = "修复成功 B";
+    private static final String HIDDEN = "后台完成 C";
     private static final long START = System.nanoTime();
     private static KeyMapping key;
     private static GuiFileScreen screen;
+    private static GuiVM fileVM;
+    private static int hiddenTicks;
     private static DataHandle observer;
     private static DataHandle beforeLogin;
     private static CompletableFuture<DataObject> opening;
@@ -67,7 +71,7 @@ public final class GuiFileCheck {
     /** 仍由游戏驱动 Screen 渲染，记录真实居中绘制调用并转交给原版绘图方法。 */
     @SubscribeEvent
     public static void render(ScreenEvent.Render.Pre event) {
-        if (html != null && event.getScreen() instanceof HtmlPreviewScreen page) {
+        if (html != null && event.getScreen() instanceof ControlPackScreen page) {
             try { html.render(page, event); }
             catch (Throwable failure) { problem = failure; }
             return;
@@ -101,6 +105,7 @@ public final class GuiFileCheck {
                 case 0 -> {
                     if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
                     if (beforeLogin == null) {
+                        SelectorScenario.install();
                         var input = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("build", "selector"));
                         beforeLogin = ClientManager.getInstance().call("html_instance", input);
                         opening = beforeLogin.get("read", null).toCompletableFuture();
@@ -120,6 +125,7 @@ public final class GuiFileCheck {
                 }
                 case 1 -> {
                     if (game.player == null || game.screen != null || game.getOverlay() != null) return;
+                    check(GuiFileScreen.gui == null && ControlPackScreen.gui == null, "打开前提前创建常驻界面");
                     check(oldPage.isClosed() && oldPage.getView().isEmpty(), "登录后旧账号 HTML 页面仍有效");
                     var rejection = beforeLogin.get("read", null).toCompletableFuture().join();
                     check(rejection.get("errorCode").orElseThrow().toJava(String.class).equals("REAPPLY"),
@@ -204,21 +210,44 @@ public final class GuiFileCheck {
                     verify(FIXED);
                     check(FIXED.equals(shown), "资源重载后预览被覆盖");
                     log("Resource reload kept the local file and screen");
+                    fileVM = GuiFileScreen.getGuiVM();
                     check(screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0) && game.screen == null, "Esc 关闭失败");
                     shown = null;
+                    edit("{\"test\":\"" + HIDDEN + "\"}");
+                    step = 15;
+                }
+                case 15 -> {
+                    check(game.screen == null && fileVM == GuiFileScreen.gui, "G 隐藏后丢失界面");
+                    if (!dirty.getAsBoolean()) return;
+                    refresh();
+                    step = 16;
+                }
+                case 16 -> {
+                    if (!read.isDone() || ++hiddenTicks < 12) return;
+                    verify(HIDDEN);
+                    check(shown == null && game.screen == null, "隐藏窗口仍然绘制");
                     KeyMapping.click(key.getKey());
-                    step++;
+                    step = 13;
                 }
                 case 13 -> {
-                    if (!(game.screen instanceof GuiFileScreen page) || !FIXED.equals(shown)) return;
-                    check(page != screen, "重新打开时未创建新界面");
-                    log("Esc closed, G reopened with edited content. Centered draws = " + frames);
-                    check(page.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0), "关闭 G 预览失败");
+                    if (!(game.screen instanceof GuiFileScreen page) || shown == null) return;
+                    check(page != screen && fileVM == GuiFileScreen.getGuiVM() && HIDDEN.equals(shown), "重开 G 首帧未复用后台结果");
+                    log("G reused its VM and drew the hidden edit on reopening. Centered draws = " + frames);
+                    check(page.keyPressed(GLFW.GLFW_KEY_G, 0, 0), "关闭 G 预览失败");
                     html = new HtmlPreviewCheck();
                     step++;
                 }
                 case 14 -> {
                     if (!html.tick(game)) return;
+                    game.level.disconnect();
+                    game.disconnect(new TitleScreen());
+                    game.setScreen(new TitleScreen());
+                    step = 17;
+                }
+                case 17 -> {
+                    if (game.getSingleplayerServer() != null || game.level != null) return;
+                    check(html.released() && ControlPackScreen.gui == null && GuiFileScreen.gui == null, "离开世界后常驻界面未回收");
+                    log("World exit released both VMs and the HTML page");
                     step = -1;
                     game.stop();
                     log("PASS");

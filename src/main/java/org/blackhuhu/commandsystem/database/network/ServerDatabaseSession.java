@@ -26,6 +26,7 @@ import java.util.function.Consumer;
 public final class ServerDatabaseSession extends DatabaseSession {
     private final UUID player;
     private CrossSideHandle issuer;
+    private boolean bound;
     private final Map<Long, Binding> bridges = new LinkedHashMap<>();
     private final Set<Long> recent = new HashSet<>();
     private long highest;
@@ -58,9 +59,14 @@ public final class ServerDatabaseSession extends DatabaseSession {
     public void bind() {
         if (!live()) return;
         reset();
-        issuer = ServerAccountManager.Lifecycle.remote(player);
+        var binding = ServerAccountManager.Lifecycle.binding(player);
+        issuer = binding.issuer();
+        boolean firstAccount = epoch > 0 && !bound && binding.bound();
+        bound = binding.bound();
         epoch++;
-        send(message("bind", 0, 0));
+        var notice = message("bind", 0, 0);
+        if (firstAccount) notice.put("firstAccount", true);
+        send(notice);
     }
 
     private void reset() {

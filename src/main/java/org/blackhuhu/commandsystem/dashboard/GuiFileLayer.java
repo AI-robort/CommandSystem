@@ -14,6 +14,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Vers
 final class GuiFileLayer implements RenderLayer {
     static final String KEY = "gui_file";
     private final GuiFileText text = new GuiFileText();
+    private String content;
 
     @Version("1.0")
     @RegisterRenderLayer(key = KEY, order = 0)
@@ -21,12 +22,12 @@ final class GuiFileLayer implements RenderLayer {
         @Override public RenderLayer create(GuiVM guiVM, DataObject data) { return new GuiFileLayer(); }
     }
 
-    @Override public void receiveMail(MailFrame frame) {}
+    @Override public void receiveMail(MailFrame frame) { content = text.current(); }
     @Override public void operate(OperationFrame frame) {}
 
     @Override public void render(RenderFrame frame) {
         var font = Minecraft.getInstance().font;
-        frame.getGuiGraphics().drawCenteredString(font, text.current(), frame.getScreenWidth() / 2,
+        frame.getGuiGraphics().drawCenteredString(font, content, frame.getScreenWidth() / 2,
                 (frame.getScreenHeight() - font.lineHeight) / 2, 0xffffffff);
     }
 }

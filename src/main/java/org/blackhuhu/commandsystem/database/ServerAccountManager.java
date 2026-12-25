@@ -232,10 +232,20 @@ public final class ServerAccountManager extends AbstractDatabaseManager
             instance = new ServerAccountManager(server, data, switched);
         }
 
-        public static CrossSideHandle remote(UUID player) {
+        /** 在同一次选表中取得签发入口和绑定状态，避免建号恰好发生在两次查询之间。 */
+        public record RemoteBinding(CrossSideHandle issuer, boolean bound) {}
+
+        public static RemoteBinding binding(UUID player) {
             var current = instance;
-            return current == null ? (key, data) -> IssuedHandle.reject("DISCONNECTED") : current.issuePlayer(player, true);
+            if (current == null)
+                return new RemoteBinding((key, data) -> IssuedHandle.reject("DISCONNECTED"), false);
+            synchronized (current) {
+                return new RemoteBinding(current.issuePlayer(player, true),
+                        !current.stopping && current.players.containsKey(player));
+            }
         }
+
+        public static CrossSideHandle remote(UUID player) { return binding(player).issuer(); }
 
         public static boolean accountId(UUID id) {
             var current = instance;

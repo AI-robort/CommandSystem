@@ -42,12 +42,13 @@ public final class PlayerHandleClientCheck {
     private static final long START = System.nanoTime();
 
     private enum Step {
-        TITLE, LOGIN, PROVISIONED, BOUND, BUILD, RELOAD, RELOADED, PROFILE, FILE, LOCAL_REFRESH, PRIVATE_CHANGE, SHARED_CHANGE,
+        TITLE, LOGIN, GUEST_PAGE, PROVISIONED, BOUND, BUILD, RELOAD, RELOADED, PROFILE, FILE, LOCAL_REFRESH, PRIVATE_CHANGE, SHARED_CHANGE,
         LUA, MODEL, LEAVE, RECONNECT, CLEARED, DONE, VERIFIED, EXIT
     }
 
     private static Step step = Step.TITLE;
     private static DataHandle local, writer, reader, note;
+    private static HtmlQueryScenario html;
     private static WatchedModelScenario model;
     private static BuildHandleScenario files;
     private static LuaHandleScenario localLua, serverLua;
@@ -92,20 +93,26 @@ public final class PlayerHandleClientCheck {
                 case LOGIN -> {
                     reader = client.remote().getHandle(PROFILE, data("viewOnly", true));
                     if (!ok(reader)) return;
-                    var id = game.player.getUUID();
                     var shared = client.remote().getHandle(MODEL, null);
                     check(!ok(client.remote().getHandle("test:provision", null)), "玩家获得测试管理员权限");
                     work = reader.get("read", null).thenCompose(answer -> {
                         check(answer.values().isEmpty() && !dirty(reader), "登录时自动获得私有账号");
                         return shared.get("read", null);
-                    }).thenCompose(answer -> {
+                    }).thenAccept(answer -> {
                         check(answer.get("checks").isPresent() && !dirty(shared), "没有账号时不能读取公共烘焙数据");
-                        return AccountGameProbe.provision(id);
                     }).toCompletableFuture();
+                    html = new HtmlQueryScenario();
+                    step = Step.GUEST_PAGE;
+                }
+                case GUEST_PAGE -> {
+                    if (!html.guest()) return;
+                    work = AccountGameProbe.provision(game.player.getUUID()).toCompletableFuture();
                     step = Step.PROVISIONED;
                 }
                 case PROVISIONED -> {
-                    if (!dirty(reader)) return;
+                    if (!dirty(reader) || !html.member()) return;
+                    html = null;
+                    log("HTML onload: db.read and db.remote, same page and Lua Ref across first account, four exact loads, old branch detached");
                     work = reader.get("read", null).thenAccept(answer ->
                             check(error(answer, "REAPPLY"), "建号后旧读取未失效")).toCompletableFuture();
                     log("Guest login: empty private read, public model accessible, explicit provisioning refreshed the session");

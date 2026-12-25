@@ -61,10 +61,24 @@ final class GuiVMImpl implements GuiVM, AutoCloseable {
     }
 
     @Override public void render(RenderFrame frame) {
+        dispatch(Objects.requireNonNull(frame), 0, 0);
+    }
+
+    boolean valid() {
+        if (!isOpen()) return false;
+        for (var slot : layers())
+            if (slot.layer instanceof BackgroundLayer layer && layer.isClosed()) return false;
+        return true;
+    }
+
+    void updateHidden(int width, int height) {
+        dispatch(null, width, height);
+    }
+
+    private void dispatch(RenderFrame frame, int width, int height) {
         RenderSystem.assertOnRenderThread();
         // Minecraft.stop() 在 tick 内发出关闭事件后，同一轮仍可能进入最后一次绘制。
         if (!isOpen()) return;
-        Objects.requireNonNull(frame);
         if (current != null) throw new IllegalStateException("同一界面正在绘制");
         try {
             for (var slot : layers()) {
@@ -73,7 +87,8 @@ final class GuiVMImpl implements GuiVM, AutoCloseable {
                 slot.deliver();
                 slot.layer.receiveMail(slot);
                 if (!isOpen()) break;
-                slot.layer.render(frame);
+                if (frame != null) slot.layer.render(frame);
+                else if (slot.layer instanceof BackgroundLayer layer) layer.updateHidden(width, height);
                 if (!isOpen()) break;
             }
         } finally {

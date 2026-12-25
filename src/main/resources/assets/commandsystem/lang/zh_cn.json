@@ -1,8 +1,8 @@
 {
   "key.categories.commandsystem": "指令系统",
-  "key.commandsystem.html_preview": "打开 HTML 预览",
-  "screen.commandsystem.html_preview": "HTML 预览",
-  "screen.commandsystem.html_preview.invalid": "无法显示 packs.html，请检查页面和样式文件",
+  "key.commandsystem.html_preview": "打开控制包选择器",
+  "screen.commandsystem.html_preview": "控制包选择",
+  "screen.commandsystem.html.invalid": "HTML 页面加载失败，请检查页面和样式文件",
   "key.commandsystem.gui_file": "打开 GuiVM 文本预览",
   "screen.commandsystem.gui_file": "GuiVM 文本预览",
   "screen.commandsystem.gui_file.invalid": "请检查 gui_file.json 中的 test 文本"

@@ -1,45 +1,92 @@
 package org.blackhuhu.commandsystem.subsystem.control_pack;
 
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
+import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
-import org.blackhuhu.commandsystem.subsystem.file_save.RootFileStorage;
+import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.register_list.FileModuleRegister;
+import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
 
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
-/** 签发只绑定功能键和本账号的存储目标，文件地址始终由执行端的清单决定。 */
+/** 选择器只读入口。目录和详情只查公共索引，current 只读原签发身份已有的选择。 */
 @Version("1.0")
 @RegisterDataHandle(ControlPack.KEY)
 public final class ControlPackHandle {
+    private volatile long serial;
+    private DirtyMarkTransfer.Link preview;
+
     private ControlPackHandle() {}
 
-    @Bake({"read", "client"})
     public static DataHandle getHandle(DataTable table, DataObject request) {
-        var pack = table.bridges(RootFileStorage.KEY, RootFileStorage.class).child(ControlPack.KEY, ControlPack.class);
-        if (request == null) {
-            return table.handle(Map.of(
-                    "current", pack.watch(ControlPack::current, () -> true),
-                    "select", pack.write(ControlPack::select, () -> true,
-                            data -> single(data, ControlPack.SELECTION) != null)));
-        }
-
-        String key = single(request, "key");
-        if (key == null) return table.handle(Map.of());
-        String feature = key.startsWith(":") ? key.substring(1) : key;
-        if (feature.isBlank() || !feature.equals(feature.strip()) || feature.contains(":") ||
-                feature.contains("/") || feature.contains("\\") || feature.equals(".") || feature.equals(".."))
-            return table.handle(Map.of());
-
-        // 正常读取使用执行端。补取桥只读服务端当前包的 client 分区，不允许传入任意分区名。
+        if (request != null) return table.handle(Map.of());
+        var storage = table.bridges(FileModuleRegister.ROOT, DataStorage.class).child(ControlPack.KEY, ControlPack.class);
+        var reader = new ControlPackHandle();
         return table.handle(Map.of(
-                "read", pack.snapshot(feature, (storage, node, dirty) -> storage.read(node, feature, dirty), () -> true),
-                "client", pack.snapshot(feature, (storage, node, dirty) -> storage.readClient(node, feature, dirty), () -> true)));
+                "list", storage.watch(ControlPackHandle::list, () -> true),
+                "detail", storage.wrap(reader::detail, () -> true, data -> key(data) != null),
+                "current", storage.watch(ControlPackHandle::current, () -> true)));
     }
 
-    private static String single(DataObject data, String name) {
-        return data != null && data.values().size() == 1 ? PackBuild.text(data, name) : null;
+    private static String key(DataObject data) {
+        if (data == null || data.values().size() != 1) return null;
+        var value = data.get("key").filter(v -> !v.current().isNull()).map(v -> v.toJava(Object.class)).orElse(null);
+        if (!(value instanceof String key)) return null;
+        int split = key.indexOf('#');
+        if (split <= 0 || split != key.length() - 37 || !key.equals(key.strip())) return null;
+        try {
+            String uuid = key.substring(split + 1);
+            return java.util.UUID.fromString(uuid).toString().equalsIgnoreCase(uuid)
+                    ? key.substring(0, split + 1) + uuid.toLowerCase(java.util.Locale.ROOT) : null;
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    private static CompletionStage<DataObject> list(ControlPack storage, DataTable table, DirtyMarkTransfer dirty) {
+        return CompletableFuture.supplyAsync(() -> {
+            var scan = storage.snapshot();
+            if (scan == null) return IssuedHandle.error("BUILD_UNAVAILABLE");
+            var items = scan.listings(dirty).stream().map(PackSummary::data).toList();
+            return BuiltinCodecs.fromMap(DataObjectTypeRegister.shared(), Map.of("packs", items));
+        }, Thread::startVirtualThread);
+    }
+
+    private synchronized DirtyMarkTransfer.Link subscribe(DirtyMarkTransfer dirty) {
+        long ticket = ++serial;
+        preview = new DirtyMarkTransfer.Link(dirty, () -> serial == ticket);
+        preview.activate();
+        return preview;
+    }
+
+    private CompletionStage<DataObject> detail(ControlPack storage, DataTable table, DataObject input,
+                                                DirtyMarkTransfer dirty) {
+        var subscription = subscribe(dirty);
+        String key = key(input);
+        return CompletableFuture.supplyAsync(() -> {
+            var scan = storage.snapshot();
+            if (scan == null) return IssuedHandle.error("BUILD_UNAVAILABLE");
+            var choice = scan.get(key);
+            if (choice == null || choice.summary == null) return IssuedHandle.error("PACK_NOT_FOUND");
+            choice.watch(subscription.source());
+            var answer = choice.summary.detail(choice.pack);
+            return choice.live() && subscription.live() ? answer : IssuedHandle.error("REAPPLY");
+        }, Thread::startVirtualThread);
+    }
+
+    private static CompletionStage<DataObject> current(ControlPack storage, DataTable table, DirtyMarkTransfer dirty) {
+        return table.getDataNode(ControlPack.KEY).thenApply(node -> {
+            String key = ControlPack.selected(node);
+            var answer = new org.blackhuhu.commandsystem.util.data_object.DataObject();
+            if (key != null) answer.put(ControlPack.SELECTION, key);
+            return answer;
+        });
     }
 }

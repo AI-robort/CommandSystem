@@ -23,6 +23,7 @@ import org.blackhuhu.commandsystem.database.registry.DefaultFiles;
 import org.blackhuhu.commandsystem.database.server.WorldAccounts;
 import org.blackhuhu.commandsystem.event.TestFileServices;
 import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPackHandle;
 import org.blackhuhu.commandsystem.subsystem.control_pack.GetControlBuildHandle;
 import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileReader;
 import org.blackhuhu.commandsystem.subsystem.file_reader_write.TextFileReader;
@@ -146,6 +147,18 @@ public final class ControlBuildCheck {
         return handle.get("read", null).toCompletableFuture().orTimeout(8, TimeUnit.SECONDS).join();
     }
 
+    private static DataObject query(DataHandle handle, String operation, DataObject input) {
+        return handle.get(operation, input).toCompletableFuture().orTimeout(8, TimeUnit.SECONDS).join();
+    }
+
+    private static DataObject inspect(DataHandle handle, String key) {
+        return query(handle, "detail", data(Map.of("key", key)));
+    }
+
+    private static boolean dirty(DataHandle handle, String operation) {
+        return handle.getBridges().get(operation).getDirtyMark().getAsBoolean();
+    }
+
     private static boolean dirty(DataHandle handle) {
         return handle.getBridges().get("read").getDirtyMark().getAsBoolean();
     }
@@ -186,7 +199,7 @@ public final class ControlBuildCheck {
         var rules = RegistryScan.rules();
         RegistryScan.scan(VersionRegistrationCheck.read(JsonFileReader.class, TextFileReader.Html.class, TextFileReader.Css.class,
                 DefaultBuild.class, DefaultBuild.ResourceHandle.class, CommandSystemFiles.class, CommandSystemFiles.Handle.class,
-                ControlPack.class, GetControlBuildHandle.class, FileWebStorage.class, FileWebStorage.Handle.class,
+                ControlPack.class, ControlPackHandle.class, GetControlBuildHandle.class, FileWebStorage.class, FileWebStorage.Handle.class,
                 JsonWebParser.class, HtmlWebParser.class, CssWebParser.class, Gate.class), Dist.CLIENT, "pack-check", rules);
         RegistryScan.registerMembers(rules, Dist.CLIENT);
         var services = new TestFileServices();
@@ -214,7 +227,9 @@ public final class ControlBuildCheck {
         assets.put("commandsystem:defaults/build.json", "{\"server\":{},\"client\":{}}");
         // 服务端从同一个 assets 清单取 server 分区，内容仍必须在本端 data 中查找。
         assets.put(PACK + "build.json", manifest(UUID_A, "999", "obsolete.json"));
-        assets.putClient(PACK + "build.json", manifest(UUID_A, "1.10", "ui/main.json"));
+        assets.putClient(PACK + "build.json", manifest(UUID_A, "1.10", "ui/main.json")
+                .replace("\"packinfo\":{", "\"packinfo\":{\"name\":\"示例包\",\"author\":\"作者\","
+                        + "\"description\":\"资源详情\",\"secret\":\"private\","));
         assets.putClient(PACK + "ui/main.json", MAIN.formatted("client"));
         assets.put(PACK + "ui/main.json", MAIN.formatted("resource"));
         assets.put(PACK + "ui/pages/main.html", "<import path='../style.css'/><text text='resource'/>");
@@ -245,6 +260,9 @@ public final class ControlBuildCheck {
         String pair = manifest(UUID_A, "1.0", "feature.note").replace(ID, "pair:group");
         assets.put("pair:control_pack/demo/build.json", pair);
         assets.put("pair:control_pack/demo/feature.note", "paired resource");
+        assets.put("example:control_pack/hidden/build.json",
+                manifest(UUID_B, "1", "secret.json").replace(ID, "hidden")
+                        .replace("\"client\":{\"client_only\":\"private.json\"},", ""));
         String pairedLocal = """
                 {"packinfo":{"id":"pair:group","uuid":"%s","version":"1.0.0"},"client":{"gui":"ui.json"}}
                 """.formatted(UUID_A);
@@ -256,6 +274,45 @@ public final class ControlBuildCheck {
                 "清单被重复扫描或提前读取业务文件");
         check(!Files.exists(custom.resolve("example_blue")), "禁止复制的模板仍然写盘");
         check(client.fileRegistry().has("control_pack") && server.fileRegistry().has("control_pack"), "两端文件注册失败");
+        var guestId = UUID.randomUUID();
+        CallIdentity.PlayerIdentity guest = () -> guestId;
+        var directory = server.call(guest, "control_pack", null);
+        check(directory.getBridges().keySet().equals(Set.of("list", "detail", "current")), "公共查询签发了额外权限");
+        check(server.call(guest, "control_pack", data(Map.of("key", ID))).getBridges().isEmpty(), "允许伪造申请");
+        check(ServerAccountManager.Lifecycle.remote(guestId).getHandle("control_pack", null)
+                .getBridges().keySet().equals(directory.getBridges().keySet()), "真实连接缺少查询权限");
+        var selected = server.call((CallIdentity.PlayerIdentity) () -> ALPHA, "control_pack", null);
+        String keyA = ID + "#" + UUID_A, keyB = ID + "#" + UUID_B;
+        var listing = query(directory, "list", null);
+        var rows = listing.get("packs").orElseThrow().toJava(List.class);
+        check(rows.size() == 3 && SnapshotCodec.encode(listing) != null, "出现重复、服务端专属或无法传输的包");
+        var keys = new java.util.HashSet<String>();
+        for (var row : rows) {
+            var item = ((org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer) row)
+                    .toJava(DataObject.class);
+            check(item.values().keySet().equals(Set.of("key", "id", "uuid", "version", "name", "author", "selectable")),
+                    "列表混入了私有字段");
+            keys.add(text(item, "key"));
+        }
+        check(keys.equals(Set.of(keyA, keyB, "pair:group#" + UUID_A)), "列表身份或端别有误 " + keys);
+        check(query(directory, "current", null).values().isEmpty(), "未建号浏览时产生了选择");
+        check(text(query(selected, "current", null), "controlPackKey").equals(keyA), "没有恢复当前选择");
+        var details = inspect(directory, keyA);
+        check(text(details, "name").equals("示例包") && text(details, "author").equals("作者")
+                && text(details, "description").equals("资源详情") && text(details, "version").equals("1.10")
+                && details.values().size() == 8 && details.get("secret").isEmpty(), "公开详情或选版错误");
+        details.put("name", "changed");
+        check(text(inspect(directory, keyA), "name").equals("示例包"), "外部改写污染详情");
+        check(text(inspect(selected, keyB), "name").equals(ID)
+                && text(query(selected, "current", null), "controlPackKey").equals(keyA), "浏览覆盖了真实选择");
+        var probe = server.call(guest, "control_pack", null);
+        check(text(inspect(probe, "hidden#" + UUID_B), "errorCode").equals("PACK_NOT_FOUND")
+                && text(inspect(probe, "../build.json"), "errorCode").equals("INVALID_INPUT")
+                && text(query(probe, "detail", data(Map.of("key", keyA, "side", "server"))), "errorCode").equals("INVALID_INPUT")
+                && text(query(probe, "select", null), "errorCode").equals("UNKNOWN_BRIDGE"), "越权的控制包浏览");
+        check(!dirty(directory, "list") && !dirty(directory, "detail") && assets.reads(PACK + "ui/main.json") == 0,
+                "浏览时提前建网或读取业务文件");
+        inspect(directory, keyB);
         check(client.call(NAME, null).get("read", null).toCompletableFuture().join().values().isEmpty(), "空客户端账号");
         var empty = issue(EMPTY, null);
         check(read(empty).values().isEmpty() && read(issue(EMPTY, "gui")).values().isEmpty(), "未选包应返回空对象");
@@ -298,6 +355,8 @@ public final class ControlBuildCheck {
         check(disk.snapshot().equals(initialReads), "各账号的读取重复打开了清单");
         local(custom, "pair_demo/build.json", pairedLocal.strip().replace("\"client\":", "\"server\":{},\"client\":"));
         waitDirty(fallback);
+        check(!dirty(directory, "detail") && !dirty(directory, "current"), "其他包污染浏览状态");
+        query(directory, "list", null);
         check(!dirty(section) && !dirty(web) && !dirty(note) && !dirty(peerSection)
                 && !dirty(otherWeb) && !dirty(otherSection) && !dirty(empty), "清单变更污染了同 UUID 不同 id 的包或空账号");
         error(fallback, "FEATURE_NOT_FOUND");
@@ -309,6 +368,10 @@ public final class ControlBuildCheck {
         waitDirty(web);
         waitDirty(note);
         waitDirty(peerSection);
+        check(dirty(directory, "list") && !dirty(directory, "detail") && !dirty(directory, "current"),
+                "列表未随选版刷新或旧详情通知泄漏到新预览");
+        query(directory, "list", null);
+        check(text(inspect(directory, keyA), "version").equals("1.10.0"), "新版元数据不可见");
         check(!dirty(otherWeb) && !dirty(otherSection) && !dirty(empty), "改版影响了同 id 不同 UUID 的包或未选包账号");
         check(text(read(peerSection), "gui").equals("other/main.json"), "同包的另一个账号未切换清单");
         check(text(read(section), "gui").equals("other/main.json"), "等价版本未优先保留本地");
@@ -328,6 +391,7 @@ public final class ControlBuildCheck {
         local(local, "readme.note", "updated");
         waitDirty(note);
         check(text(read(note), "content").equals("updated") && !dirty(note) && !dirty(web), "普通文件未独立刷新");
+        check(!dirty(directory, "list") && !dirty(directory, "detail"), "普通内容修改影响了浏览目录");
         check(disk.snapshot().equals(expectedReads), "业务文件变更不应触发清单扫描");
         check(!dirty(otherWeb) && !dirty(otherSection) && !dirty(empty), "清单变化后又污染其他账号的订阅");
         local(custom, "second/other/main.json", MAIN.formatted("beta2"));
@@ -337,6 +401,7 @@ public final class ControlBuildCheck {
         // 一个目录从 A 改为 B，A 应退回资源包，B 则选中新版本。空账号仍不应收到通知。
         local(local, "build.json", manifest(UUID_B, "2", "other/main.json"));
         for (var active : List.of(section, peerSection, web, note, otherWeb, otherSection)) waitDirty(active);
+        check(dirty(directory, "detail") && dirty(directory, "list"), "所查身份换源没有通知目录和详情");
         check(!dirty(empty), "清单修改身份影响了未选包账号");
         check(text(read(section), "gui").equals("ui/main.json") && text(read(note), "content").equals("resource note"),
                 "修改身份后旧包没有回退");

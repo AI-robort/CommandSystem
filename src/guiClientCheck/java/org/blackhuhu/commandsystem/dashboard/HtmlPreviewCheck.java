@@ -12,6 +12,8 @@ import org.blackhuhu.commandsystem.api.subsystem.html.render.VirtualNode;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.HtmlRef;
 import org.blackhuhu.commandsystem.database.ClientManager;
+import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
+import org.blackhuhu.commandsystem.subsystem.data_object_type_register.BuiltinCodecs;
 import org.blackhuhu.commandsystem.subsystem.html.HtmlRegistryImpl;
 import org.lwjgl.glfw.GLFW;
 
@@ -21,6 +23,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.blackhuhu.commandsystem.dashboard.GuiFileCheck.log;
@@ -89,12 +92,14 @@ final class HtmlPreviewCheck {
     private final List<Draw> text = new ArrayList<>();
     private final List<Fill> rectangles = new ArrayList<>();
     private final KeyMapping key;
-    private HtmlPreviewScreen screen;
+    private ControlPackScreen screen;
+    private SelectorScenario selector = new SelectorScenario();
     private HtmlRef page;
     private HtmlRef.View valid;
     private String original;
     private int step, frames, lastChange, sequence;
     private long holdUntil;
+    private long rowA, rowB;
     private int width;
 
     HtmlPreviewCheck() {
@@ -107,7 +112,7 @@ final class HtmlPreviewCheck {
         KeyMapping.click(key.getKey());
     }
 
-    void render(HtmlPreviewScreen target, ScreenEvent.Render.Pre event) {
+    void render(ControlPackScreen target, ScreenEvent.Render.Pre event) {
         event.setCanceled(true);
         frames++;
         text.clear();
@@ -146,13 +151,26 @@ final class HtmlPreviewCheck {
     }
 
     boolean tick(Minecraft game) throws IOException {
-        if (!(game.screen instanceof HtmlPreviewScreen target)) return false;
-        if (screen == null || step == 8) {
-            screen = target;
-            page = target.page();
+        if (step == 11) {
+            check(game.screen == null && !page.isClosed(), "隐藏的脚本页面未保留");
+            var count = page.getView().orElseThrow().getRoots().getFirst().children().getFirst().get("text", String.class);
+            if (!"14".equals(count.orElse(""))) return false;
+            KeyMapping.click(key.getKey());
+            step++;
+            return false;
         }
-        check(screen == target && page == target.page(), "热刷新重建了页面");
-        if (step != 6 && step != 7 && page.getLastError().isPresent())
+        if (selector != null) {
+            if (!selector.tick(game, key, label -> text.stream().anyMatch(line -> line.text.equals(label)))) return false;
+            selector = null;
+        }
+        if (!(game.screen instanceof ControlPackScreen target)) return false;
+        var active = HtmlRegistryImpl.getInstance().getRef(ControlPackScreen.getGuiVM()).orElseThrow();
+        if (screen == null || step == 8 || step == 12) {
+            screen = target;
+            if (page == null) page = active;
+        }
+        check(screen == target && page == active, "热刷新重建了页面");
+        if (step != 6 && step != 7 && step != 15 && step != 16 && page.getLastError().isPresent())
             throw new AssertionError("HTML 步骤 " + step, page.getLastError().orElseThrow());
         if (page.getView().isEmpty() || frames == lastChange) return false;
         var view = page.getView().orElseThrow();
@@ -161,36 +179,37 @@ final class HtmlPreviewCheck {
         var style = DIR.resolve("packs.css");
         switch (step) {
             case 0 -> {
-                var title = root.children().getFirst();
+                var list = SelectorScenario.find(root, "packs");
+                if (list == null || list.children().isEmpty()) return false;
+                check(SelectorScenario.find(root, "details") == null, "重新打开后仍保留旧的预览");
+                var title = SelectorScenario.find(root, "title");
+                var bounds = title.getScreenArea();
+                var panel = SelectorScenario.find(root, "panel").getScreenArea();
                 var heading = drawn("控制包选择");
-                var fill = background(0xff152633);
+                var fill = background(0xff101d2b);
                 width = screen.width;
-                check(root.getScreenArea().equals(new RenderArea(0, 0, width, 47))
-                        && fill.area.equals(root.getScreenArea()), "背景几何错误 " + root.getScreenArea());
-                check(title.getScreenArea().equals(new RenderArea(12, 12, width - 24, 15))
-                        && root.children().getLast().getScreenArea().y() == 35, "内外边距或字号错误");
-                check(heading.x == 12 && heading.y == 12 && Math.abs(heading.scale * game.font.lineHeight - 15) < .01
+                check(root.getScreenArea().equals(new RenderArea(0, 0, width, screen.height)) && fill.area.equals(panel)
+                        && panel.x() == (width - panel.w()) / 2, "控制包面板没有居中 " + panel);
+                check(heading.x == bounds.x() && heading.y == bounds.y() && Math.abs(heading.scale * game.font.lineHeight - 15) < .01
                         && heading.color == 0xffe6f5ff && heading.sequence > fill.sequence, "标题样式错误 " + heading);
-                check(view.hitTest(12, 12).orElseThrow() == title && view.hitTest(11, 12).orElseThrow() == root
-                        && view.hitTest(12, 47).isEmpty(), "内容区命中错误");
+                check(view.hitTest(bounds.x(), bounds.y()).orElseThrow() == title, "标题命中错误");
                 original = Files.readString(style);
-                log("H opened packs.html, native title at 12,12 size 15 color #e6f5ff, background #152633 "
-                        + width + "x47. Preview ready");
+                log("H reopened the selector, clear preview, native heading and panel " + panel + ". Preview ready");
                 holdUntil = System.nanoTime() + HOLD;
             }
             case 1 -> {
                 if (System.nanoTime() < holdUntil) return false;
-                Files.writeString(style, original.replace("15px", "19px").replace("#152633", "#302b50"));
+                Files.writeString(style, original.replace("font-size: 15px", "font-size: 19px").replace("#101d2b", "#302b50"));
             }
             case 2 -> {
-                if (root.getScreenArea().h() != 51) return false;
-                check(background(0xff302b50).area.h() == 51 && drawn("控制包选择").scale > 2, "热改字号或背景无效");
-                log("Same Screen reloaded packs.css with new height 51, inherited text and paint order verified");
+                if (rectangles.stream().noneMatch(fill -> fill.color == 0xff302b50)) return false;
+                check(background(0xff302b50).area.equals(SelectorScenario.find(root, "panel").getScreenArea()) && drawn("控制包选择").scale > 2, "热改字号或背景无效");
+                log("Same Screen reloaded packs.css with 19px heading, inherited text and paint order verified");
                 Files.writeString(DIR.resolve("layout.css"), CSS);
                 Files.writeString(html, DEMO);
             }
             case 3 -> {
-                if (root.getFileNode().getTag().equals("div")) return false;
+                if (!"stage".equals(root.getFileNode().getAttributes().get("id"))) return false;
                 verifyColumns(root);
                 log("Demo ready. Two 130px columns, nested text, 10px gap, hidden item, borders and wrapping verified");
                 holdUntil = System.nanoTime() + HOLD;
@@ -219,7 +238,7 @@ final class HtmlPreviewCheck {
             case 7 -> {
                 if (page.getLastError().isPresent() || view == valid) return false;
                 verifyColumns(root);
-                check(screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0) && page.isClosed(), "Esc 没有释放页面");
+                check(screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0) && !page.isClosed(), "Esc 不应释放常驻页面");
                 KeyMapping.click(key.getKey());
             }
             case 8 -> {
@@ -257,8 +276,50 @@ final class HtmlPreviewCheck {
             case 10 -> {
                 if (text.stream().noneMatch(line -> line.text.equals("13"))) return false;
                 log("Mixed min/max widths, percentage, shorthand override, centering, ellipsis and Lua text 12 -> 13 verified");
-                check(screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0) && page.isClosed(), "重开后未释放");
-                log("Invalid CSS kept the old view, repair recovered, Esc closed, H reopened. Frames = " + frames);
+                check(screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0) && !page.isClosed(), "关闭窗口不应释放页面");
+                // 直接调用既有嵌入入口，隐藏窗口没有键盘或鼠标操作帧。
+                root.children().getFirst().getOperations().get("grow")
+                        .call(new org.blackhuhu.commandsystem.util.data_object.DataObject());
+            }
+            case 12 -> {
+                check(drawn("14").x == 0, "后台更新或重开时 Lua 私有值丢失");
+                log("Same Lua Ref changed 13 -> 14 while hidden, reopening displayed 14");
+                Files.writeString(html, """
+                        <template><col id="loop">
+                            <text each="entries" text="{{index}} {{key}} {{item.name}}"/>
+                        </col></template>
+                        """);
+                page.submit(rows("a", "b"));
+            }
+            case 13 -> {
+                if (!"loop".equals(root.getFileNode().getAttributes().get("id")) || root.children().size() != 2) return false;
+                rowA = root.children().getFirst().getInstanceId();
+                rowB = root.children().getLast().getInstanceId();
+                drawn("1 a A");
+                page.submit(rows("b", "a"));
+            }
+            case 14 -> {
+                if (root.children().getFirst().getInstanceId() != rowB) return false;
+                check(root.children().getLast().getInstanceId() == rowA, "each 重排改变稳定 ID");
+                drawn("2 a A");
+                valid = view;
+                page.submit(rows("b", "b"));
+            }
+            case 15 -> {
+                if (page.getLastError().isEmpty()) return false;
+                check(view == valid, "重复行键覆盖了之前的完整列表");
+                page.submit(BuiltinCodecs.fromMap(DataObjectTypeRegister.shared(),
+                        Map.of("entries", Map.of("fixed", Map.of("name", "Map")))));
+            }
+            case 16 -> {
+                if (page.getLastError().isPresent() || root.children().size() != 1) return false;
+                drawn("1 fixed Map");
+                page.submit(rows());
+            }
+            case 17 -> {
+                if (!root.children().isEmpty()) return false;
+                check(screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0) && !page.isClosed(), "结束前未保留页面");
+                log("each: list, stable reorder, duplicate rejected, object keys and empty list passed. Frames = " + frames);
                 return true;
             }
             default -> throw new AssertionError("未知步骤 " + step);
@@ -266,6 +327,13 @@ final class HtmlPreviewCheck {
         lastChange = frames;
         step++;
         return false;
+    }
+
+    boolean released() { return page.isClosed(); }
+
+    private static DataObject rows(String... keys) {
+        var entries = Arrays.stream(keys).map(k -> Map.of("key", k, "name", k.toUpperCase(java.util.Locale.ROOT))).toList();
+        return BuiltinCodecs.fromMap(DataObjectTypeRegister.shared(), Map.of("entries", entries));
     }
 
     private void verifyColumns(VirtualNode root) {
