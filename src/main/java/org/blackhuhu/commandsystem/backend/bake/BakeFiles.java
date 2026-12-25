@@ -211,7 +211,7 @@ final class BakeFiles {
         recent.clear();
     }
 
-    private static void checkTarget(Path root, Path target) throws IOException {
+    static void checkTarget(Path root, Path target) throws IOException {
         for (Path cursor = target; cursor != null; cursor = cursor.getParent()) {
             try {
                 var attrs = Files.readAttributes(cursor, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);

@@ -12,6 +12,9 @@ import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import org.blackhuhu.commandsystem.Commandsystem;
+import org.blackhuhu.commandsystem.api.database.cache.BakeBackend;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
+import org.blackhuhu.commandsystem.backend.ServerBackend;
 import org.blackhuhu.commandsystem.database.ClientManager;
 import org.blackhuhu.commandsystem.database.ServerAccountManager;
 
@@ -28,7 +31,7 @@ public final class DatabaseRegistryEvents {
 
     @SubscribeEvent
     public static void bake(ServerStartedEvent event) {
-        ServerAccountManager.getInstance().getBake().bake();
+        ServerBackend.getInstance().function(new CallIdentity.SystemIdentity() {}, BakeBackend.KEY);
         ServerAccountManager.Lifecycle.restore();
     }
 
@@ -54,7 +57,7 @@ public final class DatabaseRegistryEvents {
             event.enqueueWork(() -> ClientManager.Lifecycle.start(Minecraft.getInstance()));
         }
 
-        @SubscribeEvent(priority = EventPriority.HIGH)
+        @SubscribeEvent(priority = EventPriority.NORMAL)
         public static void shutdown(GameShuttingDownEvent event) {
             ClientManager.Lifecycle.stop();
         }

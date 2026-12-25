@@ -105,7 +105,8 @@ public final class DatabaseConnections {
             if (event.getConnection() == null || connection == event.getConnection()) close();
         }
 
-        @SubscribeEvent(priority = EventPriority.NORMAL)
+        // 后端排空之前先结束在途补取。关闭期间不会再有客户端 tick 来触发网络超时。
+        @SubscribeEvent(priority = EventPriority.HIGHEST)
         private static void shutdown(GameShuttingDownEvent event) { close(); }
 
         private static void close() {

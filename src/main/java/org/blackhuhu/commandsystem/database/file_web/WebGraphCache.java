@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
@@ -14,7 +15,13 @@ import java.util.function.Supplier;
 /** 相同路径的并发读取只做一次。正在使用的版本由根句柄和读取桥保活，缓存不阻止整环回收。 */
 final class WebGraphCache<T extends WebGraphCache.Version> {
     static final class Failure extends RuntimeException {
-        Failure(String code) { super(code); }
+        @java.io.Serial private static final long serialVersionUID = 1L;
+        final transient List<String> attempted;
+        Failure(String code) { this(code, List.of()); }
+        Failure(String code, List<String> attempted) {
+            super(code);
+            this.attempted = attempted;
+        }
     }
 
     /** 旧版本一旦变脏就不再置净。重读成功后发布另一份版本及其独立的依赖。 */

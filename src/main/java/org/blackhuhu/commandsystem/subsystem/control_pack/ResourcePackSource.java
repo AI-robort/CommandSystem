@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.WeakHashMap;
 
@@ -44,7 +45,10 @@ final class ResourcePackSource implements PackSource {
     @Override public DataObject read(String path, DirtyMarkTransfer dirty) throws IOException {
         var current = resources;
         var target = locate(current, path);
-        if (target.isEmpty()) return IssuedHandle.error("FILE_NOT_FOUND");
+        if (target.isEmpty()) {
+            if (dirty != null) watchMissing(path, dirty);
+            return IssuedHandle.error("FILE_NOT_FOUND");
+        }
         var bytes = ResourceFileReader.bytes(target.get());
         if (dirty != null) {
             var content = new Content(path, Hashing.sha256().hashBytes(bytes));
@@ -54,6 +58,12 @@ final class ResourcePackSource implements PackSource {
             }
         }
         return ResourceFileReader.parse(files, bytes, path);
+    }
+
+    /** 未发布的本地图也要在下一次资源重载补齐缺失项时通知原调用者。 */
+    synchronized void watchMissing(String path, DirtyMarkTransfer mark) {
+        if (locate(resources, path).isPresent()) mark.markDirty();
+        else active.put(mark, new Content(path, null));
     }
 
     /** 同一路径只核对一次。交给索引在发布完新快照、释放锁之后再通知。 */
@@ -71,7 +81,7 @@ final class ResourcePackSource implements PackSource {
                 }
                 return Optional.empty();
             });
-            if (content.hash().equals(fresh.orElse(null))) return false;
+            if (Objects.equals(content.hash(), fresh.orElse(null))) return false;
             notifications.add(entry.getKey()::markDirty);
             return true;
         });

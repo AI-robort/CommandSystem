@@ -11,7 +11,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Function;
 
 /**
- * 每个逻辑端独立的烘焙后端。静态文件和动态快照统一通过 {@link #COMMAND_TEMPLATE} 请求烘焙。
+ * 每个逻辑端独立的烘焙后端。无参 {@link #KEY} 负责整轮扫描，{@link #COMMAND_TEMPLATE} 负责一个或多个指定入口。
  * 后端从本端数据库已登记的烘焙方法取得生成函数，检查来源与成品后决定复用、合并或入队。
  * 普通和异步提交共用本端队列，函数可以继续提交工作，但不能在烘焙线程等待后续工作。
  */
@@ -24,8 +24,9 @@ public interface BakeBackend extends BackendMethod, BakePort, CommandFunction {
     String COMMAND_TEMPLATE = KEY + " {file}";
 
     /**
-     * 静态检查、文件变化和动态补取共用的指令入口。
-     * {@code input.file} 是文件描述，{@code request} 指定逻辑文件引用。
+     * 文件变化和动态补取共用的定向指令入口。
+     * {@code input.file} 是文件描述，{@code request} 接受逻辑文件引用或非空的引用列表。
+     * 列表形式只传 {@code request}。整批校验后合并重复入口，等待所有入口结束再返回。
      * 动态快照由本端在原授权下取得。指令不传 Java 函数、账号或任意磁盘写入路径。
      *
      * @param frame 本次指令帧，沿用原调用身份校验文件访问权限

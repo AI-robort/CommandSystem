@@ -8,6 +8,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMar
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 import org.blackhuhu.commandsystem.database.ClientManager;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
+import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 import org.blackhuhu.commandsystem.database.handle.BusinessData;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPack;
@@ -109,12 +110,20 @@ public final class ClientDatabaseSession extends DatabaseSession implements Cros
         return generation == epoch && live() ? IssuedHandle.of(result) : IssuedHandle.reject("REAPPLY");
     }
 
+    /** 本地组合读取只订阅已签发的镜像。通知不携带内容，外部仍持有自己的标记。 */
+    public static void watch(PermissionBridge bridge, DirtyMarkTransfer dirty) {
+        if (!(bridge instanceof Mirror mirror)) throw new IllegalArgumentException("需要本端跨端镜像");
+        mirror.changes.watch(dirty);
+        if (mirror.dirty.getAsBoolean()) dirty.markDirty();
+    }
+
     private final class Mirror implements PermissionBridge {
         private final long generation;
         private final String key, operation;
         private final DataObject request;
         private final PermissionBridge local;
-        private final DirtyMarkTransfer mark = new DirtyMarkTransfer();
+        private final ChangeSignal changes = new ChangeSignal();
+        private final DirtyMarkTransfer mark = new DirtyMarkTransfer(changes::changed);
         private final BooleanSupplier dirty = () -> !valid() || mark.isDirty();
         private long id, sequence;
 

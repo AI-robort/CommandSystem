@@ -60,17 +60,19 @@ final class BakeQueue implements AutoCloseable {
     private static DataObject empty() { return new org.blackhuhu.commandsystem.util.data_object.DataObject(); }
 
     /** 一轮包含检查本身、检查提交的工作和后续嵌套提交。各项失败互不阻断。 */
-    CompletionStage<DataObject> check(String request, List<List<String>> paths) {
+    CompletionStage<DataObject> check(Set<String> requests, List<List<String>> paths) {
         var round = new Round();
         var snapshot = registry.storages();
         queue.execute(() -> {
             try {
-                boolean found = false;
-                // 明确指定存储或下属方法时不解析其他存储的文件描述。
-                boolean byName = !request.equals("*") && snapshot.entrySet().stream().anyMatch(entry -> {
-                    String name = String.join("/", entry.getKey());
-                    return request.equals(name) || entry.getValue().bakes().keySet().stream()
-                            .anyMatch(method -> request.equals(name + "#" + method));
+                boolean scan = requests.contains("*");
+                var missing = new HashSet<>(requests);
+                // 存储名和方法名优先。只有剩余的文件路径需要解析各存储的文件描述。
+                var filenames = new HashSet<>(requests);
+                if (!scan) snapshot.forEach((path, storage) -> {
+                    String name = String.join("/", path);
+                    filenames.remove(name);
+                    for (String method : storage.bakes().keySet()) filenames.remove(name + "#" + method);
                 });
                 for (var entry : snapshot.entrySet()) {
                     var path = entry.getKey();
@@ -79,12 +81,21 @@ final class BakeQueue implements AutoCloseable {
                     for (var method : entry.getValue().bakes().entrySet()) {
                         var origin = new Origin(round, path, method.getKey());
                         try {
-                            if (!request.equals("*")) {
-                                boolean matches = byName ? request.equals(storage) || request.equals(storage + "#" + method.getKey())
-                                        : files.matches(path, method.getKey(), request, method.getValue());
-                                if (!matches) continue;
+                            if (!scan) {
+                                String name = storage + "#" + method.getKey();
+                                boolean matched = requests.contains(storage) || requests.contains(name);
+                                if (matched) {
+                                    missing.remove(storage);
+                                    missing.remove(name);
+                                }
+                                for (String file : filenames) {
+                                    if (files.matches(path, method.getKey(), file, method.getValue())) {
+                                        matched = true;
+                                        missing.remove(file);
+                                    }
+                                }
+                                if (!matched) continue;
                             }
-                            found = true;
                             checkEntry(method.getValue(), origin);
                         } catch (RuntimeException | Error failure) {
                             if (failure instanceof VirtualMachineError fatal) throw fatal;
@@ -92,7 +103,7 @@ final class BakeQueue implements AutoCloseable {
                         }
                     }
                 }
-                if (!found && !request.equals("*") && round.failure.get() == null)
+                if (!scan && !missing.isEmpty() && round.failure.get() == null)
                     round.answer = CommandResults.error("UNKNOWN_BAKE");
             } finally {
                 round.finish();

@@ -28,8 +28,7 @@ sourceSets.main.java {
     // 仅排除仍依赖旧实现的文件，让新登记的存储和下属模块正常参与扫描。
     [
         'event/file_save': ['ClientFileEvents', 'ServerFileEvents'],
-        'subsystem/file_save': ['RootFiles', 'FileRegistryImpl', 'RootFileStorage', 'RootFileHandle'],
-        'subsystem/control_pack': ['ClientPacks']
+        'subsystem/file_save': ['RootFiles', 'FileRegistryImpl', 'RootFileStorage', 'RootFileHandle']
     ].each { directory, names ->
         names.each { name -> exclude "org/blackhuhu/commandsystem/${directory}/${name}.java" }
     }
@@ -77,6 +76,7 @@ def previousCheck = moduleHandleCheck
     moduleChildrenCheck: 'api.ModuleChildrenCheck',
     defaultFileCheck: 'api.DefaultFileCheck',
     controlBuildCheck: 'api.ControlBuildCheck',
+    remotePackCheck: 'api.RemotePackCheck',
     gestureCheck: 'api.GestureCheck',
     bakeQueueCheck: 'api.BakeQueueCheck',
     bakeCommandCheck: 'api.BakeCommandCheck',

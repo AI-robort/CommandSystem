@@ -26,6 +26,7 @@ import org.jetbrains.annotations.ApiStatus;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -135,10 +136,18 @@ public final class FileWebStorage implements DataStorage {
                 Function<WebPath, DataHandle> grant = path -> grants.computeIfAbsent(path, request::source);
                 WebGraph graph = graphs.get(request.root, () -> {
                     String pack = request.root.pack(builds::hasResource);
-                    return new WebGraph(request.root, path -> {
-                        if (!pack.equals(path.pack(builds::hasResource))) throw new WebGraphCache.Failure("INVALID_PATH");
-                        return files.get(path, () -> parse(request, path, grant));
-                    });
+                    var visited = new LinkedHashSet<String>();
+                    try {
+                        return new WebGraph(request.root, path -> {
+                            if (!pack.equals(path.pack(builds::hasResource))) throw new WebGraphCache.Failure("INVALID_PATH");
+                            if (path.origin() != null) visited.add(path.path());
+                            return files.get(path, () -> parse(request, path, grant));
+                        });
+                    } catch (WebGraphCache.Failure failure) {
+                        if (request.root.origin() == null || !"FILE_NOT_FOUND".equals(failure.getMessage())) throw failure;
+                        // 同一文件的失败可被不同入口共享，尝试过的依赖只属于本次根图。
+                        throw new WebGraphCache.Failure("FILE_NOT_FOUND", List.copyOf(visited));
+                    }
                 });
                 // 等待同一任务的各个账号仍需分别复核来源，不沿用首个请求的权限。
                 // 包内引用只能沿用同一包根，访问资格由本次选包和签发分支共同约束。
@@ -154,7 +163,11 @@ public final class FileWebStorage implements DataStorage {
             } catch (RuntimeException failure) {
                 Throwable cause = failure;
                 while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
-                if (cause instanceof WebGraphCache.Failure error) return IssuedHandle.error(error.getMessage());
+                if (cause instanceof WebGraphCache.Failure error) {
+                    var answer = IssuedHandle.error(error.getMessage());
+                    if (!error.attempted.isEmpty()) return answer.withLocal("attempted", error.attempted);
+                    return answer;
+                }
                 if (cause instanceof IllegalArgumentException) return IssuedHandle.error("INVALID_PATH");
                 if (!access.getAsBoolean()) return IssuedHandle.error("REAPPLY");
                 throw failure;

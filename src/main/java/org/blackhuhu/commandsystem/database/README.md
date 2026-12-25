@@ -189,7 +189,7 @@ var scheduled = system.getDataStorage(StartupPlan.KEY)
 
 ## 烘焙成品目录
 
-数据库只登记 `BakeFunction` 和 `@Bake`。静态检查、文件通知和动态提交都通过本端系统指令 `bake {file}` 交给[烘焙后端](../backend/bake/BakeBackendImpl.java)。`getBake().bake()` 发起全表检查，`submit` 与 `submitAsync` 接收普通函数和结果函数。检查和生成在本端独立线程执行，成品固定在 `build.BAKE` 定位的 `config/command_system/cache/` 下。登录、切号和账号创建不触发烘焙。
+数据库只登记 `BakeFunction` 和 `@Bake`。启动事件与 `getBake().bake()` 通过无参系统指令 `bake` 发起全表检查。文件通知、动态提交和控制包补取通过定向指令 `bake {file}` 交给[烘焙后端](../backend/bake/BakeBackendImpl.java)。`submit` 与 `submitAsync` 接收普通函数和结果函数。成品固定在 `build.BAKE` 定位的 `config/command_system/cache/` 下。登录、切号和账号创建不触发全表检查。
 
 带文件依赖的存储在 `init` 中取得 [`StorageChanges`](../api/database/storage/StorageChanges.java)，并在每轮检查中登记原文件和成品。即使成品当前有效，也要保留登记。
 

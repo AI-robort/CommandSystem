@@ -368,7 +368,7 @@ public final class ControlBuildCheck {
         var guestId = UUID.randomUUID();
         CallIdentity.PlayerIdentity guest = () -> guestId;
         var directory = server.call(guest, "control_pack", null);
-        check(directory.getBridges().keySet().equals(Set.of("list", "detail", "current", "select")), "选择器权限与声明不符");
+        check(directory.getBridges().keySet().equals(Set.of("list", "detail", "current", "select", "client")), "选择器权限与声明不符");
         check(server.call(guest, "control_pack", data(Map.of("key", ID))).getBridges().isEmpty(), "允许伪造申请");
         check(ServerAccountManager.Lifecycle.remote(guestId).getHandle("control_pack", null)
                 .getBridges().keySet().equals(directory.getBridges().keySet()), "真实连接缺少查询权限");

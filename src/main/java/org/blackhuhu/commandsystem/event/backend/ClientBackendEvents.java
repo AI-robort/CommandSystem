@@ -54,7 +54,7 @@ public final class ClientBackendEvents {
         if (dispatcher != null) dispatcher.tick();
     }
 
-    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    @SubscribeEvent(priority = EventPriority.HIGH)
     private static void stop(GameShuttingDownEvent event) {
         ClientBackend.Lifecycle.stop();
         session = null;

@@ -18,6 +18,9 @@ import net.neoforged.neoforge.event.OnDatapackSyncEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import org.blackhuhu.commandsystem.Commandsystem;
+import org.blackhuhu.commandsystem.api.database.cache.BakeBackend;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
+import org.blackhuhu.commandsystem.backend.ClientBackend;
 import org.blackhuhu.commandsystem.database.ClientManager;
 import org.blackhuhu.commandsystem.database.ServerAccountManager;
 import org.blackhuhu.commandsystem.database.registry.DefaultFiles;
@@ -98,7 +101,7 @@ public final class DefaultFileEvents {
             // 首次加载资源标志着客户端静态数据就绪。重载和进出世界都不重复启动烘焙。
             if (!ready) {
                 ready = true;
-                manager.getBake().bake();
+                ClientBackend.getInstance().function(new CallIdentity.SystemIdentity() {}, BakeBackend.KEY);
             }
         }
 

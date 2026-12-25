@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.backend.bake;
 
 import net.minecraft.util.thread.BlockableEventLoop;
+import net.neoforged.fml.loading.FMLPaths;
 import org.blackhuhu.commandsystem.api.backend.CommandFrame;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand.Caller;
@@ -11,29 +12,40 @@ import org.blackhuhu.commandsystem.api.database.cache.BakeService;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterBackend;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.backend.command.CommandDispatcher;
 import org.blackhuhu.commandsystem.backend.command.CommandScope;
 import org.blackhuhu.commandsystem.database.registry.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.database.registry.SharedChanges;
+import org.blackhuhu.commandsystem.database.file.build;
+import org.blackhuhu.commandsystem.database.ClientManager;
+import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.subsystem.file_save.defaults.BuildFiles;
 import org.blackhuhu.commandsystem.util.Side;
 import org.jetbrains.annotations.ApiStatus;
 
+import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import static org.blackhuhu.commandsystem.backend.command.CommandResults.error;
 import static org.blackhuhu.commandsystem.backend.command.CommandResults.reject;
 
 /** 每端一个后端。函数只保留至指令认领，命令文本和网络数据里都没有 Java 函数。 */
@@ -47,6 +59,7 @@ public final class BakeBackendImpl implements BakeBackend, BakeService, AutoClos
     private final Map<BakeRequest, CompletableFuture<DataObject>> active = new ConcurrentHashMap<>();
     private CommandDispatcher dispatcher;
     private BakeQueue queue;
+    private Side side;
     private final CompletableFuture<Void> drained = new CompletableFuture<>();
     private Executor main;
     private int accepted;
@@ -55,6 +68,7 @@ public final class BakeBackendImpl implements BakeBackend, BakeService, AutoClos
     public void bind(DatabaseRegistryImpl database, CommandDispatcher dispatcher, Executor main) {
         if (queue != null || closed) throw new IllegalStateException("烘焙后端已装配或已关闭");
         this.dispatcher = dispatcher;
+        side = database.side();
         this.main = main;
         queue = new BakeQueue(database, this);
     }
@@ -64,32 +78,72 @@ public final class BakeBackendImpl implements BakeBackend, BakeService, AutoClos
     @Override public boolean release(String key) { return false; }
     @Override public void saveOnRelease() {}
 
+    /** 无参指令只在本端执行一轮完整扫描。 */
+    @RegisterCommand(template = KEY, side = Side.CLIENT, caller = Caller.SYSTEM)
+    private CompletionStage<DataObject> scanClient(DataObject input) { return check(Set.of("*")); }
+
+    @RegisterCommand(template = KEY, side = Side.SERVER, caller = Caller.SYSTEM)
+    private CompletionStage<DataObject> scanServer(DataObject input) { return check(Set.of("*")); }
+
+    private CompletionStage<DataObject> check(Set<String> requests) {
+        acquire();
+        try {
+            return queue.check(requests, null).whenComplete((result, error) -> finish());
+        } catch (RuntimeException failure) {
+            finish();
+            throw failure;
+        }
+    }
+
     @Override
     @RegisterCommand(template = COMMAND_TEMPLATE, side = Side.CLIENT, caller = Caller.SYSTEM)
     public CompletionStage<DataObject> function(CommandFrame frame, DataObject input) {
         if (!(frame.getIdentity() instanceof CallIdentity.SystemIdentity)) return reject("FORBIDDEN");
         try {
             var descriptor = input.get("file").orElseThrow().toJava(DataObject.class);
-            var file = BakeRequest.read(descriptor, true);
             if (descriptor.get("ticket").isPresent()) {
+                var file = BakeRequest.read(descriptor, true);
                 var id = UUID.fromString(BakeRequest.text(descriptor, "ticket"));
                 var submitted = pending.remove(id);
                 if (submitted == null || !submitted.file.equals(file)) return reject("FORBIDDEN");
                 return submitted.execute.get();
             }
-            acquire();
-            try {
-                return queue.check(file.request(), null).whenComplete((value, error) -> finish())
-                        .exceptionally(error -> org.blackhuhu.commandsystem.backend.command.CommandResults.error("BAKE_FAILED"));
-            } catch (RuntimeException failure) {
-                finish();
-                throw failure;
-            }
+            return prepare(BakeRequest.targets(descriptor));
         } catch (IllegalArgumentException | NoSuchElementException | ClassCastException invalid) {
             return reject("INVALID_ARGUMENT");
         } catch (RejectedExecutionException stopped) {
             return reject("UNAVAILABLE");
         }
+    }
+
+    /** 先按当前玩家身份申请全部句柄，整批通过参数与端别校验后才开始读取。 */
+    private CompletionStage<DataObject> prepare(List<BakeRequest> files) {
+        var local = new LinkedHashSet<String>();
+        var handles = new ArrayList<DataHandle>();
+        String prefix = ControlPack.KEY + ":";
+        for (var file : files) {
+            if (!file.request().startsWith(prefix)) {
+                local.add(file.request());
+                continue;
+            }
+            if (side != Side.CLIENT || file.version() != null) return reject("FORBIDDEN");
+            var key = file.request().substring(prefix.length());
+            var request = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("key", key));
+            var handle = ClientManager.getInstance().call("get_control_build", request);
+            if (!handle.getBridges().containsKey("read")) return reject("INVALID_ARGUMENT");
+            handles.add(handle);
+        }
+
+        CompletionStage<DataObject> result = local.isEmpty()
+                ? CompletableFuture.completedStage(new org.blackhuhu.commandsystem.util.data_object.DataObject())
+                : check(local).exceptionally(failure -> error("BAKE_FAILED"));
+        for (var handle : handles) {
+            // 各入口独立准备，等待全部结束。回执只保留错误，不携带文件内容或文件网引用。
+            var read = handle.get("read", null).exceptionally(failure -> error("BAKE_FAILED"));
+            result = result.thenCombine(read, (answer, reply) ->
+                    answer.get("errorCode").isEmpty() && reply.get("errorCode").isPresent() ? reply : answer);
+        }
+        return result;
     }
 
     @RegisterCommand(template = COMMAND_TEMPLATE, side = Side.SERVER, caller = Caller.SYSTEM)
@@ -121,14 +175,49 @@ public final class BakeBackendImpl implements BakeBackend, BakeService, AutoClos
 
     @Override public CompletionStage<Void> bake() {
         try {
-            return dispatch(BakeRequest.ALL, () -> queue.check("*", null)).thenApply(ignored -> null);
+            return CommandScope.systemCommand(dispatcher, KEY).thenApply(reply -> {
+                if (reply.get("errorCode").isPresent()) throw new RejectedExecutionException("未受理本端烘焙扫描");
+                return null;
+            });
         } catch (RuntimeException rejected) {
             return CompletableFuture.failedStage(rejected);
         }
     }
 
     public void resourcesChanged(List<List<String>> paths) {
-        dispatch(BakeRequest.ALL, () -> queue.check("*", paths));
+        dispatch(BakeRequest.RESOURCES, () -> queue.check(Set.of("*"), paths));
+    }
+
+    /** 仅本次定向指令使用的写入端口。准备阶段可以等网络，生成阶段才占用烘焙线程。 */
+    @FunctionalInterface
+    public interface Publisher {
+        CompletionStage<DataObject> write(String relative, String digest, Function<BakePort, DataObject> generate);
+    }
+
+    /** 用原签发视图准备文件。指令只接收逻辑入口，函数由本端一次性认领。 */
+    public CompletionStage<DataObject> supplement(String reference, Function<Publisher, DataObject> prepare) {
+        if (side != Side.CLIENT) return reject("FORBIDDEN");
+        return dispatch(new BakeRequest(reference, null), () -> CompletableFuture.supplyAsync(() -> {
+            var open = new AtomicBoolean(true);
+            try {
+                return prepare.apply((relative, digest, generate) -> {
+                    if (!open.compareAndSet(true, false)) throw new IllegalStateException("补取指令已结束或已提交写入");
+                    return shared(null, new BakeRequest(relative, digest), generate);
+                });
+            } finally {
+                open.set(false);
+            }
+        }, Thread::startVirtualThread));
+    }
+
+    /** 读取成品时与后端写入共用相同的目录边界。 */
+    public static Path checkedProduct(String relative) throws IOException {
+        var root = build.BAKE.resolve(FMLPaths.CONFIGDIR.get());
+        if (!BuildFiles.relativeFile(relative))
+            throw new IOException("无效烘焙目标");
+        var target = root.resolve(relative);
+        BakeFiles.checkTarget(root, target);
+        return target;
     }
 
     public void watch(SharedChanges owner, Path source, Path product, BooleanSupplier valid,

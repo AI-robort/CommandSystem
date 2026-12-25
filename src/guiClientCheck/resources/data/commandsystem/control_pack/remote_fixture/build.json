@@ -1,0 +1,12 @@
+{
+  "packinfo": {
+    "id": "demo:expedition",
+    "uuid": "12345678-aaaa-bbbb-cccc-100000000003",
+    "version": "9.0",
+    "name": "深海基地",
+    "author": "星海工作室"
+  },
+  "copyToLocal": false,
+  "client": { "gui": "ui/root.json", "script": "ui/entry.lua" },
+  "server": { "internal": "rules.json" }
+}

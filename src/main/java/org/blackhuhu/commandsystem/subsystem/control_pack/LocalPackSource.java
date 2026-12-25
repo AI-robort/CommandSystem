@@ -31,10 +31,14 @@ final class LocalPackSource implements PackSource {
         return root.relativize(checked).toFile();
     }
 
+    Path checked(String path) throws IOException {
+        return BuildFiles.checkedPackFile(root, folder, path);
+    }
+
     @Override public DataObject read(String path, DirtyMarkTransfer dirty) {
         Path target;
         try {
-            target = BuildFiles.checkedPackFile(root, folder, path);
+            target = checked(path);
         } catch (IOException invalid) {
             throw new IllegalArgumentException("控制包目录或文件无法安全定位 " + path, invalid);
         }

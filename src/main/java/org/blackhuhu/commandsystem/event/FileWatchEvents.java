@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.event;
 
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
@@ -89,7 +90,7 @@ public final class FileWatchEvents {
             event.enqueueWork(() -> start(Side.CLIENT));
         }
 
-        @SubscribeEvent
+        @SubscribeEvent(priority = EventPriority.LOW)
         public static void shutdown(GameShuttingDownEvent event) {
             stop(Side.CLIENT);
         }

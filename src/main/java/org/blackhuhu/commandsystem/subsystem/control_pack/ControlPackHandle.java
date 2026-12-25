@@ -41,6 +41,8 @@ public final class ControlPackHandle {
                 "current", storage.watch(ControlPackHandle::current, () -> true)));
         if (table instanceof AccountTable issuer && issuer.canRequestBindingChange()) {
             bridges.put("select", storage.wrap(ControlPackHandle::select, () -> true, data -> key(data) != null));
+            var export = new PackExport(issuer);
+            bridges.put("client", storage.wrap(export::read, () -> true, PackExport::accepts));
         }
         return table.handle(bridges);
     }

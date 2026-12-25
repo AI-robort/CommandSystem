@@ -50,7 +50,8 @@ public final class AccountPack {
             if (state.account != null || state.publicOnly || state.system || state.stopping)
                 throw new IllegalStateException("只有本地 player 表可以同步选包");
             var slot = state.slot(PATH);
-            slot.value = new TableState.Value(snapshot, Map.of());
+            // 固定 player 表保留本端模块的运行态，原授权由下面的分支代次撤销。
+            slot.value = new TableState.Value(snapshot, slot.value.locals());
             notify = state.advance(List.of(PATH));
         }
         notify.run();

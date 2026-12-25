@@ -3,6 +3,9 @@ package org.blackhuhu.commandsystem.dashboard;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
+import org.blackhuhu.commandsystem.api.subsystem.html.file.FileRoot;
+import org.blackhuhu.commandsystem.api.subsystem.lua.LuaFile;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.database.ClientManager;
@@ -36,7 +39,8 @@ final class SelectorScenario {
     static void install() throws IOException {
         for (int i = 1; i <= EXTRA; i++) write(i, false);
         Files.writeString(manifest(3).resolveSibling("private.lua"), "return 3");
-        Files.writeString(manifest(3).resolveSibling("ui.json"), "{}");
+        Files.writeString(manifest(3).resolveSibling("ui.json"),
+                "{\"title\":\"local-partial\",\"import\":{\"main\":\"absent.html\"}}");
     }
 
     private static String uuid(int i) { return "12345678-aaaa-bbbb-cccc-" + (100000000000L + i); }
@@ -115,7 +119,7 @@ final class SelectorScenario {
                         "默认预览状态或行事件错误");
                 lastId = list.getLast().getInstanceId();
                 directory = ClientManager.getInstance().remote().getHandle("control_pack", null);
-                check(directory.getBridges().keySet().equals(java.util.Set.of("list", "detail", "current", "select")), "选择器签发越界");
+                check(directory.getBridges().keySet().equals(java.util.Set.of("list", "detail", "current", "select", "client")), "选择器签发越界");
                 details = detail();
                 current = directory.get("current", null).toCompletableFuture();
                 // 点击深层文本，操作必须从文字沿到行节点，并带上该行作用域。
@@ -243,6 +247,14 @@ final class SelectorScenario {
                 check(("demo:expedition#" + uuid(3)).equals(details.join().get("controlPackKey").orElseThrow().toJava(String.class))
                         && details.join().values().size() == 1, "服务端选择不符或泄漏额外字段");
                 log("H confirm: missing entry rejected, created starter then another account, same local player and HTML, old grants revoked, client section synced");
+                current = ClientManager.getInstance().call("get_control_build",
+                        new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("key", "gui")))
+                        .get("read", null).toCompletableFuture();
+            }
+            case 20 -> {
+                if (!current.isDone()) return false;
+                verifyRemote(current.join());
+                log("Remote pack: missing local HTML caused a complete server resource graph to be baked");
                 return true;
             }
             default -> throw new AssertionError(step);
@@ -250,5 +262,17 @@ final class SelectorScenario {
         started = System.nanoTime();
         log("Selector step " + ++step + ", entries " + list.size() + ", visible " + (game.screen != null));
         return false;
+    }
+
+    static void verifyRemote(DataObject result) {
+        if (result.get("errorCode").isPresent()) throw new AssertionError("Remote pack failed " +
+                result.get("errorCode").orElseThrow().toJava(String.class));
+        var root = result.get("root").orElseThrow().toJava(FileWebImport.class);
+        check("server-ui".equals(root.data().get("title").orElseThrow().toJava(String.class)), "远端混入客户端入口");
+        var page = root.getNickname("main").orElseThrow();
+        var lua = (LuaFile) page.getNickname("script").orElseThrow();
+        check(page instanceof FileRoot
+                && page.children().stream().anyMatch(child -> child.path().endsWith("view.css"))
+                && lua.getLuaImports().get("helpers").getLuaSource().contains("remote"), "远端文件网缺少依赖");
     }
 }

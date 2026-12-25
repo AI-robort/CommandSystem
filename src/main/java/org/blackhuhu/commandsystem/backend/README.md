@@ -6,7 +6,7 @@
 
 `@RegisterCommand` 的 `caller` 默认是 `RegisterCommand.Caller.BOTH`。`PLAYER` 只接受真实玩家，`SYSTEM` 只接受本端系统。调用端和执行端各自按指令声明核验原始身份，拒绝时返回 `FORBIDDEN`。
 
-[烘焙后端](bake/BakeBackendImpl.java)在两端分别登记 `bake {file}`，只允许本端系统调用。`bake {"request":"*"}` 检查全部声明，`bake {"request":"preview#bake"}` 只检查指定入口。动态文件和结果函数通过 [BakeService](../api/database/cache/BakeService.java) 交给同一条指令。
+[烘焙后端](bake/BakeBackendImpl.java)在两端分别登记两条系统指令。启动事件用 `bake` 检查全部声明。`bake {"request":"preview#bake"}` 检查单个入口。客户端可用 `bake {"request":["control_pack:gui","control_pack:script"]}` 一次准备当前选包的两个入口。动态文件和结果函数通过 [BakeService](../api/database/cache/BakeService.java) 走定向指令。
 
 下面的命令来自[游戏测试](../../../../../../backendGameCheck/java/org/blackhuhu/commandsystem/backend/)。实际可用的命令由业务模块登记。
 

@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.ConfigWriter;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.RegisterFileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.file.BuildReaderImpl;
 import org.blackhuhu.commandsystem.database.registry.RegisteredChildren;
@@ -21,6 +22,7 @@ import java.util.Optional;
 public final class ControlPack implements AccountFileModule, Config {
     public static final String KEY = "control_pack";
     public static final String SELECTION = "controlPackKey";
+    static final String REMOTE = "clientPacks";
     private PackIndex index;
     private BuildReaderImpl builds;
     private Side side;
@@ -29,6 +31,10 @@ public final class ControlPack implements AccountFileModule, Config {
         side = shared.get(CHILDREN).orElseThrow().toJava(RegisteredChildren.class).side();
         builds = shared.get(BUILD_READER).orElseThrow().toJava(BuildReaderImpl.class);
         index = new PackIndex(side, builds);
+    }
+
+    @Override public void load(DataNode node, DataObject initial) {
+        if (side == Side.CLIENT && !node.isSystem()) node.putLocal(REMOTE, new ClientPacks());
     }
 
     @Override public void create(ConfigWriter writer) {
@@ -45,6 +51,7 @@ public final class ControlPack implements AccountFileModule, Config {
     }
 
     PackIndex.Scan snapshot() { return index.snapshot(); }
+    void watchMissing(String key, DirtyMarkTransfer mark) { index.watchMissing(key, mark); }
     BuildReaderImpl builds() { return builds; }
     Side side() { return side; }
 

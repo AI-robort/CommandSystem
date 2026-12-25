@@ -22,6 +22,7 @@ final class PackIndex {
     private final Side side;
     private final BuildReaderImpl builds;
     private final ChangeSignal catalog = new ChangeSignal();
+    private final Map<String, ChangeSignal> missing = new LinkedHashMap<>();
     private volatile Scan current;
 
     PackIndex(Side side, BuildReaderImpl builds) {
@@ -59,6 +60,11 @@ final class PackIndex {
         var before = current;
         var notify = new ArrayList<Runnable>();
         if (before != null && !before.listings.equals(scan.listings)) notify.add(catalog::changed);
+        missing.entrySet().removeIf(entry -> {
+            if (scan.get(entry.getKey()) == null) return false;
+            notify.add(entry.getValue()::changed);
+            return true;
+        });
         if (before != null) before.winners.forEach((key, old) -> {
             if (scan.get(key) != old) notify.add(old.changes::changed);
             else if (scan.files != before.files && old.pack.source() instanceof ResourcePackSource resource)
@@ -70,7 +76,12 @@ final class PackIndex {
         return notify;
     }
 
-    synchronized void close() { current = null; }
+    synchronized void watchMissing(String key, DirtyMarkTransfer mark) {
+        if (current == null || current.get(key) != null) mark.markDirty();
+        else missing.computeIfAbsent(key, ignored -> new ChangeSignal()).watch(mark);
+    }
+
+    synchronized void close() { current = null; missing.clear(); }
 
     /** 未换版的包沿用原有对象，其他身份的刷新不会撤销该包的在途读取或依赖订阅。 */
     final class Choice {

@@ -11,6 +11,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterBackend;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.backend.ClientBackend;
@@ -43,7 +44,9 @@ import static org.blackhuhu.commandsystem.api.BackendCommandCheck.*;
 /** 经正式指令树和管理器提交，文件均位于独立配置目录。 */
 public final class BakeCommandCheck {
     private static final String COMMAND = "bake {\"request\":\"icons/preview.txt\"}";
+    private static final String BATCH = "bake {\"request\":[\"preview#labels\",\"preview#icons\",\"preview#labels\"]}";
     private static final AtomicInteger constructed = new AtomicInteger(), writes = new AtomicInteger();
+    private static final AtomicInteger labels = new AtomicInteger(), icons = new AtomicInteger();
     private static Path source, product;
     private static volatile boolean invalid;
 
@@ -54,6 +57,8 @@ public final class BakeCommandCheck {
         @Override public List<Path> getSources() { return List.of(source); }
         @Override public Optional<Path> getTarget() { return Optional.of(product); }
         @Override public boolean isValid() { return !invalid; }
+        @Bake private void labels(BakePort port) { port.submit(ignored -> labels.incrementAndGet()); }
+        @Bake private void icons(BakePort port) { port.submit(ignored -> icons.incrementAndGet()); }
         @Override public void bake(BakePort port) {
             check(Side.current() == Side.SERVER, "静态文件串端");
             invalid = false;
@@ -95,11 +100,29 @@ public final class BakeCommandCheck {
                 clientHost.connect(id, () -> true, ignored -> {});
                 expect(client().function(player, COMMAND), "FORBIDDEN");
                 expect(server().function(player, COMMAND), "FORBIDDEN");
+                expect(server().function(player, BATCH), "FORBIDDEN");
+                expect(client().function(player, "bake"), "FORBIDDEN");
+                expect(server().function(player, "bake"), "FORBIDDEN");
                 expect(server().function(player, "relay"), "FORBIDDEN");
                 check(constructed.get() == 0 && !Files.exists(product), "未授权指令触发了检查");
                 expect(server().function(SYSTEM, "bake {\"request\":\"../x\"}"), "INVALID_ARGUMENT");
+                expect(server().function(SYSTEM, "bake {\"request\":\"*\"}"), "INVALID_ARGUMENT");
                 expect(server().function(SYSTEM, "bake {\"request\":\"preview\",\"target\":\"x\"}"), "INVALID_ARGUMENT");
+                for (String invalid : List.of("[]", "[\"preview\",null]", "[\"preview\",1]", "[\"preview\",{}]",
+                        "[\"preview\",[\"preview\"]]", "[\"preview\",\" \"]", "[\"preview\",\"../x\"]", "[\"preview\",\"*\"]"))
+                    expect(server().function(SYSTEM, "bake {\"request\":" + invalid + "}"), "INVALID_ARGUMENT");
+                expect(server().function(SYSTEM, "bake {\"request\":[\"preview\"],\"ticket\":\"" + id + "\"}"), "INVALID_ARGUMENT");
+                expect(server().function(SYSTEM, "bake {\"request\":[\"preview\",\"control_pack:gui\"]}"), "FORBIDDEN");
+                check(constructed.get() == 0, "批量指令校验失败却执行了前面的入口");
+                check(call(BATCH).values().isEmpty() && labels.get() == 1 && icons.get() == 1 && writes.get() == 0,
+                        "指定入口漏执行、重复执行、提前返回或扩大为全盘扫描");
+                expect(server().function(SYSTEM, "bake {\"request\":[\"unregistered.txt\",\"preview#labels\"]}"), "UNKNOWN_BAKE");
+                check(labels.get() == 2 && icons.get() == 1 && writes.get() == 0, "未命中阻断了其余入口");
                 check(call(COMMAND).get("errorCode").isEmpty() && writes.get() == 1, "文件引用未命中登记的生成函数");
+                check(call("bake").values().isEmpty() && writes.get() == 1, "无参扫描没有复用有效成品");
+                check(call("bake {\"request\":[\"preview\",\"preview#labels\",\"preview.txt\",\"icons/preview.txt\"]}")
+                        .values().isEmpty() && labels.get() == 4 && icons.get() == 3 && writes.get() == 1,
+                        "同一轮中同一方法被存储名、方法名和文件路径重复触发");
                 check(call("bake {\"request\":\"preview.txt\"}").get("errorCode").isEmpty() && writes.get() == 1,
                         "无法按原文件定位或重复写入");
                 expect(server().function(SYSTEM, "bake {\"request\":\"unregistered.txt\"}"), "UNKNOWN_BAKE");

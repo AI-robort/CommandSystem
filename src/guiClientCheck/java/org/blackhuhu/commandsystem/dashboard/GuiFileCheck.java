@@ -21,9 +21,11 @@ import net.neoforged.neoforge.client.event.ScreenEvent;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.HtmlRef;
+import org.blackhuhu.commandsystem.backend.ClientBackend;
 import org.blackhuhu.commandsystem.database.ClientManager;
 import org.lwjgl.glfw.GLFW;
 
@@ -252,6 +254,12 @@ public final class GuiFileCheck {
                     // 本轮专用世界，故意把上限调到低于已有数量，不能删掉仍被控制的账号。
                     var folder = Path.of("saves/GuiFileCheck");
                     check(Files.isRegularFile(folder.resolve("data/commandsystem_accounts.dat")), "缺失主世界账号存档");
+                    try (var files = Files.list(Path.of("config/command_system/cache/client/remote"))) {
+                        var products = files.filter(path -> path.toString().endsWith(".bake")).toList();
+                        check(products.size() == 1, "单入口未生成唯一烘焙成品");
+                        shipped = products.getFirst();
+                        written = Files.getLastModifiedTime(shipped);
+                    }
                     Files.createDirectories(folder.resolve("serverconfig"));
                     Files.writeString(folder.resolve("serverconfig/commandsystem-server.toml"), "worldAccountLimit = 1\n");
                     step++;
@@ -264,6 +272,13 @@ public final class GuiFileCheck {
                     if (!observer.getBridges().containsKey("current")) return;
                     read = observer.get("current", null).toCompletableFuture();
                     opening = client.call("get_control_build", null).get("read", null).toCompletableFuture();
+                    var batch = "bake {\"request\":[\"control_pack:gui\",\"control_pack:script\",\"control_pack:gui\"]}";
+                    restored = ClientBackend.getInstance().function(new CallIdentity.SystemIdentity() {}, batch)
+                            .thenCompose(reply -> {
+                                check(reply.values().isEmpty(), "批量烘焙失败或回执带回了文件内容");
+                                return client.call("get_control_build", new org.blackhuhu.commandsystem.util.data_object.DataObject(
+                                        Map.of("key", "gui"))).get("read", null);
+                            }).toCompletableFuture();
                     var extra = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of(
                             "key", "commandsystem:starter#1739b289-85c6-45b7-9c67-b2b047924cf6",
                             "account", "untrusted", "player", "untrusted"));
@@ -271,7 +286,14 @@ public final class GuiFileCheck {
                     step++;
                 }
                 case 19 -> {
-                    if (!read.isDone() || !opening.isDone() || !malformed.isDone()) return;
+                    if (!read.isDone() || !opening.isDone() || !malformed.isDone() || !restored.isDone()) return;
+                    SelectorScenario.verifyRemote(restored.join());
+                    check(written.equals(Files.getLastModifiedTime(shipped)), "相同快照在重连后重复烘焙");
+                    try (var files = Files.list(shipped.getParent())) {
+                        check(files.filter(path -> path.toString().endsWith(".bake")).count() == 2, "批量补取缺少独立的脚本成品");
+                    }
+                    log("Batch bake: reused GUI and fetched script in one system command");
+                    log("Remote pack: reopened world reused validated product with HTML, CSS and nested Lua");
                     check("INVALID_INPUT".equals(malformed.join().get("errorCode").orElseThrow().toJava(String.class)),
                             "服务端接受了客户端指定的玩家或账号");
                     check("demo:expedition#12345678-aaaa-bbbb-cccc-100000000003".equals(
@@ -315,6 +337,10 @@ public final class GuiFileCheck {
             game.stop();
         }
     }
+
+    private static Path shipped;
+    private static java.nio.file.attribute.FileTime written;
+    private static CompletableFuture<DataObject> restored;
 
     private static void refresh() {
         read = observer.get("read", null).toCompletableFuture().orTimeout(10, TimeUnit.SECONDS);
