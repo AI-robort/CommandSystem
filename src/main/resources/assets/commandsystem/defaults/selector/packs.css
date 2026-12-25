@@ -44,13 +44,18 @@
     font-size: 9px;
 }
 #count { width: 30px; text-align: right; color: #72e4cb; }
-#packs { height: 85%; gap: 2px; }
+#packs { height: 85%; gap: 2px; overflow-y: auto; }
 .entry { height: 35px; background-color: #172a3c; gap: 6px; align-items: center; }
 .rail { width: 3px; height: 100%; background-color: #304659; }
 .entry.active { background-color: #194244; }
 .entry.active .rail { background-color: #69e3cb; }
 .entry.active .label { color: #92f8de; }
 .summary { gap: 4px; padding-right: 6px; }
+.entry:hover { background-color: #253e51; }
+.entry:hover .rail { background-color: #93b7ce; }
+.entry.preview { background-color: #2c4055; }
+.entry.preview .rail { background-color: #ffce8a; }
+.entry.preview .label { color: #ffdcaa; }
 .label, .meta, #current, #author, #version {
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -70,8 +75,8 @@
 .rule { width: 26px; height: 2px; background-color: #69e3cb; }
 #prompt-title { font-size: 13px; }
 #hint { color: #b4ccdb; }
-#details { height: 100%; padding: 10px; }
-#preview { font-size: 9px; color: #69e3cb; margin-bottom: 5px; }
+#details { height: 100%; padding: 10px; overflow-y: auto; }
+#preview { font-size: 9px; color: #ffce8a; margin-bottom: 5px; }
 #detail-name { font-size: 14px; line-height: 17px; margin-bottom: 3px; }
 #identifier { color: #9fb9cc; font-size: 9px; }
 #byline { margin-top: 8px; gap: 4px; font-size: 9px; color: #bfd5df; }

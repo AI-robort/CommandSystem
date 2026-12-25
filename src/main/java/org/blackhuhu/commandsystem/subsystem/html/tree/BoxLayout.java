@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.subsystem.html.tree;
 
+import org.blackhuhu.commandsystem.api.gui_vm.OperationFrame;
 import org.blackhuhu.commandsystem.api.subsystem.html.register.RegisterLayout;
 import org.blackhuhu.commandsystem.api.subsystem.html.render.RenderArea;
 import org.blackhuhu.commandsystem.api.subsystem.html.render.RenderValues;
@@ -14,6 +15,8 @@ import static java.lang.Math.addExact;
 
 /** 一次候选排布中的盒模型。尺寸包含内边距和边框，外边距只占用父容器的流式空间。 */
 final class BoxLayout {
+    private static final String SCROLL = "scrollTop";
+    private int scrollLimit;
     private record Insets(int top, int right, int bottom, int left) {
         static final Insets ZERO = new Insets(0, 0, 0, 0);
 
@@ -152,7 +155,9 @@ final class BoxLayout {
         box.setArea(new RenderArea(area.x(), area.y(), area.w(), h));
         var window = window(box.getArea());
         int spare = Math.max(0, (row ? window.w() : window.h()) - main);
-        int cursor = 0, index = 0;
+        scrollLimit = row || box.get("overflow-y", String.class).orElse("hidden").equals("hidden")
+                ? 0 : Math.max(0, main - window.h());
+        int cursor = -scroll(box), index = 0;
         for (var child : box.children) {
             if (child.hidden()) continue;
             int extent = extent(child, row);
@@ -167,6 +172,23 @@ final class BoxLayout {
                     addExact(local.y(), row ? shift : advance), local.w(), childHeight));
             if (++index < count) cursor = addExact(cursor, addExact(extent, gap));
         }
+    }
+
+    private int scroll(RenderValues node) {
+        return Math.clamp(node.get(SCROLL, Number.class).map(Number::intValue).orElse(0), 0, scrollLimit);
+    }
+
+    /** 标签优先。实际移动后才消费滚轮，滚动到边缘时允许向外层传递。 */
+    boolean operate(OperationFrame frame, PageNode.Edit node) {
+        if (scrollLimit == 0 || !"onScroll".equals(frame.getKey()) || frame.getData() == null) return false;
+        double amount = frame.getData().get("scrollY").map(v -> v.toJava(Number.class).doubleValue()).orElse(0d);
+        if (!Double.isFinite(amount) || amount == 0) return false;
+        int before = scroll(node);
+        double delta = Math.copySign(Math.max(1, Math.abs(amount) * 28), amount);
+        int after = Math.clamp(Math.round(before - delta), 0, scrollLimit);
+        if (before == after) return false;
+        node.put(SCROLL, after);
+        return true;
     }
 
     private static int offset(String alignment, long room, int index, int count) {
@@ -191,7 +213,7 @@ final class BoxLayout {
         }
     }
 
-    @Version("1.0") @RegisterLayout(value = Styles.FLOW, afterChildren = true, order = -100)
+    @Version("1.0") @RegisterLayout(value = Styles.FLOW, afterChildren = true, order = -100, dependsOn = SCROLL)
     public static final class Flow implements LayoutMethod {
         @Override public void layout(Box box) {
             var draft = (LayoutFrame.Box) box;

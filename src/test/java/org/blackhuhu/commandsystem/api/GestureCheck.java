@@ -211,6 +211,8 @@ public final class GestureCheck {
         expect(selector, Map.of("keys", "F+ctrl+f"), "MiXeD");
         expect(selector, Map.of("keys", "key.keyboard.left.control+F"), "MiXeD");
         check(!dirty(selector) && dirty(direct), "同源不同句柄共用了置净状态");
+        expect(direct, Map.of("keys", "Z", "type", "press"), "NO_GESTURE");
+        expect(direct, Map.of("keys", "Z", "type", "release"), "NO_GESTURE");
         expect(direct, Map.of("keys", "Z"), "back");
         Files.writeString(file, "{\"Ctrl+F\":\"one\",\"F+CTRL\":\"bad\"}");
         waitDirty(selector);

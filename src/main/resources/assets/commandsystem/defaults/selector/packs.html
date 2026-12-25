@@ -1,34 +1,49 @@
 <import path="packs.css"/>
 <lua>
+    previewKey = ""
+
+    function preview(key)
+        if previewKey ~= key then previewKey = key end
+    end
+
     function loadPacks()
+        local requested = previewKey
         local catalog = db.remote("control_pack", "list")
         local selected = db.remote("control_pack", "current")
-        local key = selected.controlPackKey
+        local currentKey = selected.controlPackKey
+        local currentName = currentKey and "暂不可用" or "未选择"
+        local target = nil
         local rows = {}
         for i, pack in ipairs(catalog.packs or {}) do
-            local active = key == pack.key
+            local active = currentKey == pack.key
+            local browsing = requested == pack.key
+            if active then currentName = pack.name end
+            if browsing then target = pack.key end
             local author = pack.author ~= "" and pack.author or pack.id
             rows[i] = {
-                key = pack.key, name = pack.name, state = active and "active" or "",
+                key = pack.key, name = pack.name, state = browsing and "preview" or active and "active" or "",
                 mark = (active and "使用中   " or "") .. "v" .. pack.version .. "   " .. author
             }
         end
 
         local view = {
-            packs = rows, count = #rows, current = "未选择", mode = "empty", details = {},
-            hint = #rows == 0 and "暂无可浏览的控制包" or "当前未使用控制包"
+            packs = rows, count = #rows, current = currentName, mode = "empty", details = {},
+            hint = #rows == 0 and "暂无可浏览的控制包" or "点击左侧控制包查看详情"
         }
         if catalog.errorCode or selected.errorCode then
             view.hint = "暂时无法读取服务端目录"
-        elseif key then
+            return view
+        end
+        if requested ~= "" and not target and previewKey == requested then previewKey = "" end
+        local key = target or currentKey
+        if key then
             local pack = db.remote("control_pack", "detail", nil, {key = key})
             if pack.errorCode then
-                view.current = "暂不可用"
-                view.hint = "当前控制包不可用"
+                view.hint = "暂时无法读取控制包详情"
             else
                 if pack.author == "" then pack.author = "未提供" end
                 if pack.description == "" then pack.description = "此控制包暂未提供简介。" end
-                view.current = pack.name
+                pack.caption = key == currentKey and "当前控制包" or "正在预览"
                 view.mode = "ready"
                 view.details = {pack}
             end
@@ -55,7 +70,8 @@
                         <text id="count" text="{{count}}"/>
                     </row>
                     <col id="packs">
-                        <row class="entry {{item.state}}" each="packs" pack-key="{{item.key}}">
+                        <row class="entry {{item.state}}" each="packs" pack-key="{{item.key}}"
+                             onclick:="preview(data.scope.key)" onInspect:="preview(data.scope.key)">
                             <div class="rail"/>
                             <col class="summary">
                                 <text class="label" text="{{item.name}}"/>
@@ -71,7 +87,7 @@
                         <text id="hint" text="{{hint}}"/>
                     </col>
                     <col id="details" each="details">
-                        <text id="preview" text="当前控制包"/>
+                        <text id="preview" text="{{item.caption}}"/>
                         <text id="detail-name" text="{{item.name}}"/>
                         <text id="identifier" text="{{item.id}}"/>
                         <row id="byline">
@@ -87,7 +103,7 @@
         </col>
         <row id="footer">
             <text id="current" text="当前使用   {{current}}"/>
-            <text id="help" text="Esc 关闭"/>
+            <text id="help" text="滚轮浏览    Esc 关闭"/>
         </row>
     </col>
 </template>

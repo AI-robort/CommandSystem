@@ -662,14 +662,19 @@ final class LuaHandleScenario {
         var ref = ref(handle);
         var other = peer == null ? ref(open(path, "other", null)) : ref(peer.open(path, "lazy", null));
         var disposable = ref(open(path, "drop", null));
+        // Ref 的帧和私有值也会置脏。先单独订阅文件网，避免把旧帧启动当成依赖变更。
+        var web = issue.apply("file_web", data(Map.of("root", path)));
+        check(await(web.get("read", null)).get("root").isPresent() && !dirty(web), "缺少初始文件网");
         var prior = ref.call(List.of("lib", "prior"), "park", List.of());
         var oldId = ref.getFrames().getFirst().getCallId();
         check(ref(handle) == ref && !dirty(handle), "置脏前的调用未登记");
         write("lib/paused.lua", "-- pause\nimport ../common.lua as fresh\nreturn fresh");
+        waitDirty(web);
         waitDirty(handle);
         set(ref, 73);
-        check(number(ref) == 73 && ref(handle) == ref && dirty(handle) && reads(count) == 0,
-                "没有新帧时提前读取了代码");
+        check(number(ref) == 73, "文件网置脏后私有值丢失");
+        check(ref(handle) == ref && dirty(handle), "重取 Ref 时丢失待刷新状态");
+        check(reads(count) == 0, "没有新帧时提前读取了代码");
         var next = ref.call(List.of("lib", "fresh"), "value", List.of());
         waitFor(() -> reads(count) == 1, "首帧未触发文件刷新");
         var removedAlias = ref.call(List.of("lib", "prior"), "value", List.of());

@@ -46,10 +46,11 @@ public final class LuaReads {
         return run(new Request(ref, mark, null), submit);
     }
 
-    /** 模板加载只记录实际读过的数据库桥，不把加载函数自身改写的 Lua 变量当成重入条件。 */
-    public static <T> T load(luaRef ref, Consumer<PermissionBridge> queries, Supplier<CompletionStage<T>> submit)
+    /** 模板加载同时跟踪实际读取的私有字段和数据库桥。 */
+    public static <T> T load(luaRef ref, DirtyMarkTransfer mark, Consumer<PermissionBridge> queries,
+                             Supplier<CompletionStage<T>> submit)
             throws InterruptedException, ExecutionException {
-        return run(new Request(ref, null, queries), submit);
+        return run(new Request(ref, mark, queries), submit);
     }
 
     private static <T> T run(Request request, Supplier<CompletionStage<T>> submit)
@@ -78,9 +79,13 @@ public final class LuaReads {
     }
 
     private final DirtyMarkTransfer mark;
+    private final boolean loading;
     private final Map<Field, ValueContainer> observed = new HashMap<>();
 
-    LuaReads(DirtyMarkTransfer mark) { this.mark = mark; }
+    LuaReads(DirtyMarkTransfer mark, boolean loading) {
+        this.mark = mark;
+        this.loading = loading;
+    }
 
     DirtyMarkTransfer mark() { return mark; }
 
@@ -88,6 +93,15 @@ public final class LuaReads {
         var key = new Field(path, name);
         // 缺失也是一次读取。若中途挂起并读到新值，仍须验证第一次读取的版本。
         if (!observed.containsKey(key)) observed.put(key, key.value(pages));
+    }
+
+    /** onload 等待宿主时可能分多次提交。自己写入的值成为新的基线，其他帧的改动仍会被检测。 */
+    void checkpoint(Map<String, DataObject> writes, Map<String, DataObject> pages) {
+        if (!loading) return;
+        writes.forEach((path, patch) -> patch.values().keySet().forEach(name -> {
+            var field = new Field(path, name);
+            if (observed.containsKey(field)) observed.put(field, field.value(pages));
+        }));
     }
 
     /** 与提交在同一账号许可内登记，补发求值期间的变更，避免订阅窗口丢通知。 */

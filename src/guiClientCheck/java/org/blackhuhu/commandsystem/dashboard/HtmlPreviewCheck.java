@@ -10,6 +10,7 @@ import org.blackhuhu.commandsystem.api.gui_vm.OperationFrame;
 import org.blackhuhu.commandsystem.api.subsystem.html.render.RenderArea;
 import org.blackhuhu.commandsystem.api.subsystem.html.render.VirtualNode;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.HtmlRef;
 import org.blackhuhu.commandsystem.database.ClientManager;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
@@ -24,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.blackhuhu.commandsystem.dashboard.GuiFileCheck.log;
@@ -100,6 +102,8 @@ final class HtmlPreviewCheck {
     private int step, frames, lastChange, sequence;
     private long holdUntil;
     private long rowA, rowB;
+    private DataHandle gestures;
+    private CompletableFuture<DataObject> lookup;
     private int width;
 
     HtmlPreviewCheck() {
@@ -318,8 +322,61 @@ final class HtmlPreviewCheck {
             }
             case 17 -> {
                 if (!root.children().isEmpty()) return false;
-                check(screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0) && !page.isClosed(), "结束前未保留页面");
                 log("each: list, stable reorder, duplicate rejected, object keys and empty list passed. Frames = " + frames);
+                Files.writeString(html, """
+                        <lua>
+                          hits = 0
+                          function pressed(data)
+                            assert(data.gesture == "onclick" and data.x == 5 and data.y == 5)
+                            assert(data.type == "short" and data.phase == "END")
+                            hits = hits + 1
+                          end
+                        </lua>
+                        <template>
+                          <col id="input" width="120px" height="50px" onclick:="hits = -100">
+                            <text height="20px" text:="hits" onclick:="pressed(data)"/>
+                            <text height="20px" text="父节点接收"/>
+                          </col>
+                        </template>
+                        """);
+                gestures = ClientManager.getInstance().call("commandsystem:gestures",
+                        new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("build", "selector")));
+                lookup = gestures.get("resolve", new org.blackhuhu.commandsystem.util.data_object.DataObject(
+                        Map.of("keys", "MouseLeft"))).toCompletableFuture();
+            }
+            case 18 -> {
+                if (!"input".equals(root.getFileNode().getAttributes().get("id")) || !lookup.isDone()) return false;
+                check("onclick".equals(lookup.join().get("gesture").orElseThrow().toJava(String.class)), "初始绑定错误");
+                click(5, 5);
+            }
+            case 19 -> {
+                if (!verifyHits(root, 1)) return false;
+                // 旧点击的按下与松开属于不同节点，不能改投新节点或仍悬停的旧节点。
+                screen.mouseClicked(5, 5, 0);
+                screen.mouseReleased(5, 25, 0);
+                click(250, 120);
+                screen.mouseClicked(5, 5, 0);
+                Files.writeString(DIR.resolve("operation.json"), "{\"Ctrl+K\":\"onclick\"}");
+            }
+            case 20 -> {
+                if (!gestures.getBridges().get("resolve").getDirtyMark().getAsBoolean()) return false;
+                check(verifyHits(root, 1), "未消费的点击或旧目标收到了事件");
+                screen.mouseReleased(5, 5, 0);
+                click(5, 5);
+                screen.mouseMoved(5, 5);
+                screen.keyPressed(GLFW.GLFW_KEY_K, 0, GLFW.GLFW_MOD_CONTROL);
+                screen.keyReleased(GLFW.GLFW_KEY_K, 0, GLFW.GLFW_MOD_CONTROL);
+            }
+            case 21 -> {
+                if (!verifyHits(root, 2)) return false;
+                screen.mouseMoved(5, 25);
+                screen.keyPressed(GLFW.GLFW_KEY_K, 0, GLFW.GLFW_MOD_CONTROL);
+                screen.keyReleased(GLFW.GLFW_KEY_K, 0, GLFW.GLFW_MOD_CONTROL);
+            }
+            case 22 -> {
+                if (!verifyHits(root, -100)) return false;
+                check(screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0) && !page.isClosed(), "结束前未保留页面");
+                log("HTML input: consumed leaf stopped propagation, empty hit ignored, unhandled child bubbled, live Ctrl+K remap passed");
                 return true;
             }
             default -> throw new AssertionError("未知步骤 " + step);
@@ -330,6 +387,19 @@ final class HtmlPreviewCheck {
     }
 
     boolean released() { return page.isClosed(); }
+
+    private void click(int x, int y) {
+        screen.mouseClicked(x, y, 0);
+        screen.mouseReleased(x, y, 0);
+    }
+
+    private boolean verifyHits(VirtualNode root, int expected) {
+        var value = root.children().getFirst().get("text", String.class).orElseThrow();
+        if (Integer.toString(expected).equals(value)) return true;
+        check(expected == 1 && value.equals("0") || expected == 2 && value.equals("1")
+                || expected == -100 && value.equals("2"), "操作次数或消费顺序有误 " + value);
+        return false;
+    }
 
     private static DataObject rows(String... keys) {
         var entries = Arrays.stream(keys).map(k -> Map.of("key", k, "name", k.toUpperCase(java.util.Locale.ROOT))).toList();

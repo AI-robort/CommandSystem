@@ -206,7 +206,7 @@ final class UpdateFrame {
                 throw new IllegalArgumentException("重复的作用域宿主 " + key.anchor());
             for (var row : batch.rows()) {
                 expand(file, imported, key.row(row.key()), scopes, index + 1, parent, selector,
-                        new ScopeData(file, row.locals(), scope), owner, projection, depth);
+                        new ScopeData(file, row.locals(), scope, true), owner, projection, depth);
             }
             return;
         }

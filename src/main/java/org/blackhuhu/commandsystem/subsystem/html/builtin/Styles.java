@@ -27,6 +27,11 @@ public final class Styles {
         @Override public List<RenderFunction> render(T value) { return List.of(); }
     }
 
+    @Version("1.0") @RegisterCss(value = "overflow-y", layouts = {BOX, FLOW})
+    public static final class VerticalOverflow extends Parameter<String> {
+        @Override public String compute(String value) { return choice(value, "hidden", "auto", "scroll"); }
+    }
+
     @Version("1.0") @RegisterCss(value = "text", layouts = {BOX, FLOW})
     public static final class Text extends Parameter<String> {
         @Override public String compute(String value) { return value; }

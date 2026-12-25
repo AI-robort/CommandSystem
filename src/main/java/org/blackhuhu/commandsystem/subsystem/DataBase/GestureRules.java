@@ -97,6 +97,8 @@ final class GestureRules {
 
     String resolve(Input input) {
         if (!combinations.isEmpty()) {
+            // 简写没有声明持续阶段。一次组合只在短按确认或独立滚轮输入时交付一次。
+            if (!input.type.equals("short") && !input.type.equals("scroll")) return null;
             String exact = combinations.get(input.keys);
             if (exact != null) return exact;
             var generic = new HashSet<String>();

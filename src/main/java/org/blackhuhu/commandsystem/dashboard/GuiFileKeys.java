@@ -37,10 +37,11 @@ public final class GuiFileKeys {
         var game = Minecraft.getInstance();
         var window = game.getWindow();
         int width = window.getGuiScaledWidth(), height = window.getGuiScaledHeight();
+        boolean visible = game.getOverlay() == null;
         GuiFileScreen.gui = GuiRegistryImpl.Lifecycle.retain(GuiFileScreen.gui,
-                game.screen instanceof GuiFileScreen, width, height);
+                visible && game.screen instanceof GuiFileScreen, width, height);
         ControlPackScreen.gui = GuiRegistryImpl.Lifecycle.retain(ControlPackScreen.gui,
-                game.screen instanceof ControlPackScreen, width, height);
+                visible && game.screen instanceof ControlPackScreen, width, height);
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)

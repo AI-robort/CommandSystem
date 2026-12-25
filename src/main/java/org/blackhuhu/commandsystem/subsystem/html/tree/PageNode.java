@@ -43,6 +43,11 @@ class PageNode extends NodeData implements VirtualNode {
 
     PageNode parent() { return view.node(item.parent()); }
 
+    boolean operateLayout(OperationFrame frame, Edit target) {
+        var plan = item.box().plan();
+        return plan != null && plan.operate(frame, target);
+    }
+
     @Override public long getInstanceId() { return compiled.id(); }
     @Override public FileNode getFileNode() { return compiled.file(); }
     @Override public Optional<VirtualNode> getParent() { return Optional.ofNullable(parent()); }
@@ -67,8 +72,7 @@ class PageNode extends NodeData implements VirtualNode {
     @Override public boolean triggerOperation(OperationFrame frame) {
         var method = getOperations().get(frame.getKey());
         if (method == null || !compiled.bindings().active()) return false;
-        var data = frame.getData();
-        method.call(data == null ? new org.blackhuhu.commandsystem.util.data_object.DataObject() : data);
+        method.call(compiled.context().scope().operation(frame.getData()));
         return true;
     }
     @Override public void triggerTime(long tick) {}

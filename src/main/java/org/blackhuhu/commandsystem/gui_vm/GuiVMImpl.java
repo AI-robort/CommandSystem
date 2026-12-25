@@ -26,12 +26,16 @@ import java.util.concurrent.CompletableFuture;
 final class GuiVMImpl implements GuiVM, AutoCloseable {
     private final UUID key = UUID.randomUUID();
     private final GuiRegistryImpl owner;
+    final GuiInput input;
     private volatile boolean closed;
     private volatile List<Slot> layers;
     private final Map<String, ArrayDeque<Message>> mailbox = new HashMap<>();
     private Slot current;
 
-    GuiVMImpl(GuiRegistryImpl owner) { this.owner = owner; }
+    GuiVMImpl(GuiRegistryImpl owner, DataObject data) {
+        this.owner = owner;
+        input = data.get("gestures").map(v -> new GuiInput(this, v.toJava(DataObject.class))).orElse(null);
+    }
 
     @Override public UUID getKey() { return key; }
 
@@ -61,7 +65,15 @@ final class GuiVMImpl implements GuiVM, AutoCloseable {
     }
 
     @Override public void render(RenderFrame frame) {
-        dispatch(Objects.requireNonNull(frame), 0, 0);
+        RenderSystem.assertOnRenderThread();
+        Objects.requireNonNull(frame);
+        if (isOpen() && input != null) input.advance(frame.getMouseX(), frame.getMouseY());
+        dispatch(frame, 0, 0);
+    }
+
+    RenderLayer top() {
+        var ordered = layers();
+        return ordered.isEmpty() ? null : ordered.getLast().layer;
     }
 
     boolean valid() {
@@ -72,6 +84,7 @@ final class GuiVMImpl implements GuiVM, AutoCloseable {
     }
 
     void updateHidden(int width, int height) {
+        if (input != null) input.cancel();
         dispatch(null, width, height);
     }
 
@@ -99,13 +112,14 @@ final class GuiVMImpl implements GuiVM, AutoCloseable {
     @Override public void operate(OperationFrame frame) {
         if (!isOpen()) return;
         Objects.requireNonNull(frame);
-        var ordered = layers();
-        if (!ordered.isEmpty()) ordered.getLast().layer.operate(frame);
+        var target = top();
+        if (target != null) target.operate(frame);
     }
 
     @Override public void close() {
         RenderSystem.assertOnRenderThread();
         if (closed) return;
+        if (input != null) input.close();
         closed = true;
         var attached = layers;
         layers = null;

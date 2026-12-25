@@ -7,7 +7,16 @@ GuiVM 从外部接收两种帧。邮箱帧由每个界面在内部管理。
 - **渲染帧**用于驱动界面绘制。
 - **操作帧**将输入和键封装在一起。GuiVM 将整个操作帧交给当前界面的最上层渲染层。
 
-GuiVM 不单独提供传键入口，也不负责识别手势。具体手势由[数据库方法](数据库.md#手势与界面输入)定义和解析。
+具体的键映射由[数据库手势解析桥](数据库.md#手势与界面输入)决定。创建界面时可以在初始化数据的 `gestures` 字段传入手势句柄的申请参数，例如 `{"build":"selector"}` 或 `{"path":"custom_gui_setting/operation.json"}`。省略该字段的界面仍可接收已经构造好的操作帧。
+
+### 从输入到操作帧
+
+1. [DashboardScreen](../../../src/main/java/org/blackhuhu/commandsystem/dashboard/DashboardScreen.java) 将前台窗口的按下、松开、拖动和滚轮事件交给本界面的 [GuiInput](../../../src/main/java/org/blackhuhu/commandsystem/gui_vm/GuiInput.java)。开关快捷键和 Esc 由窗口直接处理。
+2. GuiVM 独立保存按键集合、目标编号、起点和时间。通过本端 `commandsystem:gestures` 句柄调用 `resolve`，按输入顺序交付异步结果。未匹配的操作不分发。只有最上层会收到操作帧，即使未消费也不会穿透到其他层。
+3. 操作帧的 `getKey()` 取解析结果里的 `gesture`。其 `getData()` 带有本次结果、`trigger`、`keys`、`type`、`button`、`x/y`、`startX/startY`、`deltaX/deltaY`、`scrollX/scrollY`、毫秒 `duration`、`phase` 和本界面内的 `operationId`。
+4. HTML 从悬停叶节点沿父链检查，顺序为标签的 Lua 操作、排布操作、组件。任一处理器消费后立即结束。命中按可见区域和实际绘制顺序计算。坐标或视图几何改变时重新命中，异步返回时用捕获的稳定编号校验目标。目标已移除或不可见时丢弃旧输入。
+
+默认长按阈值为 500 毫秒，双击窗口为 350 毫秒，拖动阈值为 4 个 GUI 像素。短按、双击、松开和滚轮各发送一次 `END`。连续操作沿用同一个编号，从 `BEGIN` 开始，移动时发送 `UPDATE`，以 `END` 或 `CANCEL` 结束。HTML 命中链未声明双击时，不延迟单击。隐藏、覆盖、失焦或改绑时取消未完成的操作，旧的松开不能触发新绑定。
 
 ## HTML 注册表
 
@@ -46,7 +55,7 @@ GuiVM 不单独提供传键入口，也不负责识别手势。具体手势由[�
 ```java
 var options = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("build", "selector"));
 var gui = GuiRegistryImpl.getInstance().create(List.of("html"),
-        new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("html", options)));
+        new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("html", options, "gestures", options)));
 var ref = HtmlRegistryImpl.getInstance().getRef(gui).orElseThrow();
 ```
 
@@ -79,7 +88,7 @@ var ref = HtmlRegistryImpl.getInstance().getRef(gui).orElseThrow();
 
 ### HTML 预览
 
-进入世界后用 **H** 开关[控制包选择器](../../../src/main/java/org/blackhuhu/commandsystem/dashboard/ControlPackScreen.java)，用 **G** 开关[文字测试页](../../../src/main/java/org/blackhuhu/commandsystem/dashboard/GuiFileScreen.java)。**Esc** 隐藏当前屏幕。沿用原键位设置。鼠标、滚轮和键盘暂不向 GuiVM 发送操作帧，待操作 JSON 接入后再处理点击和滚动。
+进入世界后用 **H** 开关[控制包选择器](../../../src/main/java/org/blackhuhu/commandsystem/dashboard/ControlPackScreen.java)，用 **G** 开关[文字测试页](../../../src/main/java/org/blackhuhu/commandsystem/dashboard/GuiFileScreen.java)。**Esc** 隐藏当前屏幕。H 页沿用[操作表](../../../src/main/resources/assets/commandsystem/defaults/selector/operation.json)，点击列表项只预览详情，目录与长简介可以分别滚动。G 页仍只展示文字。
 
 两个 Screen 首次打开时各自创建静态 GuiVM，重开沿用原实例。Screen 不保存 HtmlRef，也不按 tick 取账号或查询列表。前台由 Screen 提供绘制帧，隐藏期间由 [RenderFrameEvent.Pre 回调](../../../src/main/java/org/blackhuhu/commandsystem/dashboard/GuiFileKeys.java) 推进邮箱和待更新数据。[HTML 页面](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/HtmlPage.java)仍可完成后台编译和排布，隐藏期间没有绘图调用。旧授权失效后撤销相关界面，离开世界或退出游戏时释放常驻实例。
 
@@ -110,6 +119,7 @@ H 只创建已有的 `html` 层，传入 `html.build = selector`。HTML 通过 `
 | `background-color`、`background`、`border-color`、`border-width` | 两个背景键共用一个填充位置。颜色支持常用色名、CSS 十六进制、`rgb()`、`rgba()` 和 `0xAARRGGBB`。有边框颜色时默认宽度为 1 |
 | `text`、`color`、`font-size`、`line-height`、`text-shadow` | 文字内容、继承的颜色与字号、行高和布尔阴影。字号和行高用 GUI 像素，默认行高随字号变化 |
 | `text-align`、`white-space`、`text-overflow` | 左中右对齐。空白处理支持 `normal`、`nowrap`、`pre`、`pre-wrap`。文字溢出支持 `clip`、`ellipsis`、`scroll` |
+| `overflow-y` | 纵向容器可设 `auto` 或 `scroll`，默认 `hidden`。在 `onScroll` 实际移动内容后消费，抵达边界时允许父节点处理 |
 
 [排布](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/BoxLayout.java)先执行 `html.box`，计算可用内容区。横排扣除固定宽度、边距和间距，再按各项的最小和最大宽度分配剩余像素。原版字体的[断行结果](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/builtin/TextPaint.java)供测量和绘制共用。子项完成后，`html.flow` 汇总高度并对齐。背景与边框覆盖完整外框，文字和子节点共用内容区的偏移和裁剪。
 
@@ -117,7 +127,7 @@ H 只创建已有的 `html` 层，传入 `html.build = selector`。HTML 通过 `
 
 在 `<template onload:="return loadPacks(data)">` 上声明初始化函数。文件网只准备声明，页面的更新帧在展开模板之前调用。加载函数与本文件的其他嵌入共用 Lua Ref。参数 `data` 取自当前可见的外部输入和局部变量。返回一张表后，模板可以用插值、`each` 和样式表达式读取字段。返回字段只在当前展开范围覆盖同名输入，不会写回账号。重复导入的模板分别拥有自己的结果。
 
-HTML 为每次加载记录 [db.read 和 db.remote](../下级方法/lua.md#从-lua-查询数据库) 实际读取的桥。首次读取后复用结果，干净帧和普通悬停不会重跑加载函数。桥置脏或加载所用的输入改变时，由更新帧重新求值。新结果、依赖集合和视图同时发布。分支变化后旧依赖不再触发刷新，失败时保留旧画面。后台更新沿用同一流程。
+HTML 为每次加载记录 [db.read 和 db.remote](../下级方法/lua.md#从-lua-查询数据库) 实际读取的桥和本次读过的 Lua 私有字段。首次读取后复用结果，干净帧和普通悬停不会重跑加载函数。桥置脏、依赖的私有字段或外部输入改变时，由更新帧重新求值。新结果、依赖集合和视图同时发布。分支变化后旧依赖不再触发刷新，失败时保留旧画面。后台更新沿用同一流程。
 
 同一连接首次建号时，旧的远端镜像失效，页面自动用新授权重读。本地页面和脚本实例继续使用。换号或断线后旧授权失效，不能把查询结果交给新账号。
 
@@ -126,6 +136,8 @@ HTML 为每次加载记录 [db.read 和 db.remote](../下级方法/lua.md#从-lu
 文件解析时，[嵌入工厂](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/file/EmbeddingFactory.java)为每处 `:=` 声明保存函数编号。模板重复展开时复用声明，虚拟节点分别绑定 [所属文件实例的 Ref](../../../src/main/java/org/blackhuhu/commandsystem/subsystem/html/tree/PageScript.java)。普通子节点沿用当前实例，导入页按每次展开独立申请，插槽内容沿用声明方。没有活跃嵌入的模板无需单独申请脚本。
 
 操作通过 [LuaEmbedding.call(DataObject)](../../../src/main/java/org/blackhuhu/commandsystem/api/subsystem/html/lua/LuaEmbedding.java) 异步提交，操作数据按快照作为单个 Lua 表参数 `data` 传入。返回值保留顺序和显式 nil。GuiVM 挂载的页面给本层各 Ref 登记私有的 `mail.send`。移除节点、替换绑定和关闭页面都会使旧入口失效。
+
+循环里的事件在原操作数据外得到最近一层展开项的 `data.scope` 快照。例如 `each="packs"` 生成的行用 `onclick:="preview(data.scope.key)"` 传递稳定包键，也可读取 `data.scope.item` 与 `data.scope.index`。只复制当前行，原始帧和其他行保持不变。操作提交后即消费，异步执行失败不会再次触发父节点。
 
 已注册的 CSS 键把右侧当作值表达式，取第一个返回值进行属性转换。表达式可使用 `data` 读取页面和循环项参数。简单变量路径读取 Lua 得到 nil 时，继续查找同名外部字段。样式函数宜只读数据，写操作放在事件里。
 

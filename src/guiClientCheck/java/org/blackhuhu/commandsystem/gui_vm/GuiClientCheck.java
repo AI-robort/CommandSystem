@@ -47,6 +47,7 @@ public final class GuiClientCheck {
         final GuiProbe second = new GuiProbe("right", "left");
         final HtmlProbe html;
         final HtmlPageScenario pages;
+        final InputScenario input;
         HtmlLuaScenario scripts;
         IncrementalPageCheck incremental;
         final CompletableFuture<Void> wrongThread;
@@ -74,6 +75,7 @@ public final class GuiClientCheck {
             check(GuiProbe.factories == 3 && GuiProbe.layers == 6, "工厂未共享或层被重复使用");
             html = new HtmlProbe(registry);
             pages = new HtmlPageScenario(registry);
+            input = new InputScenario(registry);
         }
 
         @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
@@ -88,7 +90,8 @@ public final class GuiClientCheck {
                     second.draw(frame);
                 }
                 html.draw(frame);
-                if (!pages.done()) pages.draw(frame);
+                if (!input.done()) input.draw(frame);
+                else if (!pages.done()) pages.draw(frame);
                 else if (scripts == null || !scripts.done()) {
                     if (scripts == null) scripts = new HtmlLuaScenario(registry);
                     scripts.draw(frame);
@@ -111,7 +114,7 @@ public final class GuiClientCheck {
         try {
             check(System.nanoTime() - START < TimeUnit.SECONDS.toNanos(100),
                     "等待客户端绘制超时 " + (screen == null ? "title" :
-                            screen.incremental != null ? screen.incremental.status() :
+                            !screen.input.done() ? screen.input.status() : screen.incremental != null ? screen.incremental.status() :
                             screen.scripts == null ? screen.pages.status() : screen.scripts.status()));
             if (screen == null) {
                 if (!(game.screen instanceof TitleScreen) || game.getOverlay() != null) return;
@@ -136,6 +139,7 @@ public final class GuiClientCheck {
             report("FML versions 1.10 over 1.9, manual registration, duplicate/blank/unknown keys, render thread checked\n"
                     + "Two VMs, 3 factories and 6 distinct layers reused over 3 Screen frames\n"
                     + "Stable order, mail before render, same-frame up, next-frame down, expiry, FIFO and top-only input\n"
+                    + "Gesture bridge: top only, press/release, chord, wheel, drag, single/double, hold, cancellation and rebind passed\n"
                     + "Two Lua Refs sent async mail through a shared import, isolated UI delivery, copy, invalid arguments and closed senders verified\n"
                     + "HTML four independent tables, versioned metadata, phase/order/key sorting, lazy factories, "
                     + "exact layer lookup, rollback and isolated pages over "

@@ -12,6 +12,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.gui_vm.RenderFram
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.HtmlRef;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.lua.LuaFunction;
 import org.blackhuhu.commandsystem.gui_vm.BackgroundLayer;
+import org.blackhuhu.commandsystem.gui_vm.GuiInput;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,7 +25,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /** 页面以一个串行更新任务准备下一版。锁只保护输入与交接，不包围文件、组件、排布或绘制。 */
-final class HtmlPage implements HtmlRef, BackgroundLayer {
+final class HtmlPage implements HtmlRef, BackgroundLayer, GuiInput.Targets {
     private final HtmlRegistry registry;
     private final Map<Long, DataObject> edits = new HashMap<>();
     // 脏项保留到匹配版本成功发布。等待期间再次置脏、取消或编译失败都不提前出队。
@@ -43,6 +44,7 @@ final class HtmlPage implements HtmlRef, BackgroundLayer {
     private int width, height, mouseX, mouseY;
     private Language language;
     private Object hoverGeometry;
+    private long hoverLeaf;
     private Set<Long> hovered = Set.of();
     private long retryAt;
     private Job job;
@@ -157,18 +159,7 @@ final class HtmlPage implements HtmlRef, BackgroundLayer {
                 rebuild = true;
                 revision++;
             }
-            var view = current.view;
-            var geometry = view == null ? null : view.geometry;
-            if (geometry != hoverGeometry || x != mouseX || y != mouseY) {
-                hoverGeometry = geometry;
-                mouseX = x;
-                mouseY = y;
-                var next = view == null ? Set.<Long>of() : view.hover(x, y);
-                if (!next.equals(hovered)) {
-                    hovered = next;
-                    revision++;
-                }
-            }
+            updateHover(current.view, x, y);
 
             long now = System.nanoTime();
             if (job != null && !job.done && job.compiling && !job.cancelled
@@ -217,13 +208,52 @@ final class HtmlPage implements HtmlRef, BackgroundLayer {
         if (retired != null) retired.releaseExcept(retained);
     }
 
+    /** 绘制与输入共用悬停叶节点。移动或页面几何变化时才重新命中。 */
+    private long updateHover(PageView view, int x, int y) {
+        var geometry = view == null ? null : view.geometry;
+        if (geometry == hoverGeometry && x == mouseX && y == mouseY) return hoverLeaf;
+        hoverGeometry = geometry;
+        mouseX = x;
+        mouseY = y;
+        var leaf = view == null ? null : view.hit(x, y);
+        hoverLeaf = leaf == null ? 0 : leaf.getInstanceId();
+        var next = leaf == null ? Set.<Long>of() : view.hover(leaf);
+        if (!next.equals(hovered)) {
+            hovered = next;
+            revision++;
+        }
+        return hoverLeaf;
+    }
+
+    @Override public synchronized long hover(int x, int y) {
+        return closed ? 0 : updateHover(current.view, x, y);
+    }
+
+    private static PageNode target(PageView view, long id) {
+        if (view == null || id == 0) return null;
+        var index = view.byId.get(id);
+        if (index == null) return null;
+        var area = view.item(index).visible();
+        return area.w() > 0 && area.h() > 0 ? view.node(index) : null;
+    }
+
+    @Override public boolean present(long id) { return target(current.view, id) != null; }
+
+    @Override public boolean accepts(long id, String operation) {
+        for (var node = target(current.view, id); node != null; node = node.parent())
+            if (node.getOperations().containsKey(operation)) return true;
+        return false;
+    }
+
     @Override public void operate(OperationFrame frame) {
         RenderSystem.assertOnRenderThread();
         if (isClosed()) { close(); return; }
         var view = current.view;
         if (view == null) return;
         callbacks++;
-        try { dispatch(frame, view); }
+        try {
+            if (dispatch(frame, view) && frame instanceof GuiInput.Frame input) input.consume();
+        }
         finally { endCallback(); }
     }
 
@@ -235,34 +265,34 @@ final class HtmlPage implements HtmlRef, BackgroundLayer {
         }
     }
 
-    private void dispatch(OperationFrame frame, PageView view) {
+    private boolean dispatch(OperationFrame frame, PageView view) {
         var data = frame.getData();
-        int x = coordinate(data, "x", mouseX);
-        int y = coordinate(data, "y", mouseY);
-        for (var node = view.hit(x, y); node != null && !closed; node = node.parent()) {
-            if (node.triggerOperation(frame)) return;
+        long leaf = frame instanceof GuiInput.Frame input ? input.target()
+                : hover(coordinate(data, "x", mouseX), coordinate(data, "y", mouseY));
+        for (var node = target(view, leaf); node != null && !closed; node = node.parent()) {
+            if (node.triggerOperation(frame)) return true;
             var instance = node.compiled.component().instance();
-            if (instance == null) continue;
             long id = node.getInstanceId();
             DataObject pending;
             synchronized (this) { pending = edits.get(id); }
             var target = new PageNode.Edit(node, pending);
             try {
-                boolean consumed = instance.operate(frame, target);
+                boolean consumed = node.operateLayout(frame, target) || instance != null && instance.operate(frame, target);
                 var next = target.finish(pending);
                 if (next != pending) {
                     synchronized (this) {
-                        if (closed || current.view != view) return;
+                        if (closed || current.view != view) return true;
                         edits.put(id, next);
                         dirtyNodes.computeIfAbsent(id, ignored -> new HashSet<>());
                         revision++;
                     }
                 }
-                if (consumed) return;
+                if (consumed) return true;
             } finally {
                 target.invalidate();
             }
         }
+        return false;
     }
 
     private static int coordinate(DataObject data, String key, int fallback) {
@@ -282,6 +312,7 @@ final class HtmlPage implements HtmlRef, BackgroundLayer {
             visible = current;
             current = new UpdateFrame.State();
             hoverGeometry = null;
+            hoverLeaf = 0;
             edits.clear();
             dirtyNodes.clear();
             changedInputs.clear();

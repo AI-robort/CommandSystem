@@ -27,7 +27,7 @@ final class SelectorScenario {
     private static final Path CUSTOM = Path.of("config/command_system/custom");
     private static final String[] NAMES = {"星港计划", "荒原防线", "深海基地", "北方铁路", "曙光工业", "群岛远征"};
     private int step;
-    private long started = System.nanoTime(), lastId;
+    private long started = System.nanoTime(), lastId, holdUntil;
     private HtmlRef page;
     private GuiVM gui;
     private DataHandle directory;
@@ -76,6 +76,19 @@ final class SelectorScenario {
         return directory.get("detail", key).toCompletableFuture();
     }
 
+    private static void click(Minecraft game, VirtualNode node) {
+        var area = node.getVisibleArea();
+        check(area.w() > 0 && area.h() > 0, "点击目标不可见 " + area);
+        double x = area.x() + area.w() * .5, y = area.y() + area.h() * .5;
+        check(game.screen.mouseClicked(x, y, 0), "按下未送到界面");
+        check(game.screen.mouseReleased(x, y, 0), "松开未送到界面");
+    }
+
+    private static void scroll(Minecraft game, VirtualNode node, double dy) {
+        var area = node.getVisibleArea();
+        check(game.screen.mouseScrolled(area.x() + 5, area.y() + 4, 0, dy), "滚轮未送到界面");
+    }
+
     boolean tick(Minecraft game, KeyMapping key, Predicate<String> drawn) throws IOException {
         check(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(16), "选择器超时 " + step);
         if (page == null) {
@@ -91,49 +104,91 @@ final class SelectorScenario {
         var packs = find(root, "packs");
         if (packs == null || packs.children().isEmpty()) return false;
         var list = packs.children();
-        check(field(root, "current").contains("未选择") && find(root, "details") == null, "浏览自动产生选择或预览");
+        check(field(root, "current").contains("未选择"), "浏览改变了已确认的选择");
         switch (step) {
             case 0 -> {
                 if (!drawn.test("初始控制包")) return false;
                 check(list.size() == EXTRA + 1 && list.getLast().getVisibleArea().h() == 0, "列表数量或裁剪不正确");
-                var bounds = list.getFirst().getVisibleArea();
-                check(!game.screen.mouseClicked(bounds.x() + 5, bounds.y() + 5, 0)
-                        && !game.screen.mouseScrolled(bounds.x(), bounds.y(), 0, -1), "屏幕提前绑定了输入");
-                check(list.getFirst().getOperations().isEmpty(), "模板仍绑定点击操作");
+                check(find(root, "details") == null && list.getFirst().getOperations().containsKey("onclick"),
+                        "默认预览状态或行事件错误");
                 lastId = list.getLast().getInstanceId();
                 directory = ClientManager.getInstance().remote().getHandle("control_pack", null);
                 check(directory.getBridges().keySet().equals(java.util.Set.of("list", "detail", "current")), "公共查询签发越界");
                 details = detail();
                 current = directory.get("current", null).toCompletableFuture();
+                // 点击深层文本，操作必须从文字沿到行节点，并带上该行作用域。
+                click(game, list.getFirst().children().getLast().children().getFirst());
             }
             case 1 -> {
-                if (!details.isDone() || !current.isDone()) return false;
+                if (!details.isDone() || !current.isDone() || !field(root, "detail-name").equals("初始控制包")) return false;
+                check(field(root, "author").contains("Command System") && field(root, "description").contains("基础科技")
+                        && field(root, "identifier").equals("commandsystem:starter") && drawn.test("正在预览"), "详情未真正绘制");
                 var item = details.join();
                 check(current.join().values().isEmpty() && name(1).equals(item.get("name").orElseThrow().toJava(String.class))
                         && item.get("secret").isEmpty() && item.get("server").isEmpty()
                         && item.get("description").orElseThrow().toJava(String.class).equals("测试控制包 1"), "远端详情错误");
+                if (holdUntil == 0) {
+                    holdUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(Integer.getInteger("commandsystem.htmlPreviewSeconds", 0));
+                    log("Starter detail ready");
+                }
+                if (System.nanoTime() < holdUntil) { started = System.nanoTime(); return false; }
+                click(game, list.get(1));
+                click(game, list.get(2));
+            }
+            case 2 -> {
+                if (!field(root, "uuid").equals(uuid(2))) return false;
+                check(field(root, "detail-name").equals(name(2)) && field(root, "version").equals("v1.2"), "快速切换串包");
+                click(game, list.get(1).children().getLast().children().getLast());
+            }
+            case 3 -> {
+                if (!field(root, "uuid").equals(uuid(1))) return false;
                 check(game.screen.keyPressed(GLFW.GLFW_KEY_H, 0, 0) && game.screen == null && !page.isClosed(), "H 隐藏释放了页面");
                 write(1, true);
             }
-            case 2 -> {
+            case 4 -> {
                 check(game.screen == null, "后台更新意外打开屏幕");
-                if (!list.get(1).children().getLast().children().getFirst().get("text", String.class)
-                        .filter("热更新目录"::equals).isPresent()) return false;
+                if (!field(root, "detail-name").equals("热更新目录") || !field(root, "description").equals("更新后的简介")) return false;
                 if (!directory.getBridges().get("detail").getDirtyMark().getAsBoolean()) return false;
                 check(list.getLast().getInstanceId() == lastId, "列表变化时重建未变行");
                 details = detail();
                 Files.delete(manifest(2));
             }
-            case 3 -> {
+            case 5 -> {
                 if (!details.isDone() || list.size() != EXTRA) return false;
                 check(game.screen == null && list.getLast().getInstanceId() == lastId, "后台重排丢失行身份");
-                check(details.join().get("description").orElseThrow().toJava(String.class).equals("更新后的简介"),
-                        "详情未刷新");
+                check(details.join().get("description").orElseThrow().toJava(String.class).equals("更新后的简介"), "详情未刷新");
                 KeyMapping.click(key.getKey());
             }
-            case 4 -> {
+            case 6 -> {
                 if (!(game.screen instanceof ControlPackScreen) || !drawn.test("热更新目录")) return false;
-                log("H selector: remote list and detail, no account or input, stable rows and VM, hidden manifest edits and removal passed");
+                check(field(root, "uuid").equals(uuid(1)), "重开丢失预览");
+                scroll(game, packs, -100);
+            }
+            case 7 -> {
+                if (list.getLast().getVisibleArea().h() == 0) return false;
+                check(list.getFirst().getVisibleArea().h() == 0 && list.getLast().getInstanceId() == lastId,
+                        "目录滚动后节点或裁剪错误");
+                click(game, list.getLast());
+            }
+            case 8 -> {
+                if (!field(root, "uuid").equals(uuid(EXTRA))) return false;
+                check(drawn.test(name(EXTRA)) && find(root, "uuid").getVisibleArea().h() == 0, "滚动后命中或详情裁剪错误");
+                scroll(game, find(root, "details"), -1000);
+            }
+            case 9 -> {
+                if (find(root, "uuid").getVisibleArea().h() == 0) return false;
+                check(list.getLast().getVisibleArea().h() > 0, "滚动详情影响目录");
+                Files.delete(manifest(EXTRA));
+                current = directory.get("current", null).toCompletableFuture();
+            }
+            case 10 -> {
+                if (list.size() != EXTRA - 1 || find(root, "details") != null || !current.isDone()) return false;
+                check(current.join().values().isEmpty(), "预览改写了账号选择");
+                scroll(game, packs, 100);
+            }
+            case 11 -> {
+                if (list.getFirst().getVisibleArea().h() == 0) return false;
+                log("H selector: gesture bridge, text-to-row bubble, latest UUID, no selection, hidden refresh and two independent scroll areas passed");
                 return true;
             }
             default -> throw new AssertionError(step);

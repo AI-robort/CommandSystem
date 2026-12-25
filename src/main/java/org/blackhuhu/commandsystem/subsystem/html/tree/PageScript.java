@@ -72,8 +72,9 @@ final class PageScript implements AutoCloseable {
 
     /** 加载结果和本次实际读取的桥一起发布。旧快照在新一批成功前仍可用。 */
     record Load(PageScript script, EmbeddingFactory factory, DataObject arguments, DataObject data,
-                List<PermissionBridge> queries) {
+                DirtyMarkTransfer fields, List<PermissionBridge> queries) {
         boolean dirty() {
+            if (fields.isDirty()) return true;
             for (var query : queries) if (query.getDirtyMark().getAsBoolean()) return true;
             return false;
         }
@@ -84,12 +85,13 @@ final class PageScript implements AutoCloseable {
         if (previous != null && previous.script == this && previous.factory == factory
                 && !previous.dirty() && NodeData.sameFields(previous.arguments, input)) return previous;
         var queries = new ArrayList<PermissionBridge>();
-        var values = LuaReads.load(ref, queries::add, () -> factory.bind(ref).call(input));
+        var fields = new DirtyMarkTransfer();
+        var values = LuaReads.load(ref, fields, queries::add, () -> factory.bind(ref).call(input));
         if (closed || owner.isClosed()) throw new IllegalStateException("页面已释放");
         var result = values.isEmpty() || values.getFirst().current().isNull()
                 ? new org.blackhuhu.commandsystem.util.data_object.DataObject()
                 : values.getFirst().toJava(DataObject.class);
-        return new Load(this, factory, input, NodeData.snapshot(result), List.copyOf(queries));
+        return new Load(this, factory, input, NodeData.snapshot(result), fields, List.copyOf(queries));
     }
 
     /** 节点移除时单独废弃该处绑定，不影响同文件的兄弟节点。 */

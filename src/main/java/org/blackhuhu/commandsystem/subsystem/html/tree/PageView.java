@@ -227,9 +227,9 @@ final class PageView implements HtmlRef.View {
         return null;
     }
 
-    Set<Long> hover(int x, int y) {
+    Set<Long> hover(PageNode leaf) {
         var result = new HashSet<Long>();
-        for (var node = hit(x, y); node != null; node = node.parent()) result.add(node.getInstanceId());
+        for (var node = leaf; node != null; node = node.parent()) result.add(node.getInstanceId());
         return Set.copyOf(result);
     }
 

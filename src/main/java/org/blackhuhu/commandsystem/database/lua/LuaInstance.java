@@ -162,6 +162,8 @@ final class LuaInstance {
             if (call.reads != null && done) {
                 var notify = call.reads.watch(readers, old);
                 if (notify != null) marks.add(notify);
+            } else if (call.reads != null) {
+                call.reads.checkpoint(writes, fields);
             }
             return () -> {
                 marks.forEach(Runnable::run);
@@ -248,7 +250,7 @@ final class LuaInstance {
                     if (observer != null) {
                         var link = listeners.computeIfAbsent(observer, target -> new DirtyMarkTransfer.Link(target, access));
                         link.activate();
-                        call.reads = new LuaReads(link.source());
+                        call.reads = new LuaReads(link.source(), request.queries != null);
                     }
                     if (!program.current().getAsBoolean()) {
                         // 立即按调用顺序登记，先不保存。只有首帧发起读取，其他帧共用这次刷新。

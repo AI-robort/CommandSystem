@@ -66,7 +66,7 @@ public final class GuiRegistryImpl implements GuiRegistry {
         RenderSystem.assertOnRenderThread();
         var selected = select(layerKeys);
         var initial = data.copy();
-        var vm = new GuiVMImpl(this);
+        var vm = new GuiVMImpl(this, initial);
         var layers = new LinkedHashMap<String, RenderLayer>();
         String key = null;
         try {

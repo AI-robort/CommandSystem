@@ -21,7 +21,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** 解析外部字段路径与作用域局部值，给嵌入函数提供独立的参数表。 */
-record ScopeData(FileNode owner, DataObject values, ScopeData parent) {
+record ScopeData(FileNode owner, DataObject values, ScopeData parent, boolean row) {
+    ScopeData(FileNode owner, DataObject values, ScopeData parent) { this(owner, values, parent, false); }
     private static final Pattern FIELD = Pattern.compile("\\{\\{\\s*([\\w.-]+)\\s*}}");
 
     Optional<ValueContainer> find(String key) {
@@ -61,7 +62,7 @@ record ScopeData(FileNode owner, DataObject values, ScopeData parent) {
     ScopeData withInput(DataObject input) {
         if (parent == null) return input == values ? this : new ScopeData(null, input, null);
         var outer = parent.withInput(input);
-        return outer == parent ? this : new ScopeData(owner, values, outer);
+        return outer == parent ? this : new ScopeData(owner, values, outer, row);
     }
 
     DataObject arguments() {
@@ -69,6 +70,16 @@ record ScopeData(FileNode owner, DataObject values, ScopeData parent) {
         for (ScopeData cursor = this; cursor != null; cursor = cursor.parent)
             cursor.values.values().forEach(fields::putIfAbsent);
         return new org.blackhuhu.commandsystem.util.data_object.DataObject(fields);
+    }
+
+    /** 事件携带已发布的循环行，沿父链取最近的作用域。页面整张查询结果不进入输入帧。 */
+    DataObject operation(DataObject payload) {
+        var data = payload == null ? new org.blackhuhu.commandsystem.util.data_object.DataObject() : payload;
+        for (var cursor = this; cursor.parent != null; cursor = cursor.parent) {
+            if (cursor.row)
+                return data.withLocal("scope", cursor.values.copy());
+        }
+        return data;
     }
 
     private record Read(int depth, String key) {}
