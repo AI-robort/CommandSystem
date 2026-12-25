@@ -1,0 +1,12 @@
+{
+  "bindings": [
+    { "trigger": "MouseLeft",  "type": "short",  "gesture": "onclick" },
+    { "trigger": "MouseLeft",  "type": "short",  "down": ["Shift"], "gesture": "onInspect" },
+    { "trigger": "MouseLeft",  "type": "double", "gesture": "onDoubleClick" },
+    { "trigger": "MouseLeft",  "type": "long",   "gesture": "onLongPress" },
+    { "trigger": "MouseLeft",  "type": "drag",   "gesture": "onDrag" },
+    { "trigger": "MouseRight", "type": "short",  "gesture": "onContext" },
+    { "trigger": "Wheel",      "type": "scroll", "gesture": "onScroll" },
+    { "trigger": "F",          "type": "short",  "down": ["Ctrl"], "gesture": "onSearch" }
+  ]
+}

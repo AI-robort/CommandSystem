@@ -1,4 +1,5 @@
 {
   "import": { "main": "packs.html" },
+  "keybindings": "operation.json",
   "layers": [ { "key": "html", "data": { "page": "main" } } ]
 }

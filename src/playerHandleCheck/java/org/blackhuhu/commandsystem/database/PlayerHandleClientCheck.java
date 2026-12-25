@@ -128,6 +128,8 @@ public final class PlayerHandleClientCheck {
                     check(!ok(client.remote().getHandle(NOTE, null)), "本机文件句柄允许跨端申请");
                     check(!ok(client.remote().getHandle("file_web", data("root", "shared/test.lua"))), "文件网允许跨端申请");
                     check(!ok(client.remote().getHandle("get_build", data("key", "starter"))), "get_build 允许跨端申请");
+                    check(!ok(client.remote().getHandle("commandsystem:gestures", data("build", "selector"))),
+                            "手势句柄允许跨端申请");
                     check(!ok(client.remote().getHandle("lua_instance", data("path", "shared/test.lua"))), "LuaRef 允许跨端申请");
                     work = reader.get("write", data("value", 777L)).thenCompose(denied -> {
                         check(error(denied, "UNKNOWN_BRIDGE"), "只读句柄越权写入");
@@ -169,6 +171,7 @@ public final class PlayerHandleClientCheck {
                     log("Nested pack isolation, in-pack parent paths and custom in-memory resource parser verified");
                     log("get_control_build/read: unselected client account received empty objects for section and feature, side rejected");
                     log("get_build/read: client key isolation, direct root node, raw file, player identity, reload and dirty propagation");
+                    log("commandsystem:gestures/resolve: client only, default input, independent edit and entry reload");
                     var id = game.player.getUUID();
                     localLua = new LuaHandleScenario(client::call, id);
                     serverLua = new LuaHandleScenario((key, input) ->

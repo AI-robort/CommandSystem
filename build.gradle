@@ -28,7 +28,6 @@ sourceSets.main.java {
     // 仅排除仍依赖旧实现的文件，让新登记的存储和下属模块正常参与扫描。
     [
         'event/file_save': ['ClientFileEvents', 'ServerFileEvents'],
-        'subsystem/DataBase': ['GestureStorage', 'GestureHandle'],
         'subsystem/file_save': ['RootFiles', 'FileRegistryImpl', 'RootFileStorage', 'RootFileHandle'],
         'subsystem/control_pack': ['ClientPacks']
     ].each { directory, names ->
@@ -78,6 +77,7 @@ def previousCheck = moduleHandleCheck
     moduleChildrenCheck: 'api.ModuleChildrenCheck',
     defaultFileCheck: 'api.DefaultFileCheck',
     controlBuildCheck: 'api.ControlBuildCheck',
+    gestureCheck: 'api.GestureCheck',
     bakeQueueCheck: 'api.BakeQueueCheck',
     accountBridgeCheck: 'api.AccountBridgeCheck',
     databaseChannelCheck: 'api.DatabaseChannelCheck',

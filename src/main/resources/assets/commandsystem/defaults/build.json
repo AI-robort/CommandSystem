@@ -7,6 +7,7 @@
     "copy": {
       "custom_gui/gui_file.json": "resource:commandsystem:defaults/custom_gui/gui_file.json",
       "custom_gui_setting/gui.json": "resource:commandsystem:defaults/selector/gui.json",
+      "custom_gui_setting/operation.json": "resource:commandsystem:defaults/selector/operation.json",
       "custom_gui_setting/packs.html": "resource:commandsystem:defaults/selector/packs.html",
       "custom_gui_setting/packs.css": "resource:commandsystem:defaults/selector/packs.css"
     }
