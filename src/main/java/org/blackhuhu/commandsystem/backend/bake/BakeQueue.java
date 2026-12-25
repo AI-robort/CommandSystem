@@ -4,7 +4,9 @@ import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.fml.util.thread.SidedThreadGroups;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
+import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.backend.command.CommandResults;
 import org.blackhuhu.commandsystem.database.registry.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.database.registry.SharedChanges;
@@ -42,7 +44,7 @@ final class BakeQueue implements AutoCloseable {
         this.registry = registry;
         this.port = port;
         var side = registry.side();
-        files = new BakeFiles(this, () -> FileWatchEvents.watcher(side), () -> FMLPaths.CONFIGDIR.get());
+        files = new BakeFiles(this, side, () -> FileWatchEvents.watcher(side), () -> FMLPaths.CONFIGDIR.get());
         var group = switch (side) {
             case CLIENT -> SidedThreadGroups.CLIENT;
             case SERVER -> SidedThreadGroups.SERVER;
@@ -161,6 +163,13 @@ final class BakeQueue implements AutoCloseable {
     Origin origin() { return onWorker() ? current : null; }
 
     void follow(CompletionStage<?> generation) { current.round.follow(generation); }
+
+    CompletionStage<DataObject> readBaked(Path product, BakeFunction generate, DataFileReader.Reader read,
+                                          DirtyMarkTransfer dirty) {
+        // 先在本端线程检查。等待指令和生成期间交还线程，其他桥可加入同一次生成。
+        return CompletableFuture.supplyAsync(() -> files.readBaked(product, generate, read, dirty, port, queue), queue)
+                .thenCompose(Function.identity()).minimalCompletionStage();
+    }
 
     /** 已经由检查指令核验过的生成动作。无需为内部写盘再次进入检查。 */
     void generate(BakeFunction action) {

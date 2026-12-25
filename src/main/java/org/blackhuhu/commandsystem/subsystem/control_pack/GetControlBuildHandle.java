@@ -23,7 +23,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 
-/** 只绑定功能键。每次 read 都先检查本端文件，只有客户端缺少入口或依赖时才补取整份快照。 */
+/** 先选定整包来源。custom 只读包内文件，内置包只读资源，本端无此包时客户端才读取远端快照。 */
 @Version("1.0")
 @RegisterDataHandle(value = "get_control_build", localOnly = true)
 public final class GetControlBuildHandle {
@@ -31,7 +31,7 @@ public final class GetControlBuildHandle {
     private final String feature;
     private GuardedBridge<?> graph;
     private DirtyMarkTransfer.Link subscription;
-    // 与本次签发同寿命，保活镜像桥及成品监听。切回本地时解除。
+    // 与本次签发同寿命，保活远端镜像桥。切回本地时解除。
     private ClientPacks.Entry remote;
     private volatile long serial;
 
@@ -86,7 +86,7 @@ public final class GetControlBuildHandle {
         if (chosen == null) {
             if (client == null) return IssuedHandle.error("PACK_NOT_FOUND");
             storage.watchMissing(key, listener.source());
-            return supplement(client, storage, key, version, access, ticket, listener);
+            return readRemote(client, storage, key, version, access, ticket, listener);
         }
         if (!chosen.live()) return IssuedHandle.error("REAPPLY");
         chosen.watch(listener.source());
@@ -100,8 +100,7 @@ public final class GetControlBuildHandle {
         }
         var field = section == null ? null : section.get(feature).orElse(null);
         if (field == null) {
-            if (client == null) return IssuedHandle.error("FEATURE_NOT_FOUND");
-            return supplement(client, storage, key, version, access, ticket, listener);
+            return missing(chosen, access, ticket, listener, "FEATURE_NOT_FOUND");
         }
         if (field.current().isNull() || !(field.toJava(Object.class) instanceof String path) || !BuildFiles.relativeFile(path))
             return IssuedHandle.error("INVALID_PATH");
@@ -112,7 +111,16 @@ public final class GetControlBuildHandle {
             if (!access.getAsBoolean() || !chosen.live()) return IssuedHandle.error("REAPPLY");
             if (IssuedHandle.failed(answer)) {
                 String code = RemotePackSource.text(answer, "errorCode");
-                if (client == null || !code.equals("FILE_NOT_FOUND")) return IssuedHandle.error(code);
+                // 未注册后缀时文件读取器不会检查路径或登记监听。仍要区分文件缺失与格式不支持。
+                if (web == null && code.equals("NO_READER") && pack.source() instanceof LocalPackSource local) {
+                    var file = local.checked(path);
+                    if (java.nio.file.Files.notExists(file)) {
+                        issuer.watcher().watch(file, listener.source());
+                        if (java.nio.file.Files.isRegularFile(file)) listener.source().markDirty();
+                        return missing(chosen, access, ticket, listener, "FILE_NOT_FOUND");
+                    }
+                }
+                if (!code.equals("FILE_NOT_FOUND")) return IssuedHandle.error(code);
                 // 失败的文件网不会发布节点。单独保留已访问的本地路径，恢复时优先回到本地。
                 if (web != null) {
                     List<?> attempted = answer.get("attempted").orElseThrow().toJava(List.class);
@@ -125,7 +133,7 @@ public final class GetControlBuildHandle {
                         resource.watchMissing(missing, listener.source());
                     }
                 }
-                return supplement(client, storage, key, version, access, ticket, listener);
+                return missing(chosen, access, ticket, listener, code);
             }
             GuardedBridge<?> dependency = null;
             if (web != null) {
@@ -147,7 +155,16 @@ public final class GetControlBuildHandle {
         }
     }
 
-    private DataObject supplement(ClientPacks client, ControlPack storage, String key, long version,
+    private DataObject missing(PackIndex.Choice chosen, BooleanSupplier access, long ticket,
+                               DirtyMarkTransfer.Link listener, String code) {
+        if (!chosen.live() || !access.getAsBoolean()) return IssuedHandle.error("REAPPLY");
+        // 空结果也保留监听。玩家自行放回文件或补全清单后，同一 read 桥可以收到置脏通知。
+        attach(ticket, null, null, listener);
+        return chosen.pack.source() instanceof LocalPackSource
+                ? new org.blackhuhu.commandsystem.util.data_object.DataObject() : IssuedHandle.error(code);
+    }
+
+    private DataObject readRemote(ClientPacks client, ControlPack storage, String key, long version,
                                   BooleanSupplier access, long ticket, DirtyMarkTransfer.Link listener) {
         if (!access.getAsBoolean()) return IssuedHandle.error("REAPPLY");
         var entry = client.entry(issuer, key, version, feature, access);

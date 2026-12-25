@@ -7,7 +7,6 @@ import org.blackhuhu.commandsystem.api.database.cache.BakeService;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.RegisterFileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
@@ -52,7 +51,7 @@ public final class BakeQueueCheck {
         @Override public void init(DataObject data) { init++; }
         @Override public void saveOnRelease() { released = true; }
 
-        @Override @Bake public void bake(BakePort port) {
+        @Override public void bake(BakePort port) {
             check(init == 1 && !released, "存储的生命周期错误");
             checks++;
             worker = Thread.currentThread();
@@ -72,14 +71,14 @@ public final class BakeQueueCheck {
             valid = true;
         }
 
-        @Bake private void another(BakePort port) { other++; }
+        private void another(BakePort port) { other++; }
     }
 
     @Version("1") @RegisterFileModule(value = "child", side = Side.SERVER)
-    static class Child extends Base implements FileModule {
+    static class Child extends Base implements FileModule, BakeFunction {
         int calls;
         @Override public Optional<File> resolve(String path) { return Optional.empty(); }
-        @Bake private void checkFile(BakePort port) {
+        @Override public void bake(BakePort port) {
             port.submit(p -> {
                 check(p == port && Side.current() == Side.SERVER, "文件子模块收到其他端口");
                 calls++;
@@ -140,8 +139,8 @@ public final class BakeQueueCheck {
             await(service.bake());
             Root root = (Root) server.storages().get(List.of("root_file")).get();
             Child child = (Child) server.storages().get(List.of("root_file", "child")).get();
-            check(root.checks == 3 && root.other == 3 && root.writes == 1 && child.calls == 3 && root.worker == worker,
-                    "遗漏或重复执行接口、注解、子项或生成函数");
+            check(root.checks == 3 && root.other == 0 && root.writes == 1 && child.calls == 3 && root.worker == worker,
+                    "接口或子项执行次数错误，或调用了未登记的普通方法");
             check(constructed.get() == 2 && root.init == 1,
                     "有效成品重复生成，或未复用实例");
 

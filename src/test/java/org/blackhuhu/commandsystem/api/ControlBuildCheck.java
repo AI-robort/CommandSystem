@@ -442,7 +442,8 @@ public final class ControlBuildCheck {
         read(otherSection);
         read(peerSection);
         var fallback = issue(PAIR, "gui");
-        check(text(read(fallback), "content").equals("paired resource"), "同源等价版本未补全缺失的整个分区");
+        check(read(fallback).values().isEmpty() && assets.reads("pair:control_pack/demo/feature.note") == 0,
+                "custom 缺分区时读取了内置包");
         check(disk.snapshot().equals(initialReads), "各账号的读取重复打开了清单");
         local(custom, "pair_demo/build.json", pairedLocal.strip().replace("\"client\":", "\"server\":{},\"client\":"));
         waitDirty(fallback);
@@ -450,7 +451,7 @@ public final class ControlBuildCheck {
         query(directory, "list", null);
         check(!dirty(section) && !dirty(web) && !dirty(note) && !dirty(peerSection)
                 && !dirty(otherWeb) && !dirty(otherSection) && !dirty(empty), "清单变更污染了同 UUID 不同 id 的包或空账号");
-        error(fallback, "FEATURE_NOT_FOUND");
+        check(read(fallback).values().isEmpty(), "custom 缺少功能键时应返回空对象");
         var expectedReads = new java.util.HashMap<>(initialReads);
         expectedReads.merge(custom.resolve("pair_demo/build.json"), 1, Integer::sum);
         check(disk.snapshot().equals(expectedReads), "仅修改一个分区时重读了其他清单");
@@ -474,6 +475,17 @@ public final class ControlBuildCheck {
         error(issue(ALPHA, "cross"), "INVALID_PATH");
         error(issue(ALPHA, "nested"), "INVALID_PATH");
         error(issue(ALPHA, "link"), "INVALID_PATH");
+        var missing = issue(ALPHA, "missing");
+        check(read(missing).values().isEmpty() && !dirty(missing) && Files.notExists(local.resolve("absent.json")),
+                "custom 文件缺失时没有保持空结果");
+        local(local, "absent.json", MAIN.formatted("restored").replace("pages/main.html", "other/pages/main.html"));
+        waitDirty(missing);
+        page(missing, "restored");
+        var unknown = issue(ALPHA, "no_reader");
+        check(read(unknown).values().isEmpty(), "未注册后缀的缺失文件应返回空数据");
+        local(local, "unknown.missing", "no codec");
+        waitDirty(unknown);
+        error(unknown, "NO_READER");
         local(local, "other/style.css", "text { color: orange; }");
         waitDirty(web);
         check(!dirty(section) && !dirty(note), "普通文件修改污染清单和其他功能");

@@ -128,7 +128,7 @@ final class FileWebScenario {
         write("one.json", "{\"import\":{\"counter\":\"value.webprobe\",\"alias\":\"./value.webprobe\"}}");
         write("two.json", "{\"import\":\"value.webprobe\"}");
         write("value.webprobe", "v1");
-        for (var path : new Object[]{"../secret.lua", "", "cache/private.lua", "custom/private.lua",
+        for (var path : new Object[]{"../secret.lua", "", "cache/private.lua", "custom/private.lua", "builtin/private.lua",
                 "C:/secret.lua", "/main.lua", "resource:bad:../cross.json", 7L}) {
             check(issue.apply("file_web", request(path)).getBridges().isEmpty(), "签发非法路径 " + path);
         }

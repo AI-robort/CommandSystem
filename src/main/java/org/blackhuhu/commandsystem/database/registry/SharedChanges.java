@@ -2,11 +2,15 @@ package org.blackhuhu.commandsystem.database.registry;
 
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
+import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.storage.StorageChanges;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
+import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.backend.bake.BakeBackendImpl;
+import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.io.IOException;
@@ -14,6 +18,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -61,6 +66,16 @@ public final class SharedChanges implements StorageChanges {
     private void fileChanged() {
         var mark = files;
         if (mark != null && mark.markClean()) markDirty();
+    }
+
+    @Override public CompletionStage<DataObject> readBaked(Path product, BakeFunction generate,
+                                                           DataFileReader.Reader read, DirtyMarkTransfer dirty) {
+        if (files == null) return IssuedHandle.failure("UNAVAILABLE");
+        try {
+            return BackendRegistryImpl.baking(registry).readBaked(product, generate, read, dirty);
+        } catch (IllegalStateException stopped) {
+            return IssuedHandle.failure("UNAVAILABLE");
+        }
     }
 
     @Override public void watchBake(BakePort port, Path source, Path product, BakeFunction generate, Path... dependencies) {

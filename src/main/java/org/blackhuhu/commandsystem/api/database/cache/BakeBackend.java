@@ -24,10 +24,10 @@ public interface BakeBackend extends BackendMethod, BakePort, CommandFunction {
     String COMMAND_TEMPLATE = KEY + " {file}";
 
     /**
-     * 文件变化和动态补取共用的定向指令入口。
+     * 文件变化和动态生成共用的定向指令入口。
      * {@code input.file} 是文件描述，{@code request} 接受逻辑文件引用或非空的引用列表。
      * 列表形式只传 {@code request}。整批校验后合并重复入口，等待所有入口结束再返回。
-     * 动态快照由本端在原授权下取得。指令不传 Java 函数、账号或任意磁盘写入路径。
+     * 指令只匹配已登记的烘焙入口，不下载输入文件，不传 Java 函数、账号或任意磁盘写入路径。
      *
      * @param frame 本次指令帧，沿用原调用身份校验文件访问权限
      * @param input 指令模板绑定后的参数

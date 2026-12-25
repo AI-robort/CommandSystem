@@ -12,7 +12,6 @@ import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.ConfigWriter;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.RegisterFileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.Module;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileModule;
@@ -83,8 +82,8 @@ public final class ModuleChildrenCheck {
 
     static class Annotated extends Both {
         @Override @RegisterDefaultFile public void create(ConfigWriter input) { super.create(input); }
-        @Override @Bake public void bake(BakePort input) { super.bake(input); }
-        @Bake void separate(BakePort input) { throw new AssertionError("其他入口不应随接口调用执行"); }
+        @Override public void bake(BakePort input) { super.bake(input); }
+        void separate(BakePort input) { throw new AssertionError("其他入口不应随接口调用执行"); }
     }
 
     @Version("1") @RegisterFileModule("defaults")
@@ -99,7 +98,7 @@ public final class ModuleChildrenCheck {
 
     @Version("1") @RegisterFileModule("plain")
     static class Plain extends Child {
-        @Bake void bake(BakePort input) { throw new AssertionError("只标注方法不代表实现了接口"); }
+        void bake(BakePort input) { throw new AssertionError("同名方法不代表实现了接口"); }
     }
 
     @Version("1") @RegisterDatabase("root_file/both")
@@ -168,7 +167,7 @@ public final class ModuleChildrenCheck {
                 "未识别继承接口或手动注册顺序错误");
         var annotated = registry.storages().get(List.of("root_file", "annotated"));
         check(annotated.defaultFiles().keySet().equals(Set.of("create"))
-                && annotated.bakes().keySet().equals(Set.of("bake", "separate")), "重复登记或遗漏独立的注解方法");
+                && annotated.bakes().keySet().equals(Set.of("bake")), "接口方法重复登记或误登记普通方法");
         var inherited = registry.storages().get(List.of("root_file", "inherited"));
         check(inherited.defaultFiles().containsKey("create") && inherited.bakes().containsKey("bake"),
                 "继承入口未登记");

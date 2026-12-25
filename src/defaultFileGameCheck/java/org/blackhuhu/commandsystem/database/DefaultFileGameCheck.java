@@ -44,8 +44,8 @@ public final class DefaultFileGameCheck {
     private static final boolean CLIENT = FMLEnvironment.dist == Dist.CLIENT;
     private static final Path ROOT = FMLPaths.CONFIGDIR.get().resolve("command_system");
     private static final Path REPORT = Path.of("default-files-check.txt");
-    private static final Path PAGE = ROOT.resolve("custom/commandsystem_starter/ui/pages/main.html");
-    private static final Path MISSING = ROOT.resolve("custom/commandsystem_starter/definitions/tech.json");
+    private static final Path PAGE = ROOT.resolve("builtin/commandsystem_starter/ui/pages/main.html");
+    private static final Path MISSING = ROOT.resolve("builtin/commandsystem_starter/definitions/tech.json");
     private static ModConfigSpec spec;
     private static volatile int logins;
     private static volatile boolean verified;
@@ -97,6 +97,7 @@ public final class DefaultFileGameCheck {
         check(Files.notExists(ROOT.resolve("build.json")), "资源根清单不应写入配置目录");
         check(Files.isRegularFile(ROOT.resolve("custom_gui_setting/gui.json")) == CLIENT, "选择页复制错误");
         check(Files.isRegularFile(PAGE) && Files.size(MISSING) > 0, "默认控制包不完整");
+        check(Files.notExists(ROOT.resolve("custom/commandsystem_starter")), "默认控制包污染了 custom");
     }
 
     private static void save() throws IOException {

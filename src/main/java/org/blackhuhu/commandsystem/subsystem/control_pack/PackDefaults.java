@@ -10,12 +10,11 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 
-/** 在写入头有效期间完成资源发现和补缺。传给索引的只有清单快照和目录名。 */
+/** 内置包从资源清单登记，磁盘导出目录永远不参与扫描。custom 只登记用户已有的目录。 */
 record PackDefaults(List<PackBuild> bundled, List<String> folders) {
     private static final System.Logger LOG = System.getLogger(PackDefaults.class.getName());
 
     static PackDefaults prepare(ConfigWriter writer, BuildReaderImpl.Sources sources) {
-        String directory = build.CONTROL_PACK.directory();
         var handled = new HashSet<String>();
         var candidates = new ArrayList<PackBuild>();
         writer.manifests(ControlPack.KEY).forEach((id, data) -> {
@@ -28,17 +27,13 @@ record PackDefaults(List<PackBuild> bundled, List<String> folders) {
                 if (!handled.add(name)) {
                     LOG.log(System.Logger.Level.WARNING, "副本目录重名，保留独立资源候选 " + id);
                 } else if (copy) {
-                    writer.build(directory + "/" + name, id);
+                    writer.build(build.BUILTIN.directory() + "/" + name, id);
                 }
             } catch (RuntimeException error) {
                 LOG.log(System.Logger.Level.WARNING, "跳过控制包清单 " + id + "，" + error.getMessage());
             }
         });
-        // 包括手工安装的包和关闭复制之前已存在的副本。关闭复制不能令旧副本退出选版。
-        var local = writer.localFolders(directory);
-        for (String name : local)
-            if (!handled.contains(name)) writer.build(directory + "/" + name, null);
-        return new PackDefaults(List.copyOf(candidates), List.copyOf(local));
+        return new PackDefaults(List.copyOf(candidates), List.copyOf(writer.localFolders(build.CONTROL_PACK.directory())));
     }
 
     static String folder(ResourceLocation id) {

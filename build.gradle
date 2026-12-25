@@ -80,6 +80,7 @@ def previousCheck = moduleHandleCheck
     gestureCheck: 'api.GestureCheck',
     bakeQueueCheck: 'api.BakeQueueCheck',
     bakeCommandCheck: 'api.BakeCommandCheck',
+    bakedReadCheck: 'api.BakedReadCheck',
     accountBridgeCheck: 'api.AccountBridgeCheck',
     databaseChannelCheck: 'api.DatabaseChannelCheck',
     accountLifecycleCheck: 'api.AccountLifecycleCheck',

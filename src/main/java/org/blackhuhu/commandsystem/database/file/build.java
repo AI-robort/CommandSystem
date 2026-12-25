@@ -8,7 +8,10 @@ import java.nio.file.Path;
 @ApiStatus.Internal
 public enum build {
     ROOT("command_system"),
+    /** 用户自己的控制包，只从该目录读取。 */
     CONTROL_PACK("custom"),
+    /** 内置控制包导出的参考文件，不参与选版和运行时读取。 */
+    BUILTIN("builtin"),
     /** 客户端界面清单、页面与样式的目录。 */
     GUI_SETTING(GuiSettingFiles.KEY),
     /** 两端静态烘焙共用的固定目录，不附加逻辑端或账号目录。 */

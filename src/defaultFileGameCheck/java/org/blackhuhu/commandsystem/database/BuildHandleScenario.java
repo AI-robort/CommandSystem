@@ -23,7 +23,7 @@ final class BuildHandleScenario {
     private static final Path ROOT = Path.of("config/command_system");
     private final BiFunction<String, DataObject, DataHandle> issue;
     private final boolean client;
-    private final DataHandle root, result, lua;
+    private final DataHandle root, result, lua, summary;
     private final FileWebScenario web;
     private final BuildKeyScenario keys;
     private final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
@@ -38,6 +38,8 @@ final class BuildHandleScenario {
         root = file("command_system", "build.json");
         result = issue.apply("test:build-result", null);
         lua = file("command_system", "shared/test.lua");
+        summary = issue.apply("test:summary", null);
+        check(ok(summary), "没有签发成品读取句柄");
         check(ok(result), "没有签发默认文件和烘焙结果句柄");
     }
 
@@ -134,6 +136,14 @@ final class BuildHandleScenario {
         });
     }
 
+    private CompletionStage<Void> summary(String expected, long writes) {
+        return summary.get("read", null).thenAccept(answer -> {
+            check(text(answer, "content").equals(expected)
+                    && answer.get("writes").orElseThrow().toJava(Long.class) == writes, "成品内容或生成次数错误");
+            check(!dirty(summary) && !dirty(result), "读取成品污染了本次结果或同一存储中的其他桥");
+        });
+    }
+
     boolean tick() throws IOException {
         check(System.nanoTime() < deadline, "文件句柄验证超时 " + phase);
         if (!web.tick() || !keys.tick()) return false;
@@ -145,13 +155,17 @@ final class BuildHandleScenario {
         switch (phase) {
             case 0 -> {
                 for (var path : new Object[]{123, "", "../other.json", "C:/other.json", "/other.json", "x\\other.json",
-                        "cache/secret.json", "custom/secret.json", "BUILD.JSON", "build.json/x"}) {
+                        "cache/secret.json", "custom/secret.json", "builtin/secret.json", "BUILD.JSON", "build.json/x"}) {
                     check(!ok(issue.apply("command_system", request(path))), "错误路径被授权 " + path);
                 }
                 check(!ok(issue.apply("resource", request("commandsystem:../private.json"))), "越界资源被授权");
                 work = readFiles(false).thenCompose(nothing -> lua.get("read", null))
-                        .thenAccept(data -> check(text(data, "content").equals("return 'before'") && !dirty(lua),
-                                "Lua 原文初次读取失败")).toCompletableFuture();
+                        .thenAccept(data -> {
+                            check(text(data, "content").equals("return 'before'") && !dirty(lua), "Lua 原文初次读取失败");
+                            check(Files.notExists(ROOT.resolve("cache").resolve(client ? "client" : "server").resolve("summary.txt")),
+                                    "普通读取或启动扫描触发了未登记的生成函数");
+                        }).thenCompose(nothing -> summary("RETURN 'BEFORE'", 1))
+                        .thenCompose(nothing -> summary("RETURN 'BEFORE'", 1)).toCompletableFuture();
                 phase = 1;
             }
             case 1, 5 -> {
@@ -168,9 +182,10 @@ final class BuildHandleScenario {
                 phase = 3;
             }
             case 3 -> {
-                if (!dirty(lua)) return false;
+                if (!dirty(lua) || !dirty(summary)) return false;
                 work = lua.get("read", null).thenAccept(data ->
                         check(text(data, "content").equals("return 'after'") && !dirty(lua), "Lua 修改或置净失败"))
+                        .thenCompose(nothing -> summary("RETURN 'AFTER'", 2))
                         .toCompletableFuture();
                 phase = 4;
             }

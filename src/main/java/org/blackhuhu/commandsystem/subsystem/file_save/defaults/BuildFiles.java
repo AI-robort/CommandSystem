@@ -53,7 +53,8 @@ public final class BuildFiles {
         if (!relativeFile(name)) return false;
         int slash = name.indexOf('/');
         String first = slash == -1 ? name : name.substring(0, slash);
-        return !reserved(first) && !first.equalsIgnoreCase(build.CONTROL_PACK.directory());
+        return !reserved(first) && !first.equalsIgnoreCase(build.CONTROL_PACK.directory())
+                && !first.equalsIgnoreCase(build.BUILTIN.directory());
     }
 
     /** 缺失时也返回可监听的路径，已存在的各层均要通过与写入相同的检查。 */

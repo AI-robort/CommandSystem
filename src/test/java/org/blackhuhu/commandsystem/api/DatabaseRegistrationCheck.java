@@ -14,7 +14,6 @@ import org.blackhuhu.commandsystem.api.subsystem.file_save.RegisterFileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileModule;
@@ -60,14 +59,14 @@ public final class DatabaseRegistrationCheck {
 
     static class Base implements DataStorage {
         @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
-        @Bake void inherited(BakePort value) { throw new AssertionError("不登记继承方法"); }
+        @RegisterDefaultFile void inherited(ConfigWriter value) { throw new AssertionError("不登记继承方法"); }
     }
 
     @Version("1.9") @RegisterDatabase("store")
-    static class Losing { @Bake static int bad() { return -1; } }
+    static class Losing { @RegisterDefaultFile static int bad() { return -1; } }
 
     @Version("1.10") @RegisterDatabase("store")
-    static final class Store extends Base {
+    static final class Store extends Base implements BakeFunction {
         static { loaded.incrementAndGet(); }
         private FileRegistry files;
         private Store() { created.incrementAndGet(); }
@@ -81,13 +80,13 @@ public final class DatabaseRegistrationCheck {
         }
         @Override public void saveOnRelease() { released.incrementAndGet(); }
 
-        @Bake private void preview(BakePort value) {
+        @Override public void bake(BakePort value) {
             check(port == value && files != null, "烘焙端口或初始化错误");
             receivers.add(this);
             value.submit(p -> check(p == port, "生成函数收到其他端口"));
         }
 
-        @Bake void other(BakePort value) { throw new AssertionError("不会自动调用其他烘焙"); }
+        void other(BakePort value) { throw new AssertionError("不能调用未登记的方法"); }
 
         @RegisterDefaultFile void build(ConfigWriter value) {
             check(writer == value && files != null, "默认文件写入头不符");
@@ -246,7 +245,7 @@ public final class DatabaseRegistrationCheck {
             expectFailure(() -> serverManager.get("store").toCompletableFuture().join());
             expectFailure(storage::get);
             expectFailure(() -> storage.bridges().get("read").call(first, request, null).toCompletableFuture().join());
-            expectFailure(() -> storage.bakes().get("preview").bake(port));
+            expectFailure(() -> storage.bakes().get("bake").bake(port));
             expectFailure(() -> storage.defaultFiles().get("build").create(writer));
             check(released.get() == 1 && ClientManager.getInstance().getRegistry() == client, "关服误释放客户端");
             ServerAccountManager.Lifecycle.start();
@@ -275,7 +274,7 @@ public final class DatabaseRegistrationCheck {
                 "不同端没有独立选版");
         var store = server.storages().get(List.of("store"));
         check(store.type() == Store.class && !server.storages().containsKey(List.of("unversioned")), "版本过滤失败");
-        check(store.bakes().keySet().equals(Set.of("preview", "other"))
+        check(store.bakes().keySet().equals(Set.of("bake"))
                 && store.defaultFiles().keySet().equals(Set.of("build", "another"))
                 && store.bridges().keySet().equals(Set.of("read", "watch")), "下属方法丢失或登记了继承方法");
         check(!store.bridges().get("read").needsDirtyMark() && store.bridges().get("watch").needsDirtyMark(),
@@ -310,7 +309,7 @@ public final class DatabaseRegistrationCheck {
                         throw new AssertionError(e);
                     }
                     switch (branch) {
-                        case 0 -> entry.bakes().get("preview").bake(port);
+                        case 0 -> entry.bakes().get("bake").bake(port);
                         case 1 -> entry.defaultFiles().get("build").create(writer);
                         case 2 -> check(entry.bridges().get("read").call(first, request, null)
                                 .toCompletableFuture().join() == request, "普通桥丢失返回值");
@@ -408,7 +407,7 @@ public final class DatabaseRegistrationCheck {
     }
 
     @Version("1") @RegisterDatabase("bad")
-    static class BadBake extends Base { @Bake static void bake(BakePort port) {} }
+    static class StaticFile extends Base { @RegisterDefaultFile static void build(ConfigWriter writer) {} }
 
     @Version("1") @RegisterDatabase("bad")
     static class BadFile extends Base { @RegisterDefaultFile boolean create(ConfigWriter writer) { return false; } }
@@ -430,7 +429,7 @@ public final class DatabaseRegistrationCheck {
     }
 
     @Version("1") @RegisterDatabase("bad")
-    static class TwoRoles extends Base { @Bake @RegisterDefaultFile void mixed(BakePort port) {} }
+    static class TwoRoles extends Base { @RegisterDataBridge @RegisterDefaultFile void mixed(ConfigWriter writer) {} }
 
     @Version("1") @RegisterDataHandle("bad")
     static class BadHandle { DataHandle getHandle(DataTable t, DataObject data) { return null; } }
@@ -439,7 +438,7 @@ public final class DatabaseRegistrationCheck {
     static class NoConstructor extends Base { NoConstructor(int ignored) {} }
 
     @Version("1") @RegisterDatabase("bad")
-    static class WrongPort extends Base { @Bake void bake(Side side) {} }
+    static class WrongWriter extends Base { @RegisterDefaultFile void build(Side side) {} }
 
     @Version("1") @RegisterDatabase("bad")
     static class Synchronous extends Base {
@@ -447,9 +446,9 @@ public final class DatabaseRegistrationCheck {
     }
 
     private static void invalidDeclarations() throws Exception {
-        for (Class<?> type : List.of(BadBake.class, BadFile.class, BadBridge.class, BadOrder.class,
+        for (Class<?> type : List.of(StaticFile.class, BadFile.class, BadBridge.class, BadOrder.class,
                 Duplicate.class, TwoRoles.class, BadHandle.class, Losing.class, NoConstructor.class,
-                WrongPort.class, Synchronous.class)) {
+                WrongWriter.class, Synchronous.class)) {
             var rules = RegistryScan.rules();
             RegistryScan.scan(VersionRegistrationCheck.read(type), Dist.CLIENT, "bad", rules);
             var problem = expectFailure(() -> RegistryScan.registerMembers(rules, Dist.CLIENT));

@@ -3,8 +3,6 @@ package org.blackhuhu.commandsystem.dashboard;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import org.blackhuhu.commandsystem.api.gui_vm.GuiVM;
-import org.blackhuhu.commandsystem.api.subsystem.html.file.FileRoot;
-import org.blackhuhu.commandsystem.api.subsystem.lua.LuaFile;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
@@ -34,9 +32,12 @@ final class SelectorScenario {
     private HtmlRef page;
     private GuiVM gui;
     private DataHandle directory, mirror;
-    private CompletableFuture<DataObject> details, current;
+    private CompletableFuture<DataObject> details, current, builtin;
 
     static void install() throws IOException {
+        var exported = Path.of("config/command_system/builtin/commandsystem_starter/ui/main.json");
+        check(Files.isRegularFile(exported) && Files.notExists(CUSTOM.resolve("commandsystem_starter")), "内置包导出目录错误");
+        Files.writeString(exported, "{\"title\":\"edited disk copy\"}");
         for (int i = 1; i <= EXTRA; i++) write(i, false);
         Files.writeString(manifest(3).resolveSibling("private.lua"), "return 3");
         Files.writeString(manifest(3).resolveSibling("ui.json"),
@@ -220,9 +221,16 @@ final class SelectorScenario {
                 check(directory.getBridges().get("current").getDirtyMark().getAsBoolean(), "建号未撤销旧远端句柄");
                 current = mirror.get("read", null).toCompletableFuture();
                 details = directory.get("current", null).toCompletableFuture();
+                builtin = ClientManager.getInstance().call("get_control_build",
+                        new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("key", "gui")))
+                        .get("read", null).toCompletableFuture();
             }
             case 16 -> {
-                if (!current.isDone() || !details.isDone()) return false;
+                if (!current.isDone() || !details.isDone() || !builtin.isDone()) return false;
+                var view = builtin.join().get("root").orElseThrow().toJava(FileWebImport.class);
+                check("初始控制包".equals(view.data().get("title").orElseThrow().toJava(String.class))
+                        && view.getNickname("main").isPresent(), "builtin 读取了被改动的磁盘副本");
+                log("Built-in pack: edited disk export ignored, GUI graph loaded from game resources");
                 check("ui/main.json".equals(current.join().get("gui").orElseThrow().toJava(String.class))
                         && current.join().get("tech_pack").isEmpty(), "本地 player 未使用 starter 客户端分区");
                 check("REAPPLY".equals(details.join().get("errorCode").orElseThrow().toJava(String.class)), "旧远端句柄复活");
@@ -253,8 +261,8 @@ final class SelectorScenario {
             }
             case 20 -> {
                 if (!current.isDone()) return false;
-                verifyRemote(current.join());
-                log("Remote pack: missing local HTML caused a complete server resource graph to be baked");
+                verifyCustom(current.join());
+                log("Custom pack: missing import returned empty, no automatic download or bake");
                 return true;
             }
             default -> throw new AssertionError(step);
@@ -264,15 +272,9 @@ final class SelectorScenario {
         return false;
     }
 
-    static void verifyRemote(DataObject result) {
-        if (result.get("errorCode").isPresent()) throw new AssertionError("Remote pack failed " +
-                result.get("errorCode").orElseThrow().toJava(String.class));
-        var root = result.get("root").orElseThrow().toJava(FileWebImport.class);
-        check("server-ui".equals(root.data().get("title").orElseThrow().toJava(String.class)), "远端混入客户端入口");
-        var page = root.getNickname("main").orElseThrow();
-        var lua = (LuaFile) page.getNickname("script").orElseThrow();
-        check(page instanceof FileRoot
-                && page.children().stream().anyMatch(child -> child.path().endsWith("view.css"))
-                && lua.getLuaImports().get("helpers").getLuaSource().contains("remote"), "远端文件网缺少依赖");
+    static void verifyCustom(DataObject result) {
+        check(result.values().isEmpty(), "本地包缺少依赖时应返回空数据");
+        check(Files.notExists(manifest(3).resolveSibling("absent.html")), "擅自补齐了玩家控制包");
+        check(Files.notExists(Path.of("config/command_system/cache")), "控制包读取触发了烘焙");
     }
 }

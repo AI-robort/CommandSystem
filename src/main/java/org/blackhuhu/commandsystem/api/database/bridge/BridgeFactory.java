@@ -51,7 +51,7 @@ public interface BridgeFactory<T extends DataStorage> {
     /** 在目标实例就绪后才能确定文件路径时，借用本次签发的脏标记登记本端文件监听。 */
     PermissionBridge watch(Read<T, DirtyMarkTransfer> read, BooleanSupplier allowed);
 
-    /** 由签发时确定的业务键区分动态文件快照。与 @Bake 配合，依赖变化后重新定位。 */
+    /** 由签发时确定的业务键区分动态文件快照，依赖变化后重新定位。 */
     PermissionBridge snapshot(String variant, Read<T, DirtyMarkTransfer> read,
                               BooleanSupplier allowed);
 

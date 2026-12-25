@@ -28,7 +28,7 @@ import java.util.concurrent.CompletionStage;
 @Version("1") @RegisterDatabase("watched_bake")
 public final class WatchedModel implements DataStorage, BakeFunction {
     private final Path source = Path.of("bake-input.txt").toAbsolutePath();
-    private final Path product = build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve("watched/model.txt");
+    private final Path product = build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve("server/model.txt");
     private StorageChanges changes;
     private long generated;
     private volatile long checks, writes;

@@ -155,7 +155,7 @@ public final class DefaultFileCheck {
         var server = ServerAccountManager.getInstance().getRegistry();
         var assets = new Assets();
         String manifest = """
-                {"directories":["empty","../escape","cache/bad","custom/bad","alias/escape"],
+                {"directories":["empty","../escape","cache/bad","custom/bad","builtin/bad","alias/escape"],
                  "copy":{"ui/page.html":"resource:demo:page","ui/style.css":"resource:demo:style",
                          "build.json":"resource:demo:page",
                          "alias/leak":"resource:demo:page",
@@ -168,9 +168,12 @@ public final class DefaultFileCheck {
         assets.put("demo:extra/build.json", "{\"directories\":[\"extra\"]}");
         String pack = """
                 {"packinfo":{"id":"demo:sample","version":"1.0","uuid":"1739b289-85c6-45b7-9c67-b2b047924cf6"},
-                 "copy":{"page.html":"resource:demo:page","../leak":"resource:demo:page"}}
+                 "copy":{"leak.html":"resource:demo:page","../leak":"resource:demo:page"}}
                 """;
         assets.put(PACK, pack);
+        assets.put("demo:control_pack/sample/ui/page.html", "内置页面\r\n");
+        assets.put("demo:control_pack/sample/nested/build.json", pack.replace("\"copy\":", "\"copyToLocal\":false,\"copy\":"));
+        assets.put("demo:control_pack/sample/nested/secret.txt", "nested");
         assets.put("other:control_pack/sample/build.json", pack.replace("\"copy\":", "\"copyToLocal\":false,\"copy\":"));
         assets.items.put(ResourceLocation.parse("demo:broken"), new Resource(null, () -> new InputStream() {
             int n;
@@ -182,6 +185,10 @@ public final class DefaultFileCheck {
 
         Path root = config.resolve("command_system");
         linkOutside(Files.createDirectories(root));
+        var custom = Files.createDirectories(root.resolve("custom/demo_sample"));
+        Files.writeString(custom.resolve("build.json"), pack);
+        Files.writeString(custom.resolve("page.html"), "manual");
+        var builtin = root.resolve("builtin/demo_sample");
         DefaultFiles.prepare(server, Side.SERVER, config, files, assets);
         var parent = (Parent) server.storages().get(List.of("root_file")).get();
         var child = (Winner) server.storages().get(List.of("root_file", "child")).get();
@@ -192,8 +199,13 @@ public final class DefaultFileCheck {
         check(Files.notExists(root.resolve("build.json")) && Files.isDirectory(root.resolve("empty"))
                 && Files.isDirectory(root.resolve("settings/extra")) && Files.isDirectory(root.resolve("second/extra"))
                 && assets.reads("demo:extra/build.json") == 1, "根模板或其他模块的清单未生效，或重复读取同一模板");
-        check(Files.readString(root.resolve("custom/demo_sample/page.html")).equals("页面\r\n")
-                && !Files.exists(root.resolve("custom/other_sample")) && assets.reads(PACK) == 1, "控制包复制或清单复用错误");
+        check(Files.readString(builtin.resolve("ui/page.html")).equals("内置页面\r\n")
+                && Files.readString(builtin.resolve("build.json")).equals(pack) && assets.reads(PACK) == 1
+                && !Files.exists(builtin.resolve("leak.html")) && !Files.exists(builtin.resolve("nested"))
+                && !Files.exists(root.resolve("builtin/other_sample")) && !Files.exists(root.resolve("builtin/bad")),
+                "内置包未按目录独立导出或执行了旧 copy");
+        check(Files.readString(custom.resolve("page.html")).equals("manual") && !Files.exists(custom.resolve("leak.html"))
+                && !Files.exists(custom.resolve("ui")), "custom 执行了旧 copy 或被自动补文件");
         check(!Files.exists(config.resolve("leak")) && !Files.exists(config.resolve("escape"))
                 && !Files.exists(config.resolve("outside/escape")) && !Files.exists(config.resolve("outside/leak"))
                 && !Files.exists(root.resolve("cache")) && !Files.exists(root.resolve("custom/bad"))
@@ -207,6 +219,8 @@ public final class DefaultFileCheck {
         check(Files.readString(page).equals("页面\r\n"), "原始字节改变");
         Files.writeString(page, "edited");
         Files.delete(style);
+        Files.writeString(builtin.resolve("build.json"), "{");
+        Files.delete(builtin.resolve("ui/page.html"));
         assets.put("demo:broken", "recovered");
         String local = "{\"directories\":[\"ignored\"]}";
         Files.writeString(root.resolve("build.json"), local);
@@ -216,7 +230,10 @@ public final class DefaultFileCheck {
                 && Files.readString(root.resolve("broken")).equals("recovered") && Files.isDirectory(root.resolve("moved"))
                 && Files.notExists(root.resolve("ignored")) && Files.readString(root.resolve("build.json")).equals(local),
                 "重载应只使用资源根清单，保留旧文件和已编辑内容");
-        check(assets.reads(ROOT) == 1 && assets.reads("demo:page") == 2 && child.calls == 2
+        check(Files.readString(builtin.resolve("build.json")).equals("{")
+                && Files.readString(builtin.resolve("ui/page.html")).equals("内置页面\r\n")
+                && Files.notExists(custom.resolve("leak.html")), "磁盘副本影响内置包导出");
+        check(assets.reads(ROOT) == 1 && assets.reads("demo:page") == 1 && child.calls == 2
                 && child.initialized == 1 && parent.calls == 2 && inherited.calls == 2, "重复打开已有目标或未复用实例");
 
         server.registerStorage("failure", Failure.class);

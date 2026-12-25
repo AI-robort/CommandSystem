@@ -11,7 +11,6 @@ import org.blackhuhu.commandsystem.api.database.table.DataNode;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.ClientManager;
@@ -57,13 +56,12 @@ public final class DirtyDataCheck {
 
     @Version("1") @RegisterDatabase("model")
     public static class Model extends Base implements BakeFunction {
-        final AtomicInteger checks = new AtomicInteger(), other = new AtomicInteger();
+        final AtomicInteger checks = new AtomicInteger();
         @Override public void bake(BakePort port) {
             checks.incrementAndGet();
             changes.watchBake(port, source, output, this::generate, useAlternate ? nextDependency : dependency);
         }
 
-        @Bake void unrelated(BakePort port) { other.incrementAndGet(); }
 
         private void generate(BakePort port) {
             int n = writes.incrementAndGet();
@@ -102,7 +100,7 @@ public final class DirtyDataCheck {
         dependency = Files.writeString(config.resolve("dependency.txt"), "1");
         nextDependency = Files.writeString(config.resolve("alternate.txt"), "2");
         catalog = Files.writeString(config.resolve("catalog.txt"), "0");
-        output = build.BAKE.resolve(config).resolve("nested/result.txt");
+        output = build.BAKE.resolve(config).resolve("result.txt");
         var rules = RegistryScan.rules();
         RegistryScan.scan(VersionRegistrationCheck.read(Model.class, Catalog.class, BakeBackendImpl.class), Dist.CLIENT, "dirty", rules);
         RegistryScan.registerMembers(rules, Dist.CLIENT);
@@ -119,8 +117,8 @@ public final class DirtyDataCheck {
                 server.createAccount(bob);
                 var a = server.getDataTable(server.getAccountUuid(alice));
                 var b = server.getDataTable(server.getAccountUuid(bob));
-                dynamic(world, a, b);
-                watch(a, b);
+                var index = dynamic(world, a, b);
+                watch(a, b, index);
                 chain();
                 sharedProduct(a);
             } finally {
@@ -140,7 +138,7 @@ public final class DirtyDataCheck {
                 CompletableFuture.completedFuture(number(1)), () -> true);
     }
 
-    private static void dynamic(WorldAccounts world, DataTable a, DataTable b) throws Exception {
+    private static Catalog dynamic(WorldAccounts world, DataTable a, DataTable b) throws Exception {
         var one = reader(a, "model");
         var two = reader(b, "model");
         var local = reader(ClientManager.getInstance().getPlayerAccount(), "model");
@@ -193,13 +191,15 @@ public final class DirtyDataCheck {
         ServerAccountManager.Lifecycle.resourcesChanged();
         until(() -> dirty(separate) && index.checks.get() == 1, "资源重载未重查声明依赖的存储");
         check(model.checks.get() == 0 && !dirty(one) && !dirty(two), "资源重载影响无关存储");
+        return index;
     }
 
-    private static void watch(DataTable a, DataTable b) throws Exception {
+    private static void watch(DataTable a, DataTable b, Catalog index) throws Exception {
         var service = ServerAccountManager.getInstance().getBake();
         var model = (Model) await(a.getDataStorage("model"));
         await(service.bake());
         expectContent("A1-1");
+        int before = index.checks.get();
         stable(1);
         check(model.checks.get() == 1, "框架自己的文件事件触发了第二轮检查");
         var one = reader(a, "model");
@@ -220,7 +220,7 @@ public final class DirtyDataCheck {
         Files.writeString(dependency, "9");
         expectContent("B9-5");
         stable(5);
-        check(model.other.get() == 1, "文件变化导致同类所有烘焙入口被重跑");
+        check(index.checks.get() == before, "文件变化导致无关存储被重跑");
         clean(one, two);
         Files.delete(source);
         until(() -> dirty(one) && dirty(two), "原文件删除没有通知");

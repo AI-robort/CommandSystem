@@ -12,10 +12,5 @@
   },
   "server": {
     "tech_pack": "definitions/tech.json"
-  },
-  "copy": {
-    "ui/main.json": "resource:commandsystem:control_pack/starter/ui/main.json",
-    "ui/pages/main.html": "resource:commandsystem:control_pack/starter/ui/pages/main.html",
-    "definitions/tech.json": "resource:commandsystem:control_pack/starter/definitions/tech.json"
   }
 }

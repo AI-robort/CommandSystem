@@ -27,7 +27,8 @@ public interface ConfigWriter {
      * 只有 command_system 文件模块可传入空目录，按固定根清单中的本端配置补缺，不复制清单。
      * 普通模板只在缺失时复制，再按本地 build.json 补缺。
      * template 为 null 时仅处理已有本地清单。
-     * custom 下的直属包目录由 control_pack 准备。默认文件不能写入烘焙目录。
+     * builtin 下只有 control_pack 可按资源目录导出内置包，不读取导出清单。
+     * 默认文件不能写入 custom 控制包或烘焙目录。
      */
     void build(String directory, ResourceLocation template);
 }

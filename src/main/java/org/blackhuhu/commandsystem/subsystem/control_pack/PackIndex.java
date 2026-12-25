@@ -10,7 +10,6 @@ import org.blackhuhu.commandsystem.version.VersionManager;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -153,7 +152,6 @@ final class PackIndex {
             var entries = new LinkedHashMap<String, VersionManager.Entry<PackBuild>>();
             var versions = new VersionManager<>(side.directory() + "/control_pack", entries);
             var candidates = new LinkedHashMap<String, Local>();
-            var originals = new IdentityHashMap<PackBuild, PackBuild>();
             for (var name : defaults.folders()) {
                 var candidate = previous == null || previous.files != files ? null : previous.local.get(name);
                 if (candidate == null || candidate.dirty.isDirty()) candidate = new Local(files, name);
@@ -161,20 +159,11 @@ final class PackIndex {
                 if (candidate.pack != null) register(versions, "custom", candidate.pack);
             }
             local = Map.copyOf(candidates);
-            for (var resource : defaults.bundled()) {
-                var first = entries.get(resource.key());
-                if (first != null && first.declaration().source() instanceof LocalPackSource local
-                        && resource.source() instanceof ResourcePackSource original
-                        && local.folder.equals(original.copyFolder())
-                        && versions.compare(first.implementationVersion(), resource.version()) == 0) {
-                    // 单人游戏两端可能共用只有一端分区的副本。只允许对应的原包补齐整个缺失分区。
-                    originals.putIfAbsent(first.declaration(), resource);
-                } else register(versions, "resource", resource);
-            }
+            // 选版以完整控制包为单位。即使目录名、身份和版本一致，也不拼接另一来源的分区。
+            for (var resource : defaults.bundled()) register(versions, "builtin", resource);
             var selected = new LinkedHashMap<String, Choice>();
             entries.forEach((key, entry) -> {
-                var winner = entry.declaration();
-                var pack = winner.section(side) != null ? winner : originals.getOrDefault(winner, winner);
+                var pack = entry.declaration();
                 var old = previous == null ? null : previous.get(key);
                 selected.put(key, old != null && sameSource(previous, old.pack, pack) ? old : new Choice(pack));
             });

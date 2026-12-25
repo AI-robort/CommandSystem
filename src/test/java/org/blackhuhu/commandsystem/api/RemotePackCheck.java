@@ -74,7 +74,7 @@ public final class RemotePackCheck {
         this.host = host;
         remote = build.CONTROL_PACK.resolve(host).resolve("host");
         local = build.CONTROL_PACK.resolve(config).resolve("local");
-        cache = build.BAKE.resolve(config).resolve("client/remote");
+        cache = build.BAKE.resolve(config);
         assets.put("commandsystem:defaults/build.json", "{\"server\":{},\"client\":{}}");
     }
 
@@ -214,12 +214,13 @@ public final class RemotePackCheck {
         check(code.getLuaImports().get("common").getLuaSource().contains("37"), "lua graph incomplete");
         check(html.children().stream().anyMatch(child -> child.path().endsWith("style.css")
                 && text(child.children().getFirst().data(), "content").contains("server")), "css graph incomplete");
-        check(!dirty(gui) && !dirty(other), "freshly baked handles dirty");
-        Path baked = cache.resolve(text(header, "cache") + ".bake");
-        check(Files.isRegularFile(baked) && !Files.exists(local), "missing product or modified local pack");
+        check(!dirty(gui) && !dirty(other), "freshly loaded handles dirty");
+        check(!Files.exists(cache) && !Files.exists(local), "remote read wrote a product or a local pack");
+        count = requests;
+        root(read(other), "server");
+        check(requests == count, "repeated read did not reuse the live in-memory graph");
         var plain = feature("plain");
         check("title server".equals(text(read(plain), "content")), "plain reply failed");
-        var date = Files.getLastModifiedTime(baked);
         disconnect();
         try { first.data(); throw new AssertionError("old node not revoked"); }
         catch (IllegalStateException expected) { }
@@ -227,29 +228,26 @@ public final class RemotePackCheck {
         before = transferred;
         gui = feature("gui");
         root(read(gui), "server");
-        check(transferred - before < 5000 && Files.getLastModifiedTime(baked).equals(date), "cache hit retransmitted bytes");
+        check(transferred - before > 72000 && !Files.exists(cache), "reconnect reused a previous session or persisted inputs");
         var active = gui;
         var separate = feature("plain");
         check("title server".equals(text(read(separate), "content")), "plain cache failed");
         var system = new CallIdentity.SystemIdentity() {};
-        error(await(ServerBackend.getInstance().function(system, "bake {\"request\":\"control_pack:gui\"}")), "FORBIDDEN");
-        check(await(ClientBackend.getInstance().function(system, "bake {\"request\":\"control_pack:gui\"}"))
-                .values().isEmpty(), "targeted client command failed");
-        Files.writeString(baked, "broken");
-        until(() -> dirty(active), "damaged cache not notified");
-        root(read(active), "server");
-        check(Files.size(baked) > 72000 && !dirty(active), "cache repair failed");
+        count = requests;
+        error(await(ServerBackend.getInstance().function(system, "bake {\"request\":\"control_pack:gui\"}")), "UNKNOWN_BAKE");
+        error(await(ClientBackend.getInstance().function(system,
+                "bake {\"request\":[\"control_pack:gui\",\"control_pack:plain\"]}")), "UNKNOWN_BAKE");
+        check(requests == count && Files.notExists(cache), "bake fetched control pack inputs");
         write(remote, "ui/shared.lua", "function read() return 99 end");
         until(() -> dirty(active), "server dependency not forwarded");
         var latest = root(read(active), "server");
         check(((LuaFile) latest.getNickname("main").orElseThrow().getNickname("code").orElseThrow())
                 .getLuaImports().get("common").getLuaSource().contains("99"), "stale remote Lua");
         check(!dirty(separate), "unrelated feature was invalidated");
-        var healthy = Files.readAllBytes(baked);
         write(remote, "ui/index.json", "{\"import\":\"../../outside.json\"}");
         until(() -> dirty(active), "changed entry did not invalidate");
         error(read(active), "INVALID_PATH");
-        check(java.util.Arrays.equals(healthy, Files.readAllBytes(baked)), "invalid import damaged cache");
+        check(Files.notExists(cache), "invalid import wrote to disk");
         page(remote, "server", false);
         prepare(Side.SERVER, host);
         root(read(active), "server");
@@ -264,8 +262,11 @@ public final class RemotePackCheck {
         write(local, "build.json", MANIFEST.replace("\"plain\":\"title.note\",", ""));
         prepare(Side.CLIENT, config);
         until(() -> dirty(active), "new local pack not observed");
-        check("title server".equals(text(read(separate), "content")), "missing local key did not use server entry");
-        root(read(active), "server");
+        count = requests;
+        check(read(separate).values().isEmpty() && read(active).values().isEmpty(),
+                "custom missing key or import must return empty");
+        check(requests == count && !dirty(active) && Files.notExists(local.resolve("ui/shared.lua")),
+                "custom requested or wrote a missing dependency");
         write(local, "ui/shared.lua", "function read() return 75 end");
         until(() -> dirty(active), "missing local dependency not observed");
         count = requests;
@@ -276,8 +277,12 @@ public final class RemotePackCheck {
         check(requests == count, "corrupt file caused remote fallback");
         Files.delete(local.resolve("ui/shared.lua"));
         until(() -> dirty(active), "deleted local dependency not observed");
+        check(read(active).values().isEmpty() && requests == count && Files.notExists(local.resolve("ui/shared.lua")),
+                "deleted custom dependency was restored");
+        // 测试玩家卸载整个本地包，之后才有独立的远端来源。
+        Files.delete(local.resolve("build.json"));
+        until(() -> dirty(active), "removing the selected local pack was not observed");
         var old = root(read(active), "server");
-        byte[] beforeSwitch = Files.readAllBytes(baked);
         write(remote, "ui/shared.lua", "function read() return 101 end\n--" + "z".repeat(78000));
         until(() -> dirty(active), "change before rebind not observed");
         delayBody = true;
@@ -290,29 +295,14 @@ public final class RemotePackCheck {
         held.clear();
         pump();
         error(await(delayed), "REAPPLY");
-        check(java.util.Arrays.equals(beforeSwitch, Files.readAllBytes(baked)), "stale transfer overwrote product");
+        check(Files.notExists(cache), "stale transfer wrote to disk");
         try { old.data(); throw new AssertionError("same-pack new account kept old authorization"); }
         catch (IllegalStateException expected) { }
         var fresh = await(control().get("client", data("gui").withLocal("check", true)));
         check(!text(header, "cache").equals(text(fresh, "cache")), "reused old account cache partition");
-        var note = await(control().get("client", data("plain").withLocal("check", true)));
-        var batch = "bake {\"request\":[\"control_pack:gui\",\"control_pack:plain\",\"control_pack:gui\"]}";
-        count = requests;
-        error(await(ServerBackend.getInstance().function(system, batch)), "FORBIDDEN");
-        error(await(ClientBackend.getInstance().function(system,
-                "bake {\"request\":[\"control_pack:gui\",\"control_pack:invalid/path\"]}")), "INVALID_ARGUMENT");
-        check(requests == count, "invalid batch started a remote read");
-        check(await(ClientBackend.getInstance().function(system, batch)).values().isEmpty(), "batch exposed data or failed");
-        check(requests - count == 4, "expected one header and one body per distinct feature");
-        check(Files.size(cache.resolve(text(fresh, "cache") + ".bake")) > 78000
-                && Files.size(cache.resolve(text(note, "cache") + ".bake")) == note.get("size").orElseThrow().toJava(Long.class),
-                "batch completed before both products were ready");
-        before = transferred;
-        error(await(ClientBackend.getInstance().function(system,
-                "bake {\"request\":[\"control_pack:secret\",\"control_pack:gui\"]}")), "FEATURE_NOT_FOUND");
         root(read(active), "server");
-        check("title server".equals(text(read(feature("plain")), "content")) && transferred - before < 5000,
-                "batch result unavailable or fetched a complete graph again");
+        check("title server".equals(text(read(feature("plain")), "content")) && Files.notExists(cache),
+                "remote-only pack not available in memory");
 
         // 只重载资源内容，清单不变。缺失的资源依赖恢复后，原句柄应回到本端。
         var path = "example:control_pack/overlay/";
@@ -320,7 +310,9 @@ public final class RemotePackCheck {
                 .replace("\"client\":", "\"copyToLocal\":false,\"client\":"));
         assets.put(path + "ui/index.json", "{\"title\":\"resource\",\"import\":\"missing.json\"}");
         prepare(Side.CLIENT, config);
-        root(read(active), "server");
+        count = requests;
+        error(read(active), "FILE_NOT_FOUND");
+        check(requests == count, "missing built-in resource read a different source");
         assets.put(path + "ui/missing.json", "{}");
         prepare(Side.CLIENT, config);
         until(() -> dirty(active), "missing packaged dependency not restored");
@@ -357,6 +349,6 @@ public final class RemotePackCheck {
                 ServerAccountManager.Lifecycle.stop();
             }
         }
-        System.out.println("RemotePackCheck passed: full graph, authorization, hash hit, recovery, atomic cache, version isolation");
+        System.out.println("RemotePackCheck passed: full graph, authorization, memory reuse, custom isolation, recovery, version isolation");
     }
 }

@@ -11,7 +11,6 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterBackend;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.backend.ClientBackend;
@@ -43,8 +42,8 @@ import static org.blackhuhu.commandsystem.api.BackendCommandCheck.*;
 
 /** 经正式指令树和管理器提交，文件均位于独立配置目录。 */
 public final class BakeCommandCheck {
-    private static final String COMMAND = "bake {\"request\":\"icons/preview.txt\"}";
-    private static final String BATCH = "bake {\"request\":[\"preview#labels\",\"preview#icons\",\"preview#labels\"]}";
+    private static final String COMMAND = "bake {\"request\":\"server/preview.txt\"}";
+    private static final String BATCH = "bake {\"request\":[\"labels#bake\",\"icons\",\"labels#bake\"]}";
     private static final AtomicInteger constructed = new AtomicInteger(), writes = new AtomicInteger();
     private static final AtomicInteger labels = new AtomicInteger(), icons = new AtomicInteger();
     private static Path source, product;
@@ -57,14 +56,24 @@ public final class BakeCommandCheck {
         @Override public List<Path> getSources() { return List.of(source); }
         @Override public Optional<Path> getTarget() { return Optional.of(product); }
         @Override public boolean isValid() { return !invalid; }
-        @Bake private void labels(BakePort port) { port.submit(ignored -> labels.incrementAndGet()); }
-        @Bake private void icons(BakePort port) { port.submit(ignored -> icons.incrementAndGet()); }
         @Override public void bake(BakePort port) {
             check(Side.current() == Side.SERVER, "静态文件串端");
             invalid = false;
             try { Files.writeString(product, Files.readString(source) + writes.incrementAndGet()); }
             catch (IOException e) { throw new UncheckedIOException(e); }
         }
+    }
+
+    @Version("1") @RegisterDatabase("labels")
+    public static final class Labels implements DataStorage, BakeFunction {
+        @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
+        @Override public void bake(BakePort port) { port.submit(ignored -> labels.incrementAndGet()); }
+    }
+
+    @Version("1") @RegisterDatabase("icons")
+    public static final class Icons implements DataStorage, BakeFunction {
+        @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
+        @Override public void bake(BakePort port) { port.submit(ignored -> icons.incrementAndGet()); }
     }
 
     @Version("1") @RegisterBackend(key = "bake-test", side = Side.SERVER)
@@ -82,9 +91,9 @@ public final class BakeCommandCheck {
         FMLPaths.loadAbsolutePaths(Files.createTempDirectory("commandsystem-bake-commands-"));
         var config = FMLPaths.CONFIGDIR.get();
         source = Files.writeString(Files.createDirectories(build.ROOT.resolve(config)).resolve("preview.txt"), "A");
-        product = build.BAKE.resolve(config).resolve("icons/preview.txt");
+        product = build.BAKE.resolve(config).resolve("server/preview.txt");
         var rules = RegistryScan.rules();
-        RegistryScan.scan(VersionRegistrationCheck.read(BakeBackendImpl.class, Preview.class, Relay.class),
+        RegistryScan.scan(VersionRegistrationCheck.read(BakeBackendImpl.class, Preview.class, Relay.class, Labels.class, Icons.class),
                 Dist.CLIENT, "bake-command", rules);
         RegistryScan.registerMembers(rules, Dist.CLIENT);
         var services = new TestFileServices();
@@ -112,15 +121,14 @@ public final class BakeCommandCheck {
                         "[\"preview\",[\"preview\"]]", "[\"preview\",\" \"]", "[\"preview\",\"../x\"]", "[\"preview\",\"*\"]"))
                     expect(server().function(SYSTEM, "bake {\"request\":" + invalid + "}"), "INVALID_ARGUMENT");
                 expect(server().function(SYSTEM, "bake {\"request\":[\"preview\"],\"ticket\":\"" + id + "\"}"), "INVALID_ARGUMENT");
-                expect(server().function(SYSTEM, "bake {\"request\":[\"preview\",\"control_pack:gui\"]}"), "FORBIDDEN");
                 check(constructed.get() == 0, "批量指令校验失败却执行了前面的入口");
                 check(call(BATCH).values().isEmpty() && labels.get() == 1 && icons.get() == 1 && writes.get() == 0,
                         "指定入口漏执行、重复执行、提前返回或扩大为全盘扫描");
-                expect(server().function(SYSTEM, "bake {\"request\":[\"unregistered.txt\",\"preview#labels\"]}"), "UNKNOWN_BAKE");
+                expect(server().function(SYSTEM, "bake {\"request\":[\"unregistered.txt\",\"labels#bake\"]}"), "UNKNOWN_BAKE");
                 check(labels.get() == 2 && icons.get() == 1 && writes.get() == 0, "未命中阻断了其余入口");
                 check(call(COMMAND).get("errorCode").isEmpty() && writes.get() == 1, "文件引用未命中登记的生成函数");
                 check(call("bake").values().isEmpty() && writes.get() == 1, "无参扫描没有复用有效成品");
-                check(call("bake {\"request\":[\"preview\",\"preview#labels\",\"preview.txt\",\"icons/preview.txt\"]}")
+                check(call("bake {\"request\":[\"preview\",\"labels\",\"labels#bake\",\"icons\",\"preview.txt\",\"server/preview.txt\"]}")
                         .values().isEmpty() && labels.get() == 4 && icons.get() == 3 && writes.get() == 1,
                         "同一轮中同一方法被存储名、方法名和文件路径重复触发");
                 check(call("bake {\"request\":\"preview.txt\"}").get("errorCode").isEmpty() && writes.get() == 1,
@@ -151,7 +159,12 @@ public final class BakeCommandCheck {
     }
 
     private static void dynamic(BakeService service) throws Exception {
-        var file = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("request", "dynamic/data", "version", "1"));
+        for (String name : List.of("client/wrong.txt", "server/extra/wrong.txt", "remote/wrong.txt", "client", "server")) {
+            failure(service.submitAsync(object("request", name), ignored -> {
+                throw new AssertionError("不允许在该目录生成 " + name);
+            }), IllegalArgumentException.class);
+        }
+        var file = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("request", "server/data", "version", "1"));
         var calls = new AtomicInteger();
         var started = new CountDownLatch(1);
         var finish = new CountDownLatch(1);
@@ -177,7 +190,7 @@ public final class BakeCommandCheck {
         failure(service.submitAsync(p -> { throw new IllegalArgumentException("expected failure"); }), IllegalArgumentException.class);
         failure(service.submitAsync(p -> null), NullPointerException.class);
         var out = product.resolveSibling("other.txt");
-        var description = object("request", "icons/other.txt");
+        var description = object("request", "server/other.txt");
         service.submit(description, port -> {
             try { Files.writeString(out, "done"); }
             catch (IOException error) { throw new UncheckedIOException(error); }

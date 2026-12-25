@@ -18,7 +18,7 @@ public interface BakeFunction {
     default List<Path> getSources() { return List.of(); }
 
     /**
-     * 返回本端 {@code build.BAKE} 目录内的成品路径。
+     * 返回直接位于 {@code build.BAKE} 或本端一级子目录 {@code client}、{@code server} 下的成品路径。
      * 未指定目标时，后端按本次文件描述解析。两者都没有目标时，每次提交都执行。
      */
     default Optional<Path> getTarget() { return Optional.empty(); }

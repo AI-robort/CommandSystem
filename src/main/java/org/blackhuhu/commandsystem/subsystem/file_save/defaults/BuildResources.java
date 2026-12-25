@@ -15,9 +15,6 @@ import java.io.ByteArrayInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -131,12 +128,6 @@ public final class BuildResources {
 
     ByteArrayInputStream template(ResourceLocation id) throws IOException {
         return new ByteArrayInputStream(read(id).bytes());
-    }
-
-    boolean unchanged(Path file, ResourceLocation id) throws IOException {
-        var cached = templates.get(id);
-        return cached != null && Files.size(file) == cached.bytes().length
-                && Arrays.equals(cached.bytes(), Files.readAllBytes(file));
     }
 
     /** 选版只需要解析结果，副本发布后即丢弃原始字节。 */

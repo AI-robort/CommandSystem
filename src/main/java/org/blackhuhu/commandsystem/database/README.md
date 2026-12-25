@@ -187,11 +187,36 @@ var scheduled = system.getDataStorage(StartupPlan.KEY)
 
 `root().getNickname("dep")` 只查根文件声明的直接别名。`get("lib/dep.lua")` 按相对入口目录的路径取数据副本。通过获准的 `read` 桥查询脏标记，重新读取可取得新版本。旧版本在授权有效期间仍可查阅。详细示例见[文件网说明](../../../../../../../docs/提示词/下级方法/文件系统.md#文件网)。
 
+## 在数据桥中选择读取方式
+
+同一个存储可以同时提供原文、公共成品和叠加了账号数据的结果。各方法照常用 `@RegisterDataBridge` 登记，由句柄决定向玩家开放哪些操作。
+
+| 需要的数据 | 桥内的调用 |
+| --- | --- |
+| 原文、资源或账号数据 | 使用现有文件读取器、`BuildReader` 或 `table.getDataNode(...)` |
+| 按需成品 | 调用 `changes.readBaked(product, generate, read, dirty)` |
+| 公共成品加账号字段 | 成品读取成功后，使用本次 `DataTable` 取得私有值，合入本次返回的副本 |
+
+存储在 `init` 里从 `shared` 取得 [StorageChanges](../api/database/storage/StorageChanges.java)。例如，下面的桥使用作者指定的 `product`、生成函数 `recipe` 和成品读取器 `readProduct`。
+
+```java
+@RegisterDataBridge("summary")
+private CompletionStage<DataObject> summary(DataTable table, DataObject input, DirtyMarkTransfer dirty) {
+    return changes.readBaked(product, recipe, this::readProduct, dirty);
+}
+```
+
+同一成品路径应始终对应同一份公共内容。生成函数只使用公共输入，不捕获账号、请求或权限。声明 `getSources()` 后，输入变化会通知已读取该成品的桥。传入 `null` 标记可放弃订阅。普通桥仍可通过自身的来源或账号依赖收到通知。
+
+成品有效时直接调用读取器。文件缺失、失效或读取器抛出 `IOException` 时，本端后端通过定向系统指令生成一次。并发等待者分开读取并各得一份副本。生成失败返回 `BAKE_FAILED`，生成后仍无法读取返回 `READ_FAILED`。桥应原样转交失败，避免将原始数据当作成品。
+
+参见[三种读取方式的句柄测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/BakedReadCheck.java)和[游戏中的成品读取桥](../../../../../../defaultFileGameCheck/java/org/blackhuhu/commandsystem/database/BuildProbe.java)。
+
 ## 烘焙成品目录
 
-数据库只登记 `BakeFunction` 和 `@Bake`。启动事件与 `getBake().bake()` 通过无参系统指令 `bake` 发起全表检查。文件通知、动态提交和控制包补取通过定向指令 `bake {file}` 交给[烘焙后端](../backend/bake/BakeBackendImpl.java)。`submit` 与 `submitAsync` 接收普通函数和结果函数。成品固定在 `build.BAKE` 定位的 `config/command_system/cache/` 下。登录、切号和账号创建不触发全表检查。
+数据库登记通用生成函数。启动事件与 `getBake().bake()` 通过无参系统指令 `bake` 发起全表检查。文件通知和动态提交通过定向指令 `bake {file}` 交给[烘焙后端](../backend/bake/BakeBackendImpl.java)。`submit` 与 `submitAsync` 接收普通函数和结果函数。成品只允许直接放在 `config/command_system/cache/` 或本端一级目录 `client/`、`server/`。登录、切号和账号创建不触发全表检查。控制包文件的读取和传输不写入烘焙目录。
 
-带文件依赖的存储在 `init` 中取得 [`StorageChanges`](../api/database/storage/StorageChanges.java)，并在每轮检查中登记原文件和成品。即使成品当前有效，也要保留登记。
+需要主动预热和监听后自动重建时，存储可实现 `BakeFunction` 并在每轮检查中用 `watchBake` 登记原文件和成品。单独传给 `readBaked` 的生成函数不会加入启动扫描。
 
 ```java
 private StorageChanges changes;

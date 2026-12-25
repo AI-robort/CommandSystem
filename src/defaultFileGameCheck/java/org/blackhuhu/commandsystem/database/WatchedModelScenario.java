@@ -15,7 +15,7 @@ import java.util.function.Supplier;
 /** 两个游戏入口共用的玩家操作。磁盘仅用于模拟外部编辑，内容、版本和脏状态都经已签发的句柄观察。 */
 final class WatchedModelScenario {
     private static final Path SOURCE = Path.of("bake-input.txt");
-    private static final Path PRODUCT = Path.of("config/command_system/cache/watched/model.txt");
+    private static final Path PRODUCT = Path.of("config/command_system/cache/server/model.txt");
     private static final long SETTLE = TimeUnit.MILLISECONDS.toNanos(850);
 
     private final Supplier<DataHandle> request;

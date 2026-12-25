@@ -26,7 +26,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-/** 每次 Config 回调独享入口。根清单只读资源，其他目录继续按各自的本地清单补缺。 */
+/** 每次 Config 回调独享入口。根清单和内置控制包只使用资源声明，custom 不接受默认写入。 */
 @ApiStatus.Internal
 public final class BuildWriter implements ConfigWriter, AutoCloseable {
     private static final System.Logger LOG = System.getLogger(BuildWriter.class.getName());
@@ -134,18 +134,22 @@ public final class BuildWriter implements ConfigWriter, AutoCloseable {
             }
             if (DefaultBuild.RESOURCE.equals(template)) throw new IllegalArgumentException("禁止复制资源根清单");
             String[] parts = directory.split("/", -1);
-            boolean custom = parts[0].equalsIgnoreCase(build.CONTROL_PACK.directory());
-            if (custom && (!module.equals(FileModuleRegister.path("control_pack")) || parts.length != 2))
-                throw new IllegalArgumentException("控制包需要独立的直属目录");
+            if (parts[0].equalsIgnoreCase(build.CONTROL_PACK.directory()))
+                throw new IllegalArgumentException("custom 控制包不接受默认文件写入");
             var targets = new BuildFiles(root, directory);
+            if (parts[0].equalsIgnoreCase(build.BUILTIN.directory())) {
+                if (!module.equals(FileModuleRegister.path("control_pack")) || parts.length != 2 || template == null
+                        || !template.getPath().startsWith("control_pack/") || !template.getPath().endsWith("/build.json"))
+                    throw new IllegalArgumentException("内置控制包只能从本包资源导出");
+                targets.copy(MANIFEST, () -> resources.template(template));
+                exportBuiltin(targets, path, template);
+                return;
+            }
             if (template != null) targets.copy(MANIFEST, () -> resources.template(template));
             var local = targets.existing(MANIFEST);
             if (local == null) return;
             DataObject data = files.readIfPresent(local).orElseThrow();
             apply(targets, path, data);
-            // 同名目录可能是用户自己的包。只有未编辑过的原始模板能触发旧包兼容复制。
-            if (custom && template != null && data.get("copy").isEmpty() && resources.unchanged(local, template))
-                copyOriginal(targets, path, template);
         });
     }
 
@@ -164,8 +168,8 @@ public final class BuildWriter implements ConfigWriter, AutoCloseable {
         }));
     }
 
-    /** 旧资源包没有 copy 映射，保留相对目录结构，防止仅复制清单后遮住原来的资源。 */
-    private void copyOriginal(BuildFiles files, String path, ResourceLocation template) {
+    /** 只按资源包内的实际文件导出，不解析磁盘副本和控制包清单中的 copy。 */
+    private void exportBuiltin(BuildFiles files, String path, ResourceLocation template) {
         String location = template.getPath();
         String folder = location.substring(0, location.lastIndexOf('/'));
         var entries = resources.listResources(folder, id -> id.getNamespace().equals(template.getNamespace())

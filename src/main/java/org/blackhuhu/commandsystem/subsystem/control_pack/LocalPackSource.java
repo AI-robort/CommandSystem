@@ -14,7 +14,7 @@ import java.nio.file.Path;
 final class LocalPackSource implements PackSource {
     private final Path root;
     private final DataFileReader files;
-    final String folder;
+    private final String folder;
 
     LocalPackSource(Path root, DataFileReader files, String folder) {
         this.root = root;
