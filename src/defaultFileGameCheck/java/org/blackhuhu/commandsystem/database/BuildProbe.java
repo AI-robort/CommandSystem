@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.database;
 
 import net.neoforged.fml.loading.FMLPaths;
+import org.blackhuhu.commandsystem.api.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
@@ -32,6 +33,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** 隔离游戏中真实登记的配置和烘焙使用者。玩家只能观察已完成的结果，不能指定系统要读取的引用。 */
 @Version("1") @RegisterDatabase(BuildProbe.KEY)
@@ -42,25 +44,6 @@ public final class BuildProbe implements DataStorage, Config, BakeFunction {
 
     static final String KEY = "test:build-result";
     private BuildReader builds;
-    private StorageChanges changes;
-    private Path product;
-    private long summaries;
-    private final BakeFunction summary = new BakeFunction() {
-        private final Path source = build.ROOT.resolve(FMLPaths.CONFIGDIR.get()).resolve("shared/test.lua");
-        @Override public List<Path> getSources() { return List.of(source); }
-        @Override public void bake(BakePort port) {
-            try {
-                checkSide();
-                Files.writeString(product, Files.readString(source).toUpperCase(Locale.ROOT));
-                summaries++;
-            } catch (IOException failure) { throw new UncheckedIOException(failure); }
-        }
-
-        private void checkSide() {
-            if (!product.getParent().getFileName().toString().equals(Side.current().directory()))
-                throw new AssertionError("成品跨端生成");
-        }
-    };
     private DataObject configured;
     private volatile DataObject result;
     private int rounds;
@@ -91,11 +74,9 @@ public final class BuildProbe implements DataStorage, Config, BakeFunction {
 
     @Override public void init(DataObject shared) {
         builds = shared.get(BUILD_READER).orElseThrow().toJava(BuildReader.class);
-        changes = shared.get(CHANGES).orElseThrow().toJava(StorageChanges.class);
     }
 
     @Override public void create(ConfigWriter writer) {
-        product = build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(writer.side().directory()).resolve("summary.txt");
         var forbidden = writer.side() == Side.CLIENT ? "only_server" : "selector";
         configured = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of(
                 "config", writer.get("starter"),
@@ -139,16 +120,40 @@ public final class BuildProbe implements DataStorage, Config, BakeFunction {
         }
     }
 
-    @RegisterDataBridge
-    private CompletionStage<DataObject> summary(DataTable table, DataObject ignored, DirtyMarkTransfer dirty) {
-        return changes.readBaked(product, summary, path -> new org.blackhuhu.commandsystem.util.data_object.DataObject(
-                Map.of("content", Files.readString(path), "writes", summaries)), dirty);
+    /** 两端声明同一个共享成品。计数只用于确认单人游戏中没有重复写入同一文件。 */
+    @Version("1") @RegisterDatabase("test:summary")
+    public static final class Summary implements DataStorage, BakeFunction {
+        private static final String PRODUCT = "summary.txt";
+        private static final AtomicLong WRITES = new AtomicLong();
+        private final Path source = build.ROOT.resolve(FMLPaths.CONFIGDIR.get()).resolve("shared/test.lua");
+        private StorageChanges changes;
+
+        @Override public boolean has(String key, Class<?> type, Class<?>... more) { return false; }
+        @Override public void init(DataObject shared) {
+            changes = shared.get(CHANGES).orElseThrow().toJava(StorageChanges.class);
+        }
+        @Override public List<Path> getSources() { return List.of(source); }
+
+        @Override @Bake(product = PRODUCT)
+        public void bake(BakePort port) {
+            try {
+                var path = build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(PRODUCT);
+                Files.writeString(path, Files.readString(source).toUpperCase(Locale.ROOT));
+                WRITES.incrementAndGet();
+            } catch (IOException failure) { throw new UncheckedIOException(failure); }
+        }
+
+        @RegisterDataBridge
+        private CompletionStage<DataObject> summary(DataTable table, DataObject ignored, DirtyMarkTransfer dirty) {
+            return changes.readBaked("bake", path -> new org.blackhuhu.commandsystem.util.data_object.DataObject(
+                    Map.of("content", Files.readString(path), "writes", WRITES.get())), dirty);
+        }
     }
 
     @Version("1") @RegisterDataHandle(value = "test:summary", localOnly = true)
     public static final class SummaryOutput {
         public static DataHandle getHandle(DataTable table, DataObject request) {
-            var module = table.bridges(KEY, BuildProbe.class);
+            var module = table.bridges("test:summary", Summary.class);
             return table.handle(Map.of("read", module.wrap("summary", () -> true, data -> data == null)));
         }
     }

@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
+import org.blackhuhu.commandsystem.api.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDefaultFile;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
@@ -410,6 +411,18 @@ public final class DatabaseRegistrationCheck {
     static class StaticFile extends Base { @RegisterDefaultFile static void build(ConfigWriter writer) {} }
 
     @Version("1") @RegisterDatabase("bad")
+    static class Escape extends Base { @Bake(product = "../file") void prepare(BakePort port) {} }
+
+    @Version("1") @RegisterDatabase(value = "bad", side = Side.SERVER)
+    static class WrongSide extends Base { @Bake(product = "client/file") void prepare(BakePort port) {} }
+
+    @Version("1") @RegisterDatabase("bad")
+    static class Nested extends Base { @Bake(product = "server/extra/file") void prepare(BakePort port) {} }
+
+    @Version("1") @RegisterDatabase("bad")
+    static class NoProduct extends Base { @Bake(product = "") void prepare(BakePort port) {} }
+
+    @Version("1") @RegisterDatabase("bad")
     static class BadFile extends Base { @RegisterDefaultFile boolean create(ConfigWriter writer) { return false; } }
 
     @Version("1") @RegisterDatabase("bad")
@@ -448,7 +461,7 @@ public final class DatabaseRegistrationCheck {
     private static void invalidDeclarations() throws Exception {
         for (Class<?> type : List.of(StaticFile.class, BadFile.class, BadBridge.class, BadOrder.class,
                 Duplicate.class, TwoRoles.class, BadHandle.class, Losing.class, NoConstructor.class,
-                WrongWriter.class, Synchronous.class)) {
+                WrongWriter.class, Synchronous.class, Escape.class, WrongSide.class, Nested.class, NoProduct.class)) {
             var rules = RegistryScan.rules();
             RegistryScan.scan(VersionRegistrationCheck.read(type), Dist.CLIENT, "bad", rules);
             var problem = expectFailure(() -> RegistryScan.registerMembers(rules, Dist.CLIENT));

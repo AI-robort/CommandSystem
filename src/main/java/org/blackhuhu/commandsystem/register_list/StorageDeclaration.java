@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.register_list;
 
 import com.google.common.reflect.TypeToken;
+import org.blackhuhu.commandsystem.api.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDefaultFile;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
@@ -11,8 +12,9 @@ import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.ConfigWriter;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
+import org.blackhuhu.commandsystem.subsystem.file_save.defaults.BuildFiles;
 import org.blackhuhu.commandsystem.util.MemberScan;
+import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.infrastructure.RegistrationFactory;
 import org.objectweb.asm.Type;
 
@@ -22,6 +24,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -37,26 +40,31 @@ public final class StorageDeclaration {
     /** 两种桥都适配为接收者、账号表、参数和标记，便于运行时直接调用。 */
     public record Bridge(MethodHandle method, boolean needsDirtyMark) {}
 
+    /** 注解入口在扫描时就固定相对路径。接口入口仍可在本端初始化后提供目标。 */
+    public record Baking(MethodHandle method, Path product) {}
+
     private final Class<? extends DataStorage> type;
-    private final Map<String, MethodHandle> bakes = new LinkedHashMap<>();
+    private final Side side;
+    private final Map<String, Baking> bakes = new LinkedHashMap<>();
     private final Map<String, MethodHandle> defaults = new LinkedHashMap<>();
     private final Map<String, Bridge> bridges = new LinkedHashMap<>();
 
-    StorageDeclaration(Class<? extends DataStorage> type) {
+    StorageDeclaration(Class<? extends DataStorage> type, Side side) {
         this.type = type;
+        this.side = side;
         RegistrationFactory.factory(type); // 只校验构造器，首次调用才由 ModuleHandle 构造。
     }
 
     /** 手动登记已经确定具体类型，沿用自动注册的三类下属方法检查。 */
-    public static StorageDeclaration scan(Class<? extends DataStorage> type) {
-        var declaration = new StorageDeclaration(type);
+    public static StorageDeclaration scan(Class<? extends DataStorage> type, Side side) {
+        var declaration = new StorageDeclaration(type, side);
         var scan = new MemberScan();
         for (var annotation : ANNOTATIONS) declaration.collect(scan, annotation);
         return declaration;
     }
 
     public Class<? extends DataStorage> type() { return type; }
-    public Map<String, MethodHandle> bakes() { return Collections.unmodifiableMap(bakes); }
+    public Map<String, Baking> bakes() { return Collections.unmodifiableMap(bakes); }
     public Map<String, MethodHandle> defaults() { return Collections.unmodifiableMap(defaults); }
     public Map<String, Bridge> bridges() { return Collections.unmodifiableMap(bridges); }
 
@@ -71,17 +79,16 @@ public final class StorageDeclaration {
                 throw new IllegalArgumentException("无法登记 " + type.getName() + "." + method.name + method.desc, error);
             }
         }
-        if (annotation == Bake.class)
-            registerInterface(bakes, BakeFunction.class, "bake", BakePort.class);
-        else if (annotation == RegisterDefaultFile.class)
-            registerInterface(defaults, Config.class, "create", ConfigWriter.class);
+        if (annotation == Bake.class && BakeFunction.class.isAssignableFrom(type))
+            bakes.computeIfAbsent("bake", name -> new Baking(interfaceMethod(BakeFunction.class, name, BakePort.class), null));
+        else if (annotation == RegisterDefaultFile.class && Config.class.isAssignableFrom(type))
+            defaults.computeIfAbsent("create", name -> interfaceMethod(Config.class, name, ConfigWriter.class));
     }
 
     /** 注解入口已经校验过签名。同名入口只登记一次，继承的接口实现按实际接收者分派。 */
-    private void registerInterface(Map<String, MethodHandle> target, Class<?> contract, String name, Class<?> parameter) {
-        if (!contract.isAssignableFrom(type) || target.containsKey(name)) return;
+    private static MethodHandle interfaceMethod(Class<?> contract, String name, Class<?> parameter) {
         try {
-            target.put(name, MethodHandles.lookup().findVirtual(contract, name, MethodType.methodType(void.class, parameter)));
+            return MethodHandles.lookup().findVirtual(contract, name, MethodType.methodType(void.class, parameter));
         } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("无法绑定模块接口 " + contract.getName() + "." + name, failure);
         }
@@ -96,7 +103,10 @@ public final class StorageDeclaration {
         var call = MethodHandles.privateLookupIn(type, MethodHandles.lookup()).unreflect(method);
         if (annotation == Bake.class) {
             checkVoid(method, BakePort.class);
-            add(bakes, method.getName(), call, method);
+            String product = method.getDeclaredAnnotation(Bake.class).product();
+            if (!BuildFiles.bakeProduct(product, side))
+                throw new IllegalArgumentException("无效的 " + side + " 烘焙成品路径 " + product + " / " + method);
+            add(bakes, method.getName(), new Baking(call, Path.of(product)), method);
         } else if (annotation == RegisterDefaultFile.class) {
             checkVoid(method, ConfigWriter.class);
             add(defaults, method.getName(), call, method);

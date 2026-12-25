@@ -4,6 +4,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLPaths;
+import org.blackhuhu.commandsystem.api.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
@@ -43,34 +44,55 @@ public final class BakedReadCheck {
     private static final String KEY = "test:views";
     private static final UUID A = UUID.randomUUID(), B = UUID.randomUUID();
     private static final CountDownLatch started = new CountDownLatch(1), resume = new CountDownLatch(1);
+    private static final CountDownLatch scanning = new CountDownLatch(1), publish = new CountDownLatch(1);
+    private static final String VIEW = "server/view.txt";
+    private static final String REPORT = "server/report.txt";
+    private static final String VERSIONED = "server/versioned.txt";
     private static Path source, product;
 
-    @RegisterDatabase(KEY) @Version("1")
-    public static final class Views implements DataStorage {
+    @RegisterDatabase(value = KEY, side = Side.SERVER) @Version("1")
+    public static final class Views implements DataStorage, BakeFunction {
         private StorageChanges changes;
         private volatile int writes;
+        private int reports;
         @Override public boolean has(String key, Class<?> type, Class<?>... more) { return false; }
         @Override public void init(DataObject shared) {
             changes = shared.get(CHANGES).orElseThrow().toJava(StorageChanges.class);
         }
 
-        private final BakeFunction recipe = new BakeFunction() {
-            @Override public List<Path> getSources() { return List.of(source); }
-            @Override public void bake(BakePort port) {
-                check(Side.current() == Side.SERVER, "wrong worker side");
-                int version = ++writes;
-                try {
-                    if (version == 1) {
-                        started.countDown();
-                        check(resume.await(8, TimeUnit.SECONDS), "test gate timed out");
-                    }
-                    String input = Files.readString(source);
-                    Files.writeString(product, "done:" + input);
-                    if (input.equals("fail")) throw new IllegalStateException("expected failed generation");
-                } catch (IOException e) { throw new UncheckedIOException(e); }
-                catch (InterruptedException e) { throw new IllegalStateException(e); }
-            }
-        };
+        @Override public List<Path> getSources() { return List.of(source); }
+        @Bake(product = VIEW)
+        @Override public void bake(BakePort port) {
+            check(Side.current() == Side.SERVER, "wrong worker side");
+            int version = ++writes;
+            try {
+                if (version == 1) {
+                    started.countDown();
+                    check(resume.await(8, TimeUnit.SECONDS), "test gate timed out");
+                }
+                String input = Files.readString(source);
+                Files.writeString(product, "done:" + input);
+                if (input.equals("fail")) throw new IllegalStateException("expected failed generation");
+            } catch (IOException e) { throw new UncheckedIOException(e); }
+            catch (InterruptedException e) { throw new IllegalStateException(e); }
+        }
+
+        @Bake(product = "server/ready.txt")
+        private void buildSummary(BakePort port) {
+            throw new AssertionError("prebuilt product was generated again");
+        }
+
+        @Bake(product = REPORT)
+        private void buildReport(BakePort port) throws IOException, InterruptedException {
+            scanning.countDown();
+            check(publish.await(8, TimeUnit.SECONDS), "startup did not release generator");
+            Files.writeString(build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(REPORT), "done:report-" + ++reports);
+        }
+
+        @RegisterDataBridge private CompletionStage<DataObject> report(DataTable table, DataObject input,
+                                                                        DirtyMarkTransfer dirty) {
+            return changes.readBaked("buildReport", this::decode, dirty);
+        }
 
         private DataObject decode(Path file) throws IOException {
             String text = Files.readString(file);
@@ -91,34 +113,18 @@ public final class BakedReadCheck {
 
         @RegisterDataBridge private CompletionStage<DataObject> baked(DataTable table, DataObject input,
                                                                        DirtyMarkTransfer dirty) {
-            return changes.readBaked(product, recipe, this::decode, dirty);
+            return changes.readBaked("bake", this::decode, dirty);
         }
 
         @RegisterDataBridge private CompletionStage<DataObject> existing(DataTable table, DataObject input) {
-            return changes.readBaked(product.resolveSibling("ready.txt"), port -> {
-                throw new AssertionError("prebuilt product was generated again");
-            }, this::decode, null);
-        }
-
-        @RegisterDataBridge private CompletionStage<DataObject> versioned(DataTable table, DataObject input) {
-            var file = product.resolveSibling("versioned.txt");
-            return changes.readBaked(file, new BakeFunction() {
-                @Override public boolean isValid() {
-                    try { return Files.readString(file).equals("done:v2"); }
-                    catch (IOException e) { return false; }
-                }
-                @Override public void bake(BakePort port) {
-                    try { Files.writeString(file, "done:v2"); }
-                    catch (IOException e) { throw new UncheckedIOException(e); }
-                }
-            }, this::decode, null);
+            return changes.readBaked("buildSummary", this::decode, null);
         }
 
         @RegisterDataBridge private CompletionStage<DataObject> mixed(DataTable table, DataObject input,
                                                                        DirtyMarkTransfer dirty) {
             return table.getDataNode(KEY).thenCompose(node -> {
                 var name = node.get().orElseThrow().get("name").map(field -> field.toJava(String.class)).orElseThrow();
-                return changes.readBaked(product, recipe, file -> {
+                return changes.readBaked("bake", file -> {
                     var reply = decode(file);
                     reply.put("alternate", true);
                     return reply;
@@ -130,8 +136,32 @@ public final class BakedReadCheck {
         }
 
         @RegisterDataBridge private CompletionStage<DataObject> denied(DataTable table, DataObject input) {
-            var other = build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve("client/private.txt");
-            return changes.readBaked(other, recipe, this::decode, null);
+            return changes.readBaked("test:versioned#bake", this::decode, null);
+        }
+    }
+
+    @RegisterDatabase(value = "test:versioned", side = Side.SERVER) @Version("1")
+    public static final class Versioned implements DataStorage, BakeFunction {
+        private final Path file = build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(VERSIONED);
+        private StorageChanges changes;
+
+        @Override public boolean has(String key, Class<?> type, Class<?>... more) { return false; }
+        @Override public void init(DataObject shared) {
+            changes = shared.get(CHANGES).orElseThrow().toJava(StorageChanges.class);
+        }
+        @Override public boolean isValid() {
+            try { return Files.readString(file).equals("done:v2"); }
+            catch (IOException e) { return false; }
+        }
+
+        @Override @Bake(product = VERSIONED)
+        public void bake(BakePort port) {
+            try { Files.writeString(file, "done:v2"); }
+            catch (IOException e) { throw new UncheckedIOException(e); }
+        }
+
+        @RegisterDataBridge private CompletionStage<DataObject> versioned(DataTable table, DataObject input) {
+            return changes.readBaked("bake", path -> data(Map.of("value", Files.readString(path))), null);
         }
     }
 
@@ -139,12 +169,14 @@ public final class BakedReadCheck {
     public static final class Handle {
         public static DataHandle getHandle(DataTable table, DataObject request) {
             var bridges = table.bridges(KEY, Views.class);
+            var versioned = table.bridges("test:versioned", Versioned.class);
             return table.handle(Map.of(
                     "raw", bridges.wrap("raw", () -> true, in -> in == null),
                     "name", bridges.wrap("name", () -> true, in -> in != null),
                     "baked", bridges.wrap("baked", () -> true, in -> in == null),
                     "existing", bridges.wrap("existing", () -> true, in -> in == null),
-                    "versioned", bridges.wrap("versioned", () -> true, in -> in == null),
+                    "report", bridges.wrap("report", () -> true, in -> in == null),
+                    "versioned", versioned.wrap("versioned", () -> true, in -> in == null),
                     "mixed", bridges.wrap("mixed", () -> true, in -> in == null),
                     "denied", bridges.wrap("denied", () -> true, in -> in == null)));
         }
@@ -196,8 +228,9 @@ public final class BakedReadCheck {
         expect(read(a, "raw"), "first", 0);
         check(!Files.exists(product), "raw bridge started generation");
         expect(read(a, "existing"), "done:ready", 0);
-        expect(read(b, "versioned"), "done:v2", 0);
-        check("INVALID_PATH".equals(read(a, "denied").get("errorCode").map(field -> field.toJava(String.class)).orElse("")), "wrong side accepted");
+        check("done:v2".equals(read(b, "versioned").get("value").orElseThrow().toJava(String.class)),
+                "same bake key in another storage resolved incorrectly");
+        check("UNKNOWN_BAKE".equals(read(a, "denied").get("errorCode").map(field -> field.toJava(String.class)).orElse("")), "accepted a qualified key from another storage");
         var first = a.get("baked", null);
         if (!started.await(6, TimeUnit.SECONDS)) {
             var status = await(first);
@@ -246,18 +279,33 @@ public final class BakedReadCheck {
         expect(read(a, "baked"), "done:retry", 6);
         Thread.sleep(400);
         check(!dirty(a, "baked") && !dirty(a, "raw"), "self notification or unrelated dirty mark");
+
+        // 启动扫描遇到空成品，读桥同时请求同一个键。只生成一次，后续按路径、键检查均应命中。
+        var backend = ServerBackend.getInstance();
+        var system = new CallIdentity.SystemIdentity() {};
+        var scan = backend.function(system, "bake");
+        check(scanning.await(6, TimeUnit.SECONDS), "empty file passed startup validation");
+        var reading = a.get("report", null);
+        publish.countDown();
+        check(await(scan).values().isEmpty(), "startup failed");
+        expect(await(reading), "done:report-1", 6);
+        var batch = "bake {\"request\":[\"test:views#buildReport\",\"server/report.txt\"]}";
+        check(await(backend.function(system, batch)).values().isEmpty(), "batch did not find product");
+        expect(read(b, "report"), "done:report-1", 6);
+        check(!dirty(a, "raw") && !dirty(a, "report"), "scan dirtied an unrelated or current reader");
     }
 
     public static void main(String[] args) throws Exception {
         var config = Files.createTempDirectory("commandsystem-read-baked-");
         FMLPaths.loadAbsolutePaths(config);
         source = Files.writeString(config.resolve("input.txt"), "first");
-        product = build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve("server/view.txt");
+        product = build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(VIEW);
         Files.createDirectories(product.getParent());
         Files.writeString(product.resolveSibling("ready.txt"), "done:ready");
+        Files.createFile(product.resolveSibling("report.txt"));
         Files.writeString(product.resolveSibling("versioned.txt"), "done:v1");
         var rules = RegistryScan.rules();
-        RegistryScan.scan(VersionRegistrationCheck.read(Views.class, Handle.class, BakeBackendImpl.class),
+        RegistryScan.scan(VersionRegistrationCheck.read(Views.class, Versioned.class, Handle.class, BakeBackendImpl.class),
                 Dist.CLIENT, "baked-read", rules);
         RegistryScan.registerMembers(rules, Dist.CLIENT);
         var services = new TestFileServices();
@@ -267,6 +315,7 @@ public final class BakedReadCheck {
             try { verify(); }
             finally {
                 resume.countDown();
+                publish.countDown();
                 ServerBackend.Lifecycle.stop();
                 ServerAccountManager.Lifecycle.stop();
             }

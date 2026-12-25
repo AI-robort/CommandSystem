@@ -1,5 +1,6 @@
 package org.blackhuhu.commandsystem.database.registry;
 
+import net.neoforged.fml.loading.FMLPaths;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
@@ -10,6 +11,7 @@ import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.ModuleHandle;
+import org.blackhuhu.commandsystem.database.file.build;
 import org.blackhuhu.commandsystem.register_list.StorageDeclaration;
 
 import java.lang.invoke.MethodHandle;
@@ -39,11 +41,7 @@ final class LazyStorage implements DatabaseRegistry.Storage {
         module = new ModuleHandle<>(declaration.type());
         module.init(children.initData());
         var functions = new LinkedHashMap<String, BakeFunction>();
-        declaration.bakes().forEach((name, method) -> {
-            if (name.equals("bake") && BakeFunction.class.isAssignableFrom(type()))
-                functions.put(name, new RegisteredBake());
-            else functions.put(name, port -> run(method, Objects.requireNonNull(port)));
-        });
+        declaration.bakes().forEach((name, entry) -> functions.put(name, new RegisteredBake(name, entry)));
         bakes = Collections.unmodifiableMap(functions);
         defaults = entries(declaration.defaults(), method -> writer -> run(method, Objects.requireNonNull(writer)));
         bridges = entries(declaration.bridges(), RegisteredBridge::new);
@@ -103,13 +101,30 @@ final class LazyStorage implements DatabaseRegistry.Storage {
         }).toCompletableFuture().join();
     }
 
-    /** 只在后端访问声明时解析接收者，保留接口自带的来源、成品和校验方法。 */
+    /** 固定路径直接取自声明。查询注解方法的目标不会提前构造存储。 */
     private final class RegisteredBake implements BakeFunction {
+        private final StorageDeclaration.Baking entry;
+        private final boolean contract;
+
+        RegisteredBake(String name, StorageDeclaration.Baking entry) {
+            this.entry = entry;
+            contract = name.equals("bake") && BakeFunction.class.isAssignableFrom(type());
+        }
+
         private BakeFunction target() { return (BakeFunction) get(); }
-        @Override public List<Path> getSources() { return target().getSources(); }
-        @Override public Optional<Path> getTarget() { return target().getTarget(); }
-        @Override public boolean isValid() { return target().isValid(); }
-        @Override public void bake(BakePort port) { target().bake(Objects.requireNonNull(port)); }
+        @Override public List<Path> getSources() { return contract ? target().getSources() : List.of(); }
+        @Override public Optional<Path> getTarget() {
+            requireOpen();
+            if (entry.product() != null)
+                return Optional.of(build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(entry.product()));
+            return target().getTarget();
+        }
+        @Override public boolean isValid() { return !contract || target().isValid(); }
+        @Override public void bake(BakePort port) {
+            Objects.requireNonNull(port);
+            if (contract) target().bake(port);
+            else run(entry.method(), port);
+        }
     }
 
     private final class RegisteredBridge implements Bridge {

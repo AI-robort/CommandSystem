@@ -121,8 +121,7 @@ final class BakeQueue implements AutoCloseable {
         try {
             var target = check.getTarget();
             if (target.isPresent()) {
-                files.watch(origin.path, origin.method, declared, registry.changes(origin.path),
-                        check.getSources(), target.get(), check::isValid, check);
+                files.checkProduct(origin.path, origin.method, declared, target.get(), check);
             } else check.bake(port);
             files.retain(origin.path, origin.method, declared);
         } catch (RuntimeException | Error failure) {
@@ -164,10 +163,9 @@ final class BakeQueue implements AutoCloseable {
 
     void follow(CompletionStage<?> generation) { current.round.follow(generation); }
 
-    CompletionStage<DataObject> readBaked(Path product, BakeFunction generate, DataFileReader.Reader read,
-                                          DirtyMarkTransfer dirty) {
+    CompletionStage<DataObject> readBaked(BakeFunction generate, DataFileReader.Reader read, DirtyMarkTransfer dirty) {
         // 先在本端线程检查。等待指令和生成期间交还线程，其他桥可加入同一次生成。
-        return CompletableFuture.supplyAsync(() -> files.readBaked(product, generate, read, dirty, port, queue), queue)
+        return CompletableFuture.supplyAsync(() -> files.readBaked(generate, read, dirty, port, queue), queue)
                 .thenCompose(Function.identity()).minimalCompletionStage();
     }
 

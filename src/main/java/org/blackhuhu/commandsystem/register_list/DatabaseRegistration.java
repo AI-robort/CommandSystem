@@ -102,18 +102,18 @@ public final class DatabaseRegistration {
     private void collect(Candidates side, Side logical, boolean files, Class<? extends Annotation> annotation) {
         if (files) {
             FileModuleRegister.forEachSelected(logical, (key, type) ->
-                    side.selected.computeIfAbsent(FileModuleRegister.path(key), path -> new StorageDeclaration(type))
+                    side.selected.computeIfAbsent(FileModuleRegister.path(key), path -> new StorageDeclaration(type, logical))
                             .collect(scan, annotation));
         } else {
             side.types.forEach((key, entry) -> side.selected.computeIfAbsent(List.of(key), path -> {
                 Class<?> type = load(entry.member());
                 if (!DataStorage.class.isAssignableFrom(type))
                     throw new IllegalArgumentException("数据库存储必须实现 DataStorage " + entry.member());
-                return new StorageDeclaration(type.asSubclass(DataStorage.class));
+                return new StorageDeclaration(type.asSubclass(DataStorage.class), logical);
             }).collect(scan, annotation));
             side.webParsers.forEach((suffix, entry) -> side.selected.computeIfAbsent(
                     List.of(FileWebParser.ROOT, suffix),
-                    path -> new StorageDeclaration(load(entry.member()).asSubclass(FileWebParser.class)))
+                    path -> new StorageDeclaration(load(entry.member()).asSubclass(FileWebParser.class), logical))
                     .collect(scan, annotation));
         }
     }

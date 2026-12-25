@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.subsystem.file_save.defaults;
 
 import org.blackhuhu.commandsystem.database.file.build;
+import org.blackhuhu.commandsystem.util.Side;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.io.IOException;
@@ -33,6 +34,14 @@ public final class BuildFiles {
             if (part.isBlank() || part.endsWith(".") || !part.equals(part.strip())) return false;
         }
         return true;
+    }
+
+    /** 注册和写入共用相对 cache 的边界，仅允许共享文件名或本端一级目录。 */
+    public static boolean bakeProduct(String name, Side side) {
+        if (!relativeFile(name) || name.indexOf('*') >= 0 || name.indexOf('?') >= 0) return false;
+        int slash = name.indexOf('/');
+        if (slash < 0) return !name.equalsIgnoreCase("client") && !name.equalsIgnoreCase("server");
+        return slash == name.lastIndexOf('/') && name.substring(0, slash).equals(side.directory());
     }
 
     private static Path resolve(Path parent, String name) {

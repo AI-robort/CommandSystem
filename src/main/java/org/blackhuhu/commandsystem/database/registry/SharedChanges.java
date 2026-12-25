@@ -68,11 +68,14 @@ public final class SharedChanges implements StorageChanges {
         if (mark != null && mark.markClean()) markDirty();
     }
 
-    @Override public CompletionStage<DataObject> readBaked(Path product, BakeFunction generate,
-                                                           DataFileReader.Reader read, DirtyMarkTransfer dirty) {
+    @Override public CompletionStage<DataObject> readBaked(String key, DataFileReader.Reader read, DirtyMarkTransfer dirty) {
+        if (key == null || key.isBlank() || read == null) return IssuedHandle.failure("INVALID_ARGUMENT");
         if (files == null) return IssuedHandle.failure("UNAVAILABLE");
         try {
-            return BackendRegistryImpl.baking(registry).readBaked(product, generate, read, dirty);
+            var storage = registry.storages().get(path);
+            var bake = storage == null ? null : storage.bakes().get(key);
+            if (bake == null) return IssuedHandle.failure("UNKNOWN_BAKE");
+            return BackendRegistryImpl.baking(registry).readBaked(bake, read, dirty);
         } catch (IllegalStateException stopped) {
             return IssuedHandle.failure("UNAVAILABLE");
         }

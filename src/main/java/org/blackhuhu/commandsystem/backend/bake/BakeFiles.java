@@ -132,28 +132,46 @@ final class BakeFiles {
         return dynamic(file, null, List.of(), () -> true, port, generate, true);
     }
 
-    CompletionStage<DataObject> readBaked(Path product, BakeFunction generate, DataFileReader.Reader read,
-                                          DirtyMarkTransfer reader, BakeBackendImpl port, Executor worker) {
+    /** 扫描和读桥共用成品状态，避免产生两份监听或并发生成同一个目标。 */
+    private Product product(Path product, BakeFunction generate) throws IOException {
         Path root = build.BAKE.resolve(config.get());
         Path output = product.toAbsolutePath().normalize();
+        checkTarget(root, output);
+        var inputs = generate.getSources().stream().map(p -> p.toAbsolutePath().normalize()).distinct().sorted().toList();
+        var binding = products.get(output);
+        if (binding != null && binding.sources.equals(inputs)) return binding;
+        var next = new Product(root, output, inputs);
+        if (binding != null) {
+            next.registration = binding.registration;
+            binding.retire();
+            binding.changed();
+            next.dirty.markDirty();
+        }
+        products.put(output, next);
+        return next;
+    }
+
+    void checkProduct(List<String> path, String method, Set<Path> declared, Path target, BakeFunction generate) {
         try {
-            checkTarget(root, output);
-            if (generate.getTarget().filter(path -> !output.equals(path.toAbsolutePath().normalize())).isPresent())
-                return reject("INVALID_PATH");
-            var inputs = generate.getSources().stream().map(p -> p.toAbsolutePath().normalize()).distinct().sorted().toList();
-            var binding = products.get(output);
-            if (binding == null || !binding.sources.equals(inputs)) {
-                if (binding != null && binding.preparing != null) return reject("REAPPLY");
-                var next = new Product(root, output, inputs);
-                if (binding != null) {
-                    binding.retire();
-                    binding.changed();
-                    next.dirty.markDirty();
-                }
-                products.put(output, next);
-                binding = next;
-            }
-            return binding.load(generate, read, reader, port, worker);
+            var binding = product(target, generate);
+            declared.add(binding.key.product);
+            binding.registration = new Key(path, method, binding.key.product);
+            if (binding.preparing != null) {
+                queue.follow(binding.preparing.thenAccept(answer -> {
+                    if (answer.get("errorCode").isPresent()) throw new IllegalStateException("成品生成失败 " + target);
+                }));
+            } else binding.check(() -> binding.valid(generate), generate);
+        } catch (IOException failure) {
+            throw new UncheckedIOException("检查烘焙成品失败 " + target, failure);
+        }
+    }
+
+    CompletionStage<DataObject> readBaked(BakeFunction generate, DataFileReader.Reader read,
+                                         DirtyMarkTransfer reader, BakeBackendImpl port, Executor worker) {
+        try {
+            var target = generate.getTarget();
+            if (target.isEmpty()) return reject("NO_BAKE_PRODUCT");
+            return product(target.get(), generate).load(generate, read, reader, port, worker);
         } catch (IllegalArgumentException | SecurityException invalid) {
             return reject("INVALID_PATH");
         } catch (IOException failure) {
@@ -240,6 +258,15 @@ final class BakeFiles {
     }
 
     void retain(List<String> path, String method, Set<Path> declared) {
+        // 接口方法可能在下一轮换目标或撤销目标。不要让旧文件继续触发同一个入口。
+        products.values().removeIf(product -> {
+            var key = product.registration;
+            if (key == null || !key.path.equals(path) || !key.method.equals(method) || declared.contains(key.product))
+                return false;
+            product.retire();
+            product.changed();
+            return true;
+        });
         bindings.entrySet().removeIf(entry -> {
             Key key = entry.getKey();
             if (!key.path.equals(path) || !key.method.equals(method) || declared.contains(key.product)) return false;
@@ -258,10 +285,8 @@ final class BakeFiles {
 
     /** 只允许 cache 下的共享文件和本端一级目录下的文件，不按账号、包或用途再建目录。 */
     private void requireProduct(Path root, Path target) {
-        if (root.equals(target.getParent())) {
-            String name = target.getFileName().toString();
-            if (!name.equalsIgnoreCase("client") && !name.equalsIgnoreCase("server")) return;
-        } else if (root.resolve(side.directory()).equals(target.getParent())) return;
+        if (target.startsWith(root)
+                && BuildFiles.bakeProduct(root.relativize(target).toString().replace('\\', '/'), side)) return;
         throw new IllegalArgumentException("烘焙成品必须直接放在 cache 或 cache/" + side.directory() + " 下 " + target);
     }
 
@@ -287,10 +312,11 @@ final class BakeFiles {
         }
     }
 
-    /** 按需读取只通知使用过该成品的桥，文件变化本身不执行生成函数。 */
+    /** 只通知使用过该成品的桥。主动扫描过的入口也可通过原登记方法复查。 */
     private final class Product extends Binding {
         private final Set<DirtyMarkTransfer> readers = Collections.newSetFromMap(new WeakHashMap<>());
         private CompletionStage<DataObject> preparing;
+        private Key registration;
 
         Product(Path root, Path output, List<Path> inputs) throws IOException {
             super(new Key(List.of(), "", output), null, inputs, root);
@@ -303,16 +329,33 @@ final class BakeFiles {
             previous.forEach(DirtyMarkTransfer::markDirty);
         }
 
+        @Override void recheck() {
+            if (registration != null) queue.recheck(registration.path, registration.method);
+        }
+
+        boolean valid(BakeFunction generate) {
+            try {
+                return Files.size(key.product) > 0 && generate.isValid();
+            } catch (IOException missing) {
+                return false;
+            }
+        }
+
         /** 只在首次接入或收到文件变化时核对来源。正常命中不解析原始文件。 */
         CompletionStage<DataObject> load(BakeFunction generate, DataFileReader.Reader read, DirtyMarkTransfer reader,
                                          BakeBackendImpl port, Executor worker) throws IOException {
             if (reader != null) readers.remove(reader);
+            if (queued != null) {
+                var status = queued.handle((ignored, failure) ->
+                        failure == null ? new org.blackhuhu.commandsystem.util.data_object.DataObject() : error("BAKE_FAILED"));
+                return after(status, read, reader, worker);
+            }
             if (preparing == null) {
                 synchronized (target) {
                     if (observed == null || event.markClean() || !Objects.equals(content(key.product), observed.product))
                         observe();
                     if (observed.missing()) return reject("FILE_NOT_FOUND");
-                    if (!dirty.isDirty() && generate.isValid()) {
+                    if (!dirty.isDirty() && valid(generate)) {
                         try {
                             return CompletableFuture.completedStage(decode(read, reader));
                         } catch (IOException invalid) {
@@ -326,7 +369,7 @@ final class BakeFiles {
                 var rejected = observed;
                 preparing = port.generateProduct(relative, input -> {
                     try {
-                        publish(input, generate, generate::isValid, rejected);
+                        if (!retired) publish(input, generate, () -> valid(generate), rejected);
                     } catch (IOException failure) {
                         throw new UncheckedIOException(failure);
                     }
@@ -335,8 +378,13 @@ final class BakeFiles {
                     return failure == null ? answer : error("BAKE_FAILED");
                 }, worker);
             }
-            // 只合并生成。读函数和返回值归每个调用者，不把一个桥的私有处理结果交给另一个桥。
-            return preparing.thenApplyAsync(status -> {
+            return after(preparing, read, reader, worker);
+        }
+
+        // 只合并生成。读函数和返回值归每个调用者，不把一个桥的私有处理结果交给另一个桥。
+        private CompletionStage<DataObject> after(CompletionStage<DataObject> work, DataFileReader.Reader read,
+                                                  DirtyMarkTransfer reader, Executor worker) {
+            return work.thenApplyAsync(status -> {
                 if (status.get("errorCode").isPresent()) return status.copy();
                 synchronized (target) {
                     if (retired || dirty.isDirty()) return error("REAPPLY");
@@ -403,7 +451,7 @@ final class BakeFiles {
                 queue.signal(ignored -> {
                     if (retired || !event.markClean()) return;
                     try {
-                        if (observe() && owner != null) queue.recheck(key.path, key.method);
+                        if (observe()) recheck();
                     } catch (IOException failure) {
                         dirty.markDirty();
                         changed();
@@ -414,6 +462,8 @@ final class BakeFiles {
                 // 管理器先停止受理生成函数，再释放本端的监听引用。
             }
         }
+
+        void recheck() { queue.recheck(key.path, key.method); }
 
         Version read() throws IOException {
             checkTarget(root, key.product);
@@ -459,7 +509,10 @@ final class BakeFiles {
                 return;
             }
             if (observed.missing()) return;
-            if (!dirty.isDirty() && valid.getAsBoolean()) return;
+            if (!dirty.isDirty()) {
+                if (valid.getAsBoolean()) return;
+                changed();
+            }
             dirty.markDirty();
             queued = new CompletableFuture<>();
             try {

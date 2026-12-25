@@ -142,7 +142,7 @@ public final class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseab
         if (path.getLast().isBlank() || storages.containsKey(path)
                 || path.size() == 1 && factories.containsKey(path.getFirst()))
             throw new IllegalArgumentException("存储键为空或重复 " + path);
-        storages.put(path, new LazyStorage(StorageDeclaration.scan(type), new RegisteredChildren(this, path)));
+        storages.put(path, new LazyStorage(StorageDeclaration.scan(type, side), new RegisteredChildren(this, path)));
         snapshot = null;
     }
 

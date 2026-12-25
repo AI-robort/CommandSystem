@@ -158,16 +158,15 @@ public final class BakeBackendImpl implements BakeBackend, BakeService, AutoClos
     }
 
     /** 持有本端生命周期直到每个等待者各自读完成品。普通数据桥不会进入这里。 */
-    public CompletionStage<DataObject> readBaked(Path product, BakeFunction generate, DataFileReader.Reader read,
-                                                DirtyMarkTransfer dirty) {
-        if (product == null || generate == null || read == null) return reject("INVALID_ARGUMENT");
+    public CompletionStage<DataObject> readBaked(BakeFunction generate, DataFileReader.Reader read,
+                                                 DirtyMarkTransfer dirty) {
         try {
             acquire();
         } catch (RejectedExecutionException stopped) {
             return reject("UNAVAILABLE");
         }
         try {
-            return queue.readBaked(product, generate, read, dirty).whenComplete((value, failure) -> finish());
+            return queue.readBaked(generate, read, dirty).whenComplete((value, failure) -> finish());
         } catch (RuntimeException failure) {
             finish();
             throw failure;

@@ -66,7 +66,7 @@ public interface DatabaseRegistry extends ModuleChildren {
     interface Storage extends ModuleChildren {
         Class<? extends DataStorage> type();
 
-        /** 按声明的方法名查找，不需为烘焙指定任务名。 */
+        /** 以本存储的方法名为键。带成品声明的函数通过 getTarget() 提供本端目标。 */
         Map<String, BakeFunction> bakes();
 
         Map<String, Config> defaultFiles();

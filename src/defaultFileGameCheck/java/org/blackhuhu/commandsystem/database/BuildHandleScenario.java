@@ -162,8 +162,7 @@ final class BuildHandleScenario {
                 work = readFiles(false).thenCompose(nothing -> lua.get("read", null))
                         .thenAccept(data -> {
                             check(text(data, "content").equals("return 'before'") && !dirty(lua), "Lua 原文初次读取失败");
-                            check(Files.notExists(ROOT.resolve("cache").resolve(client ? "client" : "server").resolve("summary.txt")),
-                                    "普通读取或启动扫描触发了未登记的生成函数");
+                            check(Files.isRegularFile(ROOT.resolve("cache/summary.txt")), "启动扫描未生成登记的成品");
                         }).thenCompose(nothing -> summary("RETURN 'BEFORE'", 1))
                         .thenCompose(nothing -> summary("RETURN 'BEFORE'", 1)).toCompletableFuture();
                 phase = 1;
