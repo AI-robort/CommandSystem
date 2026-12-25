@@ -1,130 +1,172 @@
 package org.blackhuhu.commandsystem.subsystem.control_pack;
 
-import net.minecraft.server.packs.resources.ResourceManager;
-import org.blackhuhu.commandsystem.api.database.table.DataTable;
-import org.blackhuhu.commandsystem.api.subsystem.control_pack.PackSource;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
+import org.blackhuhu.commandsystem.database.file.BuildReaderImpl;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
-import org.blackhuhu.commandsystem.subsystem.file_save.FileRegistryImpl;
-import org.blackhuhu.commandsystem.subsystem.file_save.RootFiles;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.version.VersionManager;
 
-import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
-/** 每个逻辑端一份。一次扫描同时为本端的账号选版，只读取清单，业务文件由句柄按需读取。 */
-public final class PackIndex {
+/** 每端一份版本索引。只重读变动的清单，按胜出身份分别通知使用它的读取桥。 */
+final class PackIndex {
     private static final System.Logger LOG = System.getLogger(PackIndex.class.getName());
     private static final String BUILD = "build.json";
-    private final RootFiles root;
-    private final FileRegistryImpl registry;
-    private final ChangeSignal changes = new ChangeSignal();
-    private volatile Scan current = new Scan();
+    private final Side side;
+    private final BuildReaderImpl builds;
+    private volatile Scan current;
 
-    PackIndex(FileRegistryImpl registry) {
-        this.root = registry.files();
-        this.registry = registry;
+    PackIndex(Side side, BuildReaderImpl builds) {
+        this.side = side;
+        this.builds = builds;
     }
 
-    /** 保留原手动重载入口。文件注册表统一发布资源，控制包和其他索引按需订阅。 */
-    public static void reload(DataTable table, ResourceManager resources) {
-        FileRegistryImpl.of(table).reload(resources);
+    void replace(BuildReaderImpl.Sources files, PackDefaults defaults) {
+        List<Runnable> notify;
+        synchronized (this) {
+            if (files != builds.sources()) return;
+            notify = publish(new Scan(files, defaults, current));
+        }
+        notify.forEach(Runnable::run);
     }
 
-    Side side() { return root.side(); }
-
-    void initialize() { current.entries(); }
-
-    PackBuild get(String key, DirtyMarkTransfer dirty) {
-        return get(key, null, dirty);
-    }
-
-    PackBuild get(String key, Side partition, DirtyMarkTransfer dirty) {
-        if (dirty != null) changes.watch(dirty);
+    Scan snapshot() {
         var scan = current;
-        var found = scan.entries().get(key);
-        if (found == null) return null;
-        var selected = found.declaration();
-        // 单人游戏的另一端可能已先写入只含自己分区的清单。只补整段缺失的分区，
-        // 不用原包覆盖用户改过的键，也不在角色不同的同名文件之间混读。
-        if (partition != null && selected.build().get(partition.directory()).isEmpty())
-            return scan.originals.getOrDefault(selected, selected);
-        return selected;
+        if (scan != null && scan.dirty.isDirty()) refresh(scan);
+        scan = current;
+        return scan == null || scan.files != builds.sources() ? null : scan;
     }
 
-    private final class Scan {
-        final DirtyMarkTransfer manifests = new DirtyMarkTransfer(this::changed);
-        private final Map<String, VersionManager.Entry<PackBuild>> selected = new LinkedHashMap<>();
-        private final Map<PackBuild, PackBuild> originals = new IdentityHashMap<>();
-        private boolean scanned;
+    // 身份和版本都可能变化。先重选，再对比新旧胜者，不能只通知改动前的身份。
+    private void refresh(Scan before) {
+        List<Runnable> notify;
+        synchronized (this) {
+            if (current != before || before.files != builds.sources()) return;
+            notify = publish(new Scan(before.files, before.defaults, before));
+        }
+        notify.forEach(Runnable::run);
+    }
 
-        private void changed() {
-            synchronized (PackIndex.this) {
-                if (current != this) return;
-                current = new Scan();
-            }
-            changes.changed();
+    private List<Runnable> publish(Scan scan) {
+        var before = current;
+        var notify = new ArrayList<Runnable>();
+        if (before != null) before.winners.forEach((key, old) -> {
+            if (scan.get(key) != old) notify.add(old.changes::changed);
+            else if (scan.files != before.files && old.pack.source() instanceof ResourcePackSource resource)
+                resource.reload(scan.files.resources(), notify);
+        });
+        current = scan;
+        // 先交接回调目标，再检查组装期间发生的变化，避免读到半新半旧的清单。
+        if (scan.local.values().stream().anyMatch(item -> item.dirty.isDirty())) scan.dirty.markDirty();
+        return notify;
+    }
+
+    synchronized void close() { current = null; }
+
+    /** 未换版的包沿用原有对象，其他身份的刷新不会撤销该包的在途读取或依赖订阅。 */
+    final class Choice {
+        final PackBuild pack;
+        private final ChangeSignal changes = new ChangeSignal();
+
+        Choice(PackBuild pack) { this.pack = pack; }
+
+        boolean live() {
+            var scan = current;
+            return scan != null && scan.files == builds.sources() && scan.get(pack.key()) == this;
         }
 
-        synchronized Map<String, VersionManager.Entry<PackBuild>> entries() {
-            if (scanned) return selected;
-            var resources = registry.resources(manifests);
-            selected.clear();
-            originals.clear();
-            var versions = new VersionManager<>(side().directory() + "/control_pack", selected);
-            scanCustom(versions);
-            resources.manifests(ControlPack.KEY).forEach((id, data) ->
-                    consider(versions, new ResourcePackSource(root, resources.manager(), id), data));
-            scanned = true;
-            return selected;
+        void watch(DirtyMarkTransfer mark) {
+            changes.watch(mark);
+            if (!live()) mark.markDirty();
         }
+    }
 
-        private void scanCustom(VersionManager<String, PackBuild> versions) {
-            var custom = root.root().resolve("custom");
-            if (!Files.isDirectory(custom)) return;
+    /** 即使文件损坏或刚被删除也保留监听，以便下次修复同一路径时重新参与选版。 */
+    private final class Local {
+        final DirtyMarkTransfer dirty;
+        final PackBuild pack;
+
+        Local(BuildReaderImpl.Sources files, String name) {
+            dirty = new DirtyMarkTransfer(() -> {
+                var scan = current;
+                if (scan != null && scan.local.get(name) == this) scan.dirty.markDirty();
+            });
+            var source = new LocalPackSource(files.root(), files.files(), name);
+            PackBuild parsed = null;
             try {
-                if (!root.checkedPath(new File("custom")).equals(root.root().toRealPath().resolve("custom")))
-                    throw new IllegalArgumentException("custom 不能越过目录链接");
-                try (var folders = Files.list(custom)) {
-                    folders.filter(Files::isDirectory).sorted().forEach(folder ->
-                            consider(versions, new LocalPackSource(root, folder.getFileName().toString()), null));
+                var data = source.read(BUILD, dirty);
+                if (!IssuedHandle.failed(data)) parsed = PackBuild.parse(source, data);
+                else {
+                    var code = data.get("errorCode").orElseThrow().toJava(String.class);
+                    if (!code.equals("FILE_NOT_FOUND")) throw new IOException(code);
                 }
-            } catch (IOException | IllegalArgumentException | SecurityException error) {
-                LOG.log(System.Logger.Level.WARNING, "无法扫描控制包目录 " + custom, error);
+            } catch (IOException | RuntimeException failure) {
+                LOG.log(System.Logger.Level.WARNING, "跳过控制包清单 " + source.address(BUILD) + "，" + failure.getMessage());
             }
+            pack = parsed;
+        }
+    }
+
+    final class Scan {
+        private final BuildReaderImpl.Sources files;
+        private final PackDefaults defaults;
+        // 公共监听回调只安排一次刷新，不在监听线程上读取文件或执行调用方的通知。
+        private final DirtyMarkTransfer dirty = new DirtyMarkTransfer(
+                () -> Thread.startVirtualThread(() -> refresh(this)));
+        private final Map<String, Choice> winners;
+        private final Map<String, Local> local;
+
+        private Scan(BuildReaderImpl.Sources files, PackDefaults defaults, Scan previous) {
+            this.files = files;
+            this.defaults = defaults;
+            var entries = new LinkedHashMap<String, VersionManager.Entry<PackBuild>>();
+            var versions = new VersionManager<>(side.directory() + "/control_pack", entries);
+            var candidates = new LinkedHashMap<String, Local>();
+            var originals = new IdentityHashMap<PackBuild, PackBuild>();
+            for (var name : defaults.folders()) {
+                var candidate = previous == null || previous.files != files ? null : previous.local.get(name);
+                if (candidate == null || candidate.dirty.isDirty()) candidate = new Local(files, name);
+                candidates.put(name, candidate);
+                if (candidate.pack != null) register(versions, "custom", candidate.pack);
+            }
+            local = Map.copyOf(candidates);
+            for (var resource : defaults.bundled()) {
+                var first = entries.get(resource.key());
+                if (first != null && first.declaration().source() instanceof LocalPackSource local
+                        && resource.source() instanceof ResourcePackSource original
+                        && local.folder.equals(original.copyFolder())
+                        && versions.compare(first.implementationVersion(), resource.version()) == 0) {
+                    // 单人游戏两端可能共用只有一端分区的副本。只允许对应的原包补齐整个缺失分区。
+                    originals.putIfAbsent(first.declaration(), resource);
+                } else register(versions, "resource", resource);
+            }
+            var selected = new LinkedHashMap<String, Choice>();
+            entries.forEach((key, entry) -> {
+                var winner = entry.declaration();
+                var pack = winner.section(side) != null ? winner : originals.getOrDefault(winner, winner);
+                var old = previous == null ? null : previous.get(key);
+                selected.put(key, old != null && sameSource(previous, old.pack, pack) ? old : new Choice(pack));
+            });
+            winners = Map.copyOf(selected);
         }
 
-        private void consider(VersionManager<String, PackBuild> versions, PackSource source, DataObject manifest) {
-            String address = source.address(BUILD);
-            try {
-                var data = manifest == null ? source.read(BUILD, manifests) : manifest;
-                if (IssuedHandle.failed(data)) {
-                    if ("FILE_NOT_FOUND".equals(PackBuild.text(data, "errorCode"))) return;
-                    throw new IOException("清单读取失败 " + PackBuild.text(data, "errorCode"));
-                }
-                var build = PackBuild.parse(source, data);
-                if (source instanceof ResourcePackSource resource) {
-                    String directory = PackDefaults.folder(resource.build());
-                    var local = selected.get(build.key());
-                    if (local != null && local.declaration().source() instanceof LocalPackSource file
-                            && file.directory().equals(directory)
-                            && versions.compare(local.implementationVersion(), build.version()) == 0) {
-                        originals.put(local.declaration(), build);
-                        return;
-                    }
-                }
-                String provider = source instanceof LocalPackSource ? "custom" : "resource";
-                versions.register(build.key(), new VersionManager.Entry<>(build.version(), provider, address, build));
-            } catch (IOException | RuntimeException error) {
-                LOG.log(System.Logger.Level.WARNING, "跳过控制包 " + address + "，" + error.getMessage());
-            }
+        private boolean sameSource(Scan previous, PackBuild old, PackBuild next) {
+            if (old == next) return true;
+            if (files.files() != previous.files.files() || !old.source().address(BUILD).equals(next.source().address(BUILD))
+                    || !old.manifest().equals(next.manifest())) return false;
+            return !(next.source() instanceof LocalPackSource) || files.root().equals(previous.files.root());
         }
+
+        private static void register(VersionManager<String, PackBuild> versions, String provider, PackBuild pack) {
+            versions.register(pack.key(), new VersionManager.Entry<>(pack.version(), provider, pack.source().address(BUILD), pack));
+        }
+
+        Choice get(String key) { return winners.get(key); }
     }
 }

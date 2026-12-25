@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.database.file.FileWebDocumentParser;
 import org.blackhuhu.commandsystem.api.database.file.FileWebParser;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
+import org.blackhuhu.commandsystem.api.subsystem.control_pack.PackSource;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
@@ -49,7 +50,7 @@ public final class FileWebStorage implements DataStorage {
     public static String canonical(String address, String relative) {
         var path = WebPath.root(address);
         if (!relative.isEmpty()) path = path.relative(relative);
-        return path.namespace().isEmpty() ? path.path() : path.handle() + ":" + path.request();
+        return path.address();
     }
 
     /** 同端同一完整版本共用一个只读标识。标识只允许检查版本，不授予文件访问权。 */
@@ -72,10 +73,26 @@ public final class FileWebStorage implements DataStorage {
     /** 在读取前检查本端实际选中的后缀声明，不加载解析器，也不对建网失败做降级。 */
     @ApiStatus.Internal
     public static boolean supports(AccountTable issuer, BuildReaderImpl builds, String address) {
-        var root = WebPath.root(address);
+        return supports(issuer, builds, WebPath.root(address));
+    }
+
+    private static boolean supports(AccountTable issuer, BuildReaderImpl builds, WebPath root) {
         var parser = issuer.declaration(List.of(FileWebParser.ROOT, root.suffix()));
         return parser != null && FileWebParser.class.isAssignableFrom(parser.type())
                 && (!root.resource() || builds.inMemory(root.suffix()));
+    }
+
+    /** 仅供已取得包内读取权限的本端业务使用。外部路径申请仍然走公共目录校验。 */
+    private record PackageRoot(WebPath root, BooleanSupplier access) {}
+
+    @ApiStatus.Internal
+    public static DataHandle inPack(AccountTable issuer, BuildReaderImpl builds, PackSource source,
+                                    String path, BooleanSupplier access) {
+        var root = WebPath.inPack(source, path);
+        if (!supports(issuer, builds, root)) return null;
+        var input = new org.blackhuhu.commandsystem.util.data_object.DataObject()
+                .withLocal(FileWebHandle.ROOT, new PackageRoot(root, access));
+        return issuer.issueLocal(FileWebParser.ROOT, input);
     }
 
     @Override public void init(DataObject shared) {
@@ -107,9 +124,12 @@ public final class FileWebStorage implements DataStorage {
     @RegisterDataBridge
     private CompletionStage<DataObject> read(DataTable table, DataObject input, DirtyMarkTransfer dirty) {
         var request = input.get(FileWebHandle.ROOT).orElseThrow().toJava(Request.class);
-        var access = ((AccountTable) table).access();
+        var branch = ((AccountTable) table).access();
+        var allowed = request.allowed;
+        BooleanSupplier access = () -> branch.getAsBoolean() && allowed.getAsBoolean();
         return CompletableFuture.supplyAsync(() -> {
             try {
+                if (!access.getAsBoolean()) return IssuedHandle.error("REAPPLY");
                 // 本次调用内每条路径只签发一次，缓存不持有这些账号权限。
                 var grants = new HashMap<WebPath, DataHandle>();
                 Function<WebPath, DataHandle> grant = path -> grants.computeIfAbsent(path, request::source);
@@ -117,13 +137,16 @@ public final class FileWebStorage implements DataStorage {
                     String pack = request.root.pack(builds::hasResource);
                     return new WebGraph(request.root, path -> {
                         if (!pack.equals(path.pack(builds::hasResource))) throw new WebGraphCache.Failure("INVALID_PATH");
-                        return files.get(path, () -> parse(request, path, grant.apply(path)));
+                        return files.get(path, () -> parse(request, path, grant));
                     });
                 });
                 // 等待同一任务的各个账号仍需分别复核来源，不沿用首个请求的权限。
-                for (var path : graph.nodes.keySet()) {
-                    if (!(grant.apply(path).getBridges().get("read") instanceof GuardedBridge<?> bridge)
-                            || !bridge.authorized()) return IssuedHandle.error("FORBIDDEN");
+                // 包内引用只能沿用同一包根，访问资格由本次选包和签发分支共同约束。
+                if (request.root.origin() == null) {
+                    for (var path : graph.nodes.keySet()) {
+                        if (!(grant.apply(path).getBridges().get("read") instanceof GuardedBridge<?> bridge)
+                                || !bridge.authorized()) return IssuedHandle.error("FORBIDDEN");
+                    }
                 }
                 request.subscribe(graph, dirty, access);
                 return new org.blackhuhu.commandsystem.util.data_object.DataObject()
@@ -139,10 +162,34 @@ public final class FileWebStorage implements DataStorage {
         }, Thread::startVirtualThread);
     }
 
-    private WebGraph.File parse(Request request, WebPath path, DataHandle source) {
+    private WebGraph.File parse(Request request, WebPath path, Function<WebPath, DataHandle> grant) {
         var parser = child(path.suffix());
         if (parser == null) throw new WebGraphCache.Failure("NO_PARSER");
         var signal = new WebGraphCache.Signal();
+        DataObject data;
+        if (path.origin() != null) {
+            if (path.resource() && !builds.inMemory(path.suffix())) throw new WebGraphCache.Failure("NO_READER");
+            try {
+                data = path.origin().read(path.path(), signal.dirty);
+            } catch (IOException failure) {
+                throw new WebGraphCache.Failure("READ_FAILED");
+            } catch (SecurityException denied) {
+                throw new WebGraphCache.Failure("INVALID_PATH");
+            }
+        } else {
+            var source = grant.apply(path);
+            watchSource(request, path, signal);
+            data = source.get("read", null).toCompletableFuture().join();
+        }
+        if (IssuedHandle.failed(data)) throw new WebGraphCache.Failure(data.get("errorCode").orElseThrow().toJava(String.class));
+        try {
+            return new WebGraph.File(path, signal, data, parser);
+        } catch (IOException | IllegalArgumentException invalid) {
+            throw new WebGraphCache.Failure("INVALID_IMPORT");
+        }
+    }
+
+    private void watchSource(Request request, WebPath path, WebGraphCache.Signal signal) {
         if (path.resource()) {
             if (!builds.inMemory(path.suffix())) throw new WebGraphCache.Failure("NO_READER");
             changes.watchResource(List.of(DefaultBuild.KEY), signal.dirty);
@@ -154,24 +201,19 @@ public final class FileWebStorage implements DataStorage {
                 throw new WebGraphCache.Failure("INVALID_PATH");
             }
         }
-        var data = source.get("read", null).toCompletableFuture().join();
-        if (IssuedHandle.failed(data)) throw new WebGraphCache.Failure(data.get("errorCode").orElseThrow().toJava(String.class));
-        try {
-            return new WebGraph.File(path, signal, data, parser);
-        } catch (IOException | IllegalArgumentException invalid) {
-            throw new WebGraphCache.Failure("INVALID_IMPORT");
-        }
     }
 
     private static final class Request {
         final WebPath root;
         final AccountTable issuer;
+        final BooleanSupplier allowed;
         private volatile WebGraph current;
         private DirtyMarkTransfer.Link listener;
 
-        Request(WebPath root, AccountTable issuer) {
+        Request(WebPath root, AccountTable issuer, BooleanSupplier allowed) {
             this.root = root;
             this.issuer = issuer;
+            this.allowed = allowed;
         }
 
         DataHandle source(WebPath path) {
@@ -211,15 +253,18 @@ public final class FileWebStorage implements DataStorage {
             if (data == null || !(table instanceof AccountTable issuer)) return table.handle(Map.of());
             var value = data.get(FileWebHandle.ROOT).filter(v -> !v.current().isNull())
                     .map(v -> v.toJava(Object.class)).orElse(null);
-            if (!(value instanceof String path)) return table.handle(Map.of());
-            WebPath root;
-            try { root = WebPath.root(path); }
-            catch (IllegalArgumentException invalid) { return table.handle(Map.of()); }
+            Request request;
+            if (value instanceof PackageRoot pack) {
+                request = new Request(pack.root, issuer, pack.access);
+            } else if (value instanceof String path) {
+                try { request = new Request(WebPath.root(path), issuer, () -> true); }
+                catch (IllegalArgumentException invalid) { return table.handle(Map.of()); }
+            } else return table.handle(Map.of());
             var input = new org.blackhuhu.commandsystem.util.data_object.DataObject()
-                    .withLocal(FileWebHandle.ROOT, new Request(root, issuer));
+                    .withLocal(FileWebHandle.ROOT, request);
             var storage = table.bridges(FileWebParser.ROOT, FileWebStorage.class);
             return table.handle(Map.of("read", storage.watch((web, active, mark) ->
-                    web.read(active, input, mark), () -> true)));
+                    web.read(active, input, mark), request.allowed)));
         }
     }
 }

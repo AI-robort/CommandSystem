@@ -147,6 +147,7 @@ public final class LuaStorage implements DataStorage {
                     return value instanceof luaRef.Creation mode ? mode
                             : luaRef.Creation.valueOf(field.toJava(String.class).toUpperCase(Locale.ROOT));
                 }).orElse(luaRef.Creation.MANUAL);
+                if (issuer.publicOnly()) return issuer.emptyRead();
                 var request = new Request(issuer, path, id, creation, snapshot);
                 var bound = LuaData.object(Map.of("request", request));
                 var storage = table.bridges(KEY, LuaStorage.class);

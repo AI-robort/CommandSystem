@@ -95,6 +95,21 @@ public final class AccountTable implements DataTable {
     }
 
     @Override public UUID getAccount() { require(); return state.account; }
+    /** 客户端的本地表也没有账号 UUID，但仍持有自己的动态数据。 */
+    public boolean publicOnly() { return state.publicOnly; }
+
+    /** 私有读取没有可用账号时只订阅当前绑定，不装载对应存储或创建节点。 */
+    public DataHandle emptyRead() {
+        requireIssuer();
+        if (!publicOnly()) throw new IllegalStateException("仅限未绑定的服务端玩家");
+        return handle(Map.of("read", GuardedBridge.empty(this)));
+    }
+
+    /** 扩展的读取桥在运行中才发现需要私有节点时，由权限包装返回空结果。 */
+    public static final class AccountRequired extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private AccountRequired() { super("当前玩家尚未绑定账号", null, false, false); }
+    }
     @Override public FileRegistry fileRegistry() { requireIssuer(); return state.registry.fileRegistry(); }
 
     @Override public void init(DataObject input) {
@@ -134,6 +149,7 @@ public final class AccountTable implements DataTable {
     @Override public CompletionStage<DataNode> getDataNode(String key) {
         try {
             var path = path(key);
+            if (publicOnly()) return CompletableFuture.failedStage(new AccountRequired());
             if (operation != null) return CompletableFuture.completedStage(operation.node());
             return getDataStorage(key).thenApply(storage -> {
                 synchronized (state) {
@@ -181,6 +197,7 @@ public final class AccountTable implements DataTable {
     }
 
     @Override public void markDirty(String key) {
+        if (publicOnly()) throw new AccountRequired();
         var target = path(key);
         if (operation != null) {
             operation.edit.touch(target);
@@ -192,6 +209,7 @@ public final class AccountTable implements DataTable {
     }
 
     @Override public void markSharedDirty(String key) {
+        if (publicOnly()) throw new AccountRequired();
         var target = path(key);
         if (operation != null) operation.notifyShared = true;
         else state.registry.changes(target).markDirty();
@@ -285,14 +303,17 @@ public final class AccountTable implements DataTable {
         private Operation(TableState.Slot slot, BooleanSupplier allowed, boolean writable) {
             this.slot = slot;
             this.allowed = allowed;
-            this.edit = new TableEdit(state, this::valid, writable);
+            this.edit = new TableEdit(state, this::valid, writable && !state.publicOnly);
             this.view = new AccountTable(AccountTable.this, binding, this);
         }
 
         private boolean valid() { return !done && binding.live && state.lifetime.live; }
         public DataStorage storage() { return slot.storage; }
         public DataTable table() { return view; }
-        public DataNode node() { return new AccountNode(state, slot, edit, this::valid); }
+        public DataNode node() {
+            if (state.publicOnly) throw new AccountRequired();
+            return new AccountNode(state, slot, edit, this::valid);
+        }
         public void enableWrites() {
             if (!valid() || !allowed.getAsBoolean()) throw new IllegalStateException("写入授权已失效");
             edit.enableWrites();

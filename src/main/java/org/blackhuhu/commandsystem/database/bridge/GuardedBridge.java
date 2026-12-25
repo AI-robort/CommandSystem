@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
@@ -56,8 +57,14 @@ public final class GuardedBridge<T extends DataStorage> implements PermissionBri
     }
 
     public boolean authorized() {
-        try { return table.valid() && allowed.getAsBoolean(); }
+        try { return table.valid() && !(prepareWrite && table.publicOnly()) && allowed.getAsBoolean(); }
         catch (RuntimeException invalid) { return false; }
+    }
+
+    /** 空读取只受本次玩家绑定约束，建号、换号或断线都会使原句柄失效。 */
+    public static GuardedBridge<DataStorage> empty(AccountTable table) {
+        return new GuardedBridge<>(table, List.of(), DataStorage.class, List.of(),
+                table::publicOnly, input -> input == null, false, null);
     }
 
     public boolean grantedBy(AccountTable issuer) { return table == issuer && authorized(); }
@@ -76,6 +83,7 @@ public final class GuardedBridge<T extends DataStorage> implements PermissionBri
 
     @Override public CompletionStage<Void> prepare() {
         if (!authorized()) return CompletableFuture.failedStage(new IllegalStateException("REAPPLY"));
+        if (action == null) return CompletableFuture.completedStage(null);
         try {
             return table.prepare(path).thenAccept(storage -> {
                 if (!authorized()) throw new IllegalStateException("REAPPLY");
@@ -97,6 +105,7 @@ public final class GuardedBridge<T extends DataStorage> implements PermissionBri
         try { input = data == null ? null : data.copy(); }
         catch (IllegalArgumentException invalid) { return IssuedHandle.failure("INVALID_INPUT"); }
         if (!accepts(input)) return IssuedHandle.failure("INVALID_INPUT");
+        if (action == null) return CompletableFuture.completedStage(new org.blackhuhu.commandsystem.util.data_object.DataObject());
         var result = new CompletableFuture<DataObject>();
         try {
             table.acquire(path, allowed, !prepareWrite).whenComplete((op, error) -> {
@@ -147,6 +156,8 @@ public final class GuardedBridge<T extends DataStorage> implements PermissionBri
         Throwable failure = null;
         try (op) {
             if (!authorized() || !accepts(input)) output = IssuedHandle.error("REAPPLY");
+            else if (table.publicOnly() && missingAccount(error))
+                output = new org.blackhuhu.commandsystem.util.data_object.DataObject();
             else if (error != null) failure = error;
             else if (answer == null || !BusinessData.valid(answer, false)) output = IssuedHandle.error("INVALID_RESULT");
             else if (IssuedHandle.failed(answer)) output = answer.copy();
@@ -165,5 +176,10 @@ public final class GuardedBridge<T extends DataStorage> implements PermissionBri
         if (failure != null || IssuedHandle.failed(output)) mark.markDirty();
         if (failure != null) result.completeExceptionally(failure);
         else result.complete(output);
+    }
+
+    private static boolean missingAccount(Throwable failure) {
+        while (failure instanceof CompletionException && failure.getCause() != null) failure = failure.getCause();
+        return failure instanceof AccountTable.AccountRequired;
     }
 }

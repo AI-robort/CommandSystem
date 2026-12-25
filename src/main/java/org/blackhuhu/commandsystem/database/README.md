@@ -32,7 +32,7 @@ DataHandle handle = client.remote().getHandle("test:profile/root", null);
 CompletionStage<DataObject> result = handle.get("read", null);
 ```
 
-示例键来自[游戏检查存储](../../../../../../accountGameCheck/java/org/blackhuhu/commandsystem/database/AccountGameProbe.java)，只在测试世界注册。调用本地存储时使用 `client.call(handleKey, request)`。客户端玩家表和系统表互相独立。服务端首次登录创建账号，之后恢复绑定。切号和断线不删除服务端账号数据。
+示例键来自[游戏检查存储](../../../../../../accountGameCheck/java/org/blackhuhu/commandsystem/database/AccountGameProbe.java)，只在测试世界注册。调用本地存储时使用 `client.call(handleKey, request)`。客户端玩家表和系统表互相独立。服务端登录只恢复已有绑定，登录或查看数据不会创建账号。未建号玩家可以读取已授权的公共数据，私有读取返回空对象。显式建号或换号后要重新申请句柄。切号和断线不删除服务端账号数据。
 
 - 服务端通过 `ServerAccountManager.getInstance().call(identity, handleKey, request)` 选表。无身份入口拒绝申请。系统身份只用于本端。
 - 跨端通过 `client.remote().getHandle(handleKey, request)` 申请。双方须声明对应的句柄和返回键。服务端只使用实际连接的玩家身份。

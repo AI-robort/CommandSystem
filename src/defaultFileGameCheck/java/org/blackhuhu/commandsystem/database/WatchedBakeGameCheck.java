@@ -19,14 +19,18 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.PlayerIdentity;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity.SystemIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** 专用测试服使用游戏本身的玩家登录流程取得身份，所有读取均经注册句柄。 */
@@ -63,12 +67,43 @@ public final class WatchedBakeGameCheck {
         }
     }
 
+    private static DataObject result(DataHandle handle, String op, DataObject data) {
+        return handle.get(op, data).toCompletableFuture().orTimeout(10, TimeUnit.SECONDS).join();
+    }
+
+    private static void provision(GameTestHelper test, Login login) {
+        var gui = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("key", "starter"));
+        var path = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("path", "shared/test.lua"));
+        var guest = login.call("get_control_build", null);
+        var shared = login.call("get_build", gui);
+        var root = result(shared, "read", null).get("root").orElseThrow().toJava(FileWebImport.class);
+        test.assertTrue(root.data().get("title").isPresent(), "没有账号时不能读取公共根清单");
+        test.assertTrue(result(guest, "read", null).values().isEmpty()
+                && result(login.call("get_control_build", gui), "read", null).values().isEmpty()
+                && result(login.call("lua_instance", path), "read", null).values().isEmpty(), "未建号时取得了私有数据");
+        test.assertTrue(login.call("test:provision", null).getBridges().isEmpty(), "玩家获得管理员测试入口");
+        var admin = ServerAccountManager.getInstance().call(new SystemIdentity() {}, "test:provision", null);
+        var input = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of("player", login.player.getUUID()));
+        test.assertTrue(result(admin, "create", input).get("created").orElseThrow().toJava(Boolean.class),
+                "登录或公共读取创建了玩家账号");
+        test.assertTrue(guest.getBridges().get("read").getDirtyMark().getAsBoolean()
+                && shared.getBridges().get("read").getDirtyMark().getAsBoolean()
+                && "REAPPLY".equals(result(guest, "read", null).get("errorCode").orElseThrow().toJava(String.class)),
+                "显式建号没有撤销未绑定的访问权限");
+        try { root.path(); throw new AssertionError("建号后旧文件网仍能访问"); }
+        catch (IllegalStateException expected) { }
+    }
+
     // 加速测试服约 4 秒就能推进 30000 tick。为多轮真实文件通知留出时间，各场景仍独立限制等待秒数。
     @GameTest(template = "village/plains/houses/plains_small_house_1", timeoutTicks = 120000)
     public static void watchBake(GameTestHelper test) {
         var primary = login(test, "HandleReader");
         boolean checkFiles = System.getProperty("commandsystem.playerHandleCheck") != null;
         var peer = checkFiles ? login(test, "OtherReader") : null;
+        if (checkFiles) {
+            provision(test, primary);
+            provision(test, peer);
+        }
         var files = checkFiles ? new BuildHandleScenario(primary::call, false) : null;
         if (files != null) files.secondPlayer(peer::call);
         var lua = checkFiles ? new LuaHandleScenario(primary::call, primary.player.getUUID()) : null;
@@ -111,11 +146,13 @@ public final class WatchedBakeGameCheck {
                     finally { peer.close(); }
                 }
                 Files.writeString(Path.of("bake-watch-check.txt"),
-                        (files == null ? "" : "SERVER shared assets build, starter=tech, client selector hidden, legacy ignored, Lua read and refreshed\n"
+                        (files == null ? "" : "Guest login: public graph, empty control build and Lua, explicit provisioning revoked guest access\n"
+                                + "SERVER shared assets build, starter=tech, client selector hidden, legacy ignored, Lua read and refreshed\n"
                                 + "Datapack reload picked the shared assets override, server path and refreshed config verified\n"
                                 + "file_web/read: two players, aliases, cycles, scoped parents, shared refresh, removal, recovery, reload\n"
                                 + "HTML FileRoot via file_web/get_build: templates, cyclic imports, CSS and Lua embedding, grants and refresh verified\n"
                                 + "Nested pack isolation, in-pack parent paths and custom in-memory resource parser verified\n"
+                                + "get_control_build/read: unselected server account received empty objects for section and feature, side rejected\n"
                                 + "get_build/read: server key isolation, direct root node, raw file, player identity, reload and dirty propagation\n"
                                 + "lua_instance/read: HTML entry, script-only dependencies, exported functions, isolation and reload verified\n"
                                 + "lua_instance/read: two players with the same ID, private data, compiled imports, frame cancellation, hot reload and logout verified\n"

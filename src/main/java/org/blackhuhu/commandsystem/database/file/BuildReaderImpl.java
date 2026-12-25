@@ -1,7 +1,6 @@
 package org.blackhuhu.commandsystem.database.file;
 
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.packs.resources.ResourceManager;
 import org.blackhuhu.commandsystem.api.database.file.BuildReader;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.storage.StorageChanges;
@@ -9,6 +8,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.subsystem.file_save.defaults.BuildFiles;
+import org.blackhuhu.commandsystem.subsystem.file_save.defaults.BuildResources;
 import org.blackhuhu.commandsystem.util.file_reader_write.ResourceFileReader;
 import org.jetbrains.annotations.ApiStatus;
 
@@ -23,7 +23,7 @@ import java.util.function.Supplier;
 /** 每个存储持有自己的资源依赖，实际清单与文件服务取自同一端的最新一轮发布。 */
 @ApiStatus.Internal
 public final class BuildReaderImpl implements BuildReader {
-    public record Sources(Path root, DataFileReader files, ResourceManager resources, DataObject section) {}
+    public record Sources(Path root, DataFileReader files, BuildResources resources, DataObject section) {}
 
     private final StorageChanges changes;
     private final Supplier<Sources> active;
@@ -38,7 +38,7 @@ public final class BuildReaderImpl implements BuildReader {
         this.issue = issue;
     }
 
-    Sources sources() { return active.get(); }
+    public Sources sources() { return active.get(); }
 
     /** 按与 command_system 读取桥相同的根目录和链接规则定位公共监听目标。 */
     public Path publicFile(String path) throws IOException {

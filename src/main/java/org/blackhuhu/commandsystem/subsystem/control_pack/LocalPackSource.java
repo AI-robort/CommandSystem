@@ -1,31 +1,43 @@
 package org.blackhuhu.commandsystem.subsystem.control_pack;
 
+import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.subsystem.control_pack.PackSource;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
-import org.blackhuhu.commandsystem.subsystem.file_save.RootFiles;
+import org.blackhuhu.commandsystem.subsystem.file_save.defaults.BuildFiles;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 
-record LocalPackSource(RootFiles root, String directory) implements PackSource {
+/** 每次扫描为一个本地包建立一个来源。文件网按来源实例区分目录和清单代次。 */
+final class LocalPackSource implements PackSource {
+    private final Path root;
+    private final DataFileReader files;
+    final String folder;
+
+    LocalPackSource(Path root, DataFileReader files, String folder) {
+        this.root = root;
+        this.files = files;
+        this.folder = folder;
+    }
+
     @Override public String address(String path) {
-        return "control_pack:" + directory + "/" + path;
+        return ControlPack.KEY + ":" + folder + "/" + path;
     }
 
     File relativeFile(String path) throws IOException {
-        if (!RootFiles.relativeFile(path) || !RootFiles.relativeFile(directory)) throw new IllegalArgumentException("无效的控制包路径");
-        var file = new File("custom/" + directory, path);
-        // 根目录允许指向根内的链接，控制包还需限制到本包，含目录连接和缺失文件的父目录。
-        Path expected = root.root().toRealPath().resolve(file.toPath());
-        if (!root.checkedPath(file).equals(expected)) throw new IllegalArgumentException("控制包路径跨越链接");
-        return file;
+        var checked = BuildFiles.checkedPackFile(root, folder, path);
+        return root.relativize(checked).toFile();
     }
 
-    @Override public DataObject read(String path, DirtyMarkTransfer dirty) throws IOException {
-        Path target = root.root().resolve(relativeFile(path).toPath());
-        if (root.watcher() != null) root.watcher().watch(target, dirty);
-        return root.files().reader(target);
+    @Override public DataObject read(String path, DirtyMarkTransfer dirty) {
+        Path target;
+        try {
+            target = BuildFiles.checkedPackFile(root, folder, path);
+        } catch (IOException invalid) {
+            throw new IllegalArgumentException("控制包目录或文件无法安全定位 " + path, invalid);
+        }
+        return files.reader(target, dirty);
     }
 }

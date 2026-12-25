@@ -28,10 +28,10 @@ public final class DefaultFiles {
         if (!(registry instanceof DatabaseRegistryImpl runtime))
             throw new IllegalArgumentException("需要本端管理器的运行时注册表");
         var root = build.ROOT.resolve(configDirectory);
-        var resources = new BuildResources(manager);
+        var resources = new BuildResources(manager, side);
         try {
             // 先发布本端快照。子模块可以在自己的第一次回调中读取，不依赖扫描顺序。
-            runtime.publish(side, new BuildReaderImpl.Sources(root, files, manager, resources.rootSection(side)));
+            runtime.publish(side, new BuildReaderImpl.Sources(root, files, resources, resources.rootSection(side)));
             var entries = runtime.storages();
             var common = FileModuleRegister.path(CommandSystemFiles.KEY);
             // 先补齐公共目录。其他模块在第一次 get 时就可以按清单读取这些本地文件。

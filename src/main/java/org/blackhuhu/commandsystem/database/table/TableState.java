@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
+import org.blackhuhu.commandsystem.util.Side;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -39,6 +40,7 @@ final class TableState {
     final DatabaseRegistryImpl registry;
     final UUID account;
     final boolean system;
+    final boolean publicOnly;
     final Runnable changed;
     final Supplier<FileWatchService> watcher;
     final AccountBinding lifetime = new AccountBinding();
@@ -51,6 +53,7 @@ final class TableState {
         this.registry = registry;
         this.account = account;
         this.system = system;
+        this.publicOnly = account == null && registry.side() == Side.SERVER;
         this.changed = changed;
         this.watcher = watcher;
         initial.forEach((path, value) -> slots.put(path, new Slot(path, value)));
@@ -112,7 +115,7 @@ final class TableState {
         Thread.startVirtualThread(() -> {
             try {
                 DataStorage storage = resolve(path);
-                TableEdit.initialize(this, slot, () -> lifetime.live,
+                if (!publicOnly) TableEdit.initialize(this, slot, () -> lifetime.live,
                         node -> storage.load(node, slot.initial == null ? null : slot.initial.copy()));
                 synchronized (this) {
                     require(slot);

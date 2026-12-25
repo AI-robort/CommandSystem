@@ -98,9 +98,20 @@ public final class DatabaseChannelCheck {
     private void run() throws Exception {
         var db = ServerAccountManager.getInstance();
         var manager = ClientManager.getInstance();
-        check(db.createAccount(alice) && db.createAccount(bob), "创建失败");
         server.bind();
         inbound();
+        var guest = manager.remote().getHandle("wire", null);
+        var initial = guest.get("read", null);
+        pump(initial.toCompletableFuture()::isDone);
+        check(await(initial).values().isEmpty() && !guest.getBridges().get("read").getDirtyMark().getAsBoolean(),
+                "未绑定玩家不应读到私有数据");
+        var attempt = guest.get("save", number(5));
+        pump(attempt.toCompletableFuture()::isDone);
+        check(await(attempt).values().isEmpty() && writes == 0, "未绑定玩家修改了账号数据");
+        check(db.createAccount(alice) && db.createAccount(bob), "查看数据时已经创建了账号");
+        inbound();
+        check(guest.getBridges().get("read").getDirtyMark().getAsBoolean()
+                && code(await(guest.get("read", null))).equals("REAPPLY"), "建号未刷新跨端授权");
         check(manager.remote().getHandle("local", null).getBridges().isEmpty()
                 && ServerAccountManager.Lifecycle.remote(A).getHandle("local", null).getBridges().isEmpty(), "本地句柄跨端");
         var remote = manager.remote().getHandle("wire", null);

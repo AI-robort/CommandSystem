@@ -63,6 +63,19 @@ public final class BuildFiles {
         return target == null ? files.target(name) : target;
     }
 
+    /** 仅控制包来源使用。包目录只能是 custom 下的直属目录，不能沿链接或经过另一个包根。 */
+    public static Path checkedPackFile(Path root, String folder, String name) throws IOException {
+        if (!relativeFile(folder) || folder.contains("/")) throw new IllegalArgumentException("无效控制包目录");
+        var pack = new BuildFiles(root, build.CONTROL_PACK.directory() + "/" + folder);
+        var target = pack.target(name);
+        pack.existing(name);
+        for (var dir = target.getParent(); !dir.equals(pack.directory); dir = dir.getParent()) {
+            if (attributes(dir.resolve("build.json")) != null)
+                throw new IllegalArgumentException("路径进入了另一个控制包 " + name);
+        }
+        return target;
+    }
+
     private Path target(String name) {
         if (directory.equals(root) && !publicFile(name))
             throw new IllegalArgumentException("根清单不能写入保留路径 " + name);

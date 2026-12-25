@@ -113,8 +113,12 @@ public final class AccountBridgeCheck {
             var sys = server.getSystemAccount().getAccount();
             check(client.getPlayerAccount() != client.getSystemAccount() && client.getPlayerAccount().getAccount() == null,
                     "客户端持有服务端账号或共用表");
-            check(server.call(alice, "test", null).key().orElseThrow().equals(DataHandle.errorKey), "未绑定回退到了系统账号");
+            var guest = server.call(alice, "test", null);
+            check(await(guest.get("child", number(123))).values().isEmpty()
+                    && !guest.getBridges().get("child").getDirtyMark().getAsBoolean(), "未绑定时访问了账号节点");
             check(server.createAccount(alice) && server.createAccount(bob) && !server.createAccount(alice), "重复创建账号");
+            check(guest.getBridges().get("child").getDirtyMark().getAsBoolean()
+                    && code(await(guest.get("child", number(321)))).equals("REAPPLY"), "建号后旧权限仍有效");
             UUID a = server.getAccountUuid(alice), b = server.getAccountUuid(bob);
             check(!a.equals(b) && !sys.equals(a) && !server.setAccount(alice, sys), "玩家账号与系统账号混淆");
             DataTable table = server.getDataTable(a);
@@ -143,6 +147,16 @@ public final class AccountBridgeCheck {
                     && server.getRegistry().call("test", null).getBridges().isEmpty(), "无身份调用取得了系统授权");
             check(number(await(server.call(system, "test", null).get("write", number(3)))) == 3,
                     "服务端系统入口没有选中系统表");
+            var newcomerId = UUID.randomUUID();
+            PlayerIdentity newcomer = () -> newcomerId;
+            var anonymous = server.call(newcomer, "test", null);
+            check(await(anonymous.get("read", null)).values().isEmpty() && loaded.get() == 3,
+                    "未建号查看资料时误读系统数据或装载了账号节点");
+            check(!server.setAccount(newcomer, sys) && server.setAccount(newcomer, a)
+                    && anonymous.getBridges().get("read").getDirtyMark().getAsBoolean()
+                    && code(await(anonymous.get("read", null))).equals("REAPPLY"), "首次绑定已有账号未刷新");
+            check(number(await(server.call(newcomer, "test", null).get("read", null))) == 7
+                    && loaded.get() == 3 && !read.getDirtyMark().getAsBoolean(), "首次绑定创建了额外的账号或影响原玩家");
             check(number(await(client.getRegistry().call("test", null).get("read", null))) == 0
                     && created.get() == 2, "客户端未独立创建");
             check(number(await(handle.get("child", number(18)))) == 18, "子模块数据桥");

@@ -88,7 +88,18 @@ public final class AccountClientCheck {
             PlayerIdentity player = () -> uuid;
             var client = ClientManager.getInstance();
             var host = game.getSingleplayerServer();
-            if (step == 1 || step == 8) {
+            if (step == 1) {
+                handle = client.remote().getHandle(KEY, null);
+                if (handle.getBridges().isEmpty()) return;
+                work = handle.get(OP, null).thenCompose(answer -> {
+                    check(answer.values().isEmpty(), "未建号时读取到私有记录");
+                    return provision(uuid);
+                }).toCompletableFuture();
+                step = 20;
+                return;
+            }
+            if (step == 20 && !handle.getBridges().get(OP).getDirtyMark().getAsBoolean()) return;
+            if (step == 20 || step == 8) {
                 handle = client.remote().getHandle(KEY, null);
                 if (handle.getBridges().isEmpty()) return;
                 read = handle.getBridges().get(OP);

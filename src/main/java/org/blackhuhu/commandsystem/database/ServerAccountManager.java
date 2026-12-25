@@ -39,6 +39,8 @@ public final class ServerAccountManager extends AbstractDatabaseManager
     private final Map<UUID, AccountTable> accounts = new LinkedHashMap<>();
     private final Map<UUID, UUID> players = new LinkedHashMap<>();
     private final Map<UUID, AccountTable> selected = new LinkedHashMap<>();
+    /** 无账号的本端公共读取共用一个只读上下文，不分配 UUID，不进入账号表集合或世界存档。 */
+    private final AccountTable publicReads;
     private final Consumer<UUID> switched;
     private UUID system;
     private volatile boolean stopping;
@@ -48,6 +50,7 @@ public final class ServerAccountManager extends AbstractDatabaseManager
         this.server = server;
         this.world = world;
         this.switched = switched;
+        publicReads = table(null, false, Map.of(), () -> {});
         Load();
     }
 
@@ -70,9 +73,11 @@ public final class ServerAccountManager extends AbstractDatabaseManager
     private CrossSideHandle issuePlayer(UUID player, boolean remote) {
         AccountTable view;
         synchronized (this) {
+            if (player == null) return (key, data) -> IssuedHandle.reject("FORBIDDEN");
             var id = players.get(player);
-            if (stopping || id == null || id.equals(system)) return (key, data) -> IssuedHandle.reject("REAPPLY");
-            view = selected.computeIfAbsent(player, ignored -> accounts.get(id).bind(player));
+            var owner = id == null ? publicReads : accounts.get(id);
+            if (stopping || owner == null || system.equals(id)) return (key, data) -> IssuedHandle.reject("REAPPLY");
+            view = selected.computeIfAbsent(player, ignored -> owner.bind(player));
         }
         return (key, data) -> !stopping && view.valid()
                 ? IssuedHandle.issue(getRegistry(), view, key, data, remote) : IssuedHandle.reject("REAPPLY");
@@ -95,23 +100,28 @@ public final class ServerAccountManager extends AbstractDatabaseManager
 
     @Override public boolean createAccount(PlayerIdentity identity) {
         var player = identity == null ? null : identity.playerUuid();
+        Runnable notify;
         synchronized (this) {
             if (stopping || player == null || players.containsKey(player)) return false;
             UUID id;
             do { id = UUID.randomUUID(); } while (accounts.containsKey(id));
             accounts.put(id, table(id, false, Map.of(), world::changed));
+            notify = selected.containsKey(player) ? invalidate(player) : null;
             players.put(player, id);
             world.changed();
-            return true;
         }
+        if (notify != null) {
+            notify.run();
+            switched.accept(player);
+        }
+        return true;
     }
 
     @Override public boolean setAccount(PlayerIdentity identity, UUID id) {
         var player = identity == null ? null : identity.playerUuid();
         Runnable notify;
         synchronized (this) {
-            if (stopping || player == null || !players.containsKey(player)
-                    || system.equals(id) || !accounts.containsKey(id)) return false;
+            if (stopping || player == null || system.equals(id) || !accounts.containsKey(id)) return false;
             if (id.equals(players.get(player))) return true;
             notify = invalidate(player);
             players.put(player, id);
@@ -156,6 +166,7 @@ public final class ServerAccountManager extends AbstractDatabaseManager
             if (stopping) return;
             stopping = true;
         }
+        publicReads.close();
         var finalTables = TableShutdown.finish(List.copyOf(accounts.values()), server, world.last().tables());
         world.freeze(new WorldAccounts.Image(system, players, finalTables));
         synchronized (this) {

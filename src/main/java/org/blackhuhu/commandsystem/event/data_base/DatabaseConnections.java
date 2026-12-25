@@ -15,7 +15,6 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.data.transport.DataObjectTransfer.Part;
-import org.blackhuhu.commandsystem.database.ServerAccountManager;
 import org.blackhuhu.commandsystem.database.network.ClientDatabaseSession;
 import org.blackhuhu.commandsystem.database.network.ServerDatabaseSession;
 import org.blackhuhu.commandsystem.register_list.DatabasePayloadRegister.Payload;
@@ -40,11 +39,11 @@ public final class DatabaseConnections {
             old.close();
             return true;
         });
-        ServerAccountManager.getInstance().createAccount(() -> id);
         var connection = player.connection.getConnection();
         var channel = new ServerDatabaseSession(id, player.server, connection::isConnected,
                 part -> PacketDistributor.sendToPlayer(player, new Payload(part)));
         online.put(connection, channel);
+        // 只握手建立本次连接的请求通道。未绑定玩家不创建、同步或恢复账号。
         channel.bind();
     }
 

@@ -30,8 +30,7 @@ sourceSets.main.java {
         'event/file_save': ['ClientFileEvents', 'ServerFileEvents'],
         'subsystem/DataBase': ['GestureStorage', 'GestureHandle'],
         'subsystem/file_save': ['RootFiles', 'FileRegistryImpl', 'RootFileStorage', 'RootFileHandle'],
-        'subsystem/control_pack': ['ClientPacks', 'ControlPack', 'ControlPackHandle', 'LocalPackSource',
-                                   'PackBuild', 'PackIndex', 'ResourcePackSource']
+        'subsystem/control_pack': ['ClientPacks', 'ControlPackHandle']
     ].each { directory, names ->
         names.each { name -> exclude "org/blackhuhu/commandsystem/${directory}/${name}.java" }
     }
@@ -78,6 +77,7 @@ def previousCheck = moduleHandleCheck
     databaseRegistrationCheck: 'api.DatabaseRegistrationCheck',
     moduleChildrenCheck: 'api.ModuleChildrenCheck',
     defaultFileCheck: 'api.DefaultFileCheck',
+    controlBuildCheck: 'api.ControlBuildCheck',
     bakeQueueCheck: 'api.BakeQueueCheck',
     accountBridgeCheck: 'api.AccountBridgeCheck',
     databaseChannelCheck: 'api.DatabaseChannelCheck',

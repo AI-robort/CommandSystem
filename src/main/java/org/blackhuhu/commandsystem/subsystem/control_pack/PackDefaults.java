@@ -1,77 +1,51 @@
 package org.blackhuhu.commandsystem.subsystem.control_pack;
 
 import net.minecraft.resources.ResourceLocation;
-import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.ConfigWriter;
-import org.blackhuhu.commandsystem.api.subsystem.file_save.RegisterFileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileModule;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
+import org.blackhuhu.commandsystem.database.file.BuildReaderImpl;
 import org.blackhuhu.commandsystem.database.file.build;
 
-import java.io.File;
+import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.Optional;
-import java.util.UUID;
+import java.util.List;
 
-/** 只准备控制包副本，不依赖玩家选包、账号表和读取句柄。 */
-@Version("1.0")
-@RegisterFileModule(PackDefaults.KEY)
-public final class PackDefaults implements FileModule, Config {
-    public static final String KEY = "control_pack";
+/** 在写入头有效期间完成资源发现和补缺。传给索引的只有清单快照和目录名。 */
+record PackDefaults(List<PackBuild> bundled, List<String> folders) {
     private static final System.Logger LOG = System.getLogger(PackDefaults.class.getName());
 
-    @Override public Optional<File> resolve(String request) { return Optional.empty(); }
-
-    @Override public boolean has(String key, Class<?> type, Class<?>... required) {
-        if (key.isBlank() || !type.isInterface()) throw new IllegalArgumentException("需要有效的键和接口");
-        for (var contract : required)
-            if (!contract.isInterface()) throw new IllegalArgumentException("需要接口类型");
-        return false;
-    }
-
-    @Override public void create(ConfigWriter writer) {
-        prepare(writer);
-    }
-
-    static void prepare(ConfigWriter writer) {
+    static PackDefaults prepare(ConfigWriter writer, BuildReaderImpl.Sources sources) {
         String directory = build.CONTROL_PACK.directory();
         var handled = new HashSet<String>();
-        writer.manifests(KEY).forEach((id, data) -> {
+        var candidates = new ArrayList<PackBuild>();
+        writer.manifests(ControlPack.KEY).forEach((id, data) -> {
             try {
-                String name = folder(id);
-                if (!handled.add(name)) throw new IllegalArgumentException("同名副本 " + name);
-                checkIdentity(data);
-                if (copyToLocal(data)) writer.build(directory + "/" + name, id);
+                var source = new ResourcePackSource(sources.resources(), sources.files(), id);
+                String name = source.copyFolder();
+                var candidate = PackBuild.parse(source, data);
+                boolean copy = copyToLocal(data);
+                candidates.add(candidate);
+                if (!handled.add(name)) {
+                    LOG.log(System.Logger.Level.WARNING, "副本目录重名，保留独立资源候选 " + id);
+                } else if (copy) {
+                    writer.build(directory + "/" + name, id);
+                }
             } catch (RuntimeException error) {
-                LOG.log(System.Logger.Level.WARNING, "跳过控制包副本 " + id + "，" + error.getMessage());
+                LOG.log(System.Logger.Level.WARNING, "跳过控制包清单 " + id + "，" + error.getMessage());
             }
         });
-        // 手工放入的包也可使用 copy。已关闭复制的资源包不能由这次遍历再次补写。
-        for (String name : writer.localFolders(directory))
+        // 包括手工安装的包和关闭复制之前已存在的副本。关闭复制不能令旧副本退出选版。
+        var local = writer.localFolders(directory);
+        for (String name : local)
             if (!handled.contains(name)) writer.build(directory + "/" + name, null);
-    }
-
-    private static void checkIdentity(DataObject data) {
-        var info = data.get("packinfo").orElseThrow(() -> new IllegalArgumentException("缺少 packinfo"))
-                .toJava(DataObject.class);
-        text(info, "id");
-        text(info, "version");
-        String uuid = text(info, "uuid");
-        if (!UUID.fromString(uuid).toString().equalsIgnoreCase(uuid))
-            throw new IllegalArgumentException("uuid 格式错误");
-    }
-
-    private static String text(DataObject info, String key) {
-        Object value = info.get(key).filter(v -> !v.current().isNull()).map(v -> v.toJava(Object.class)).orElse(null);
-        if (value instanceof String s && !s.isBlank()) return s;
-        throw new IllegalArgumentException("packinfo 缺少 " + key);
+        return new PackDefaults(List.copyOf(candidates), List.copyOf(local));
     }
 
     static String folder(ResourceLocation id) {
         String path = id.getPath();
-        int start = KEY.length() + 1;
-        if (path.lastIndexOf('/') <= start) throw new IllegalArgumentException("控制包缺少独立目录 " + id);
+        int start = ControlPack.KEY.length() + 1;
+        if (!path.startsWith(ControlPack.KEY + "/") || path.lastIndexOf('/') <= start)
+            throw new IllegalArgumentException("控制包缺少独立目录 " + id);
         String name = path.substring(start, path.lastIndexOf('/'));
         for (String part : name.split("/", -1))
             if (part.isBlank() || part.equals(".") || part.equals(".."))

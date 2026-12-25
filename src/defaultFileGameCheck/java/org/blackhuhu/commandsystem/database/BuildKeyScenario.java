@@ -14,7 +14,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 
-/** 只用正式的 get_build 签发与读取，磁盘写入仅模拟玩家修改。 */
+/** 只用正式的清单句柄签发与读取，磁盘写入仅模拟玩家修改。 */
 final class BuildKeyScenario {
     private static final Path DIR = Path.of("config/command_system/key-check");
     private final BiFunction<String, DataObject, DataHandle> issue;
@@ -70,6 +70,14 @@ final class BuildKeyScenario {
     }
 
     private void initial() {
+        var unselected = issue.apply("get_control_build", null);
+        var feature = issue.apply("get_control_build", new org.blackhuhu.commandsystem.util.data_object.DataObject(
+                Map.of("key", client ? "gui" : "tech_pack")));
+        check(unselected.getBridges().keySet().equals(Set.of("read")) && feature.getBridges().keySet().equals(Set.of("read"))
+                && read(unselected).values().isEmpty() && read(feature).values().isEmpty(),
+                "未选包的账号不能自动使用内置包或根清单");
+        check(issue.apply("get_control_build", new org.blackhuhu.commandsystem.util.data_object.DataObject(
+                Map.of("key", "gui", "side", "client"))).getBridges().isEmpty(), "控制包句柄允许指定分区");
         original = node(starter);
         check(text(original.data(), "title").equals(client ? "初始控制包" : "基础科技"), "starter 串端");
         check(original.getNickname("main").isPresent() == client, "文件网别名错误");

@@ -1,0 +1,418 @@
+package org.blackhuhu.commandsystem.api;
+
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.resources.ResourceLocation;
+import net.neoforged.api.distmarker.Dist;
+import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
+import org.blackhuhu.commandsystem.api.database.file.FileWebParser;
+import org.blackhuhu.commandsystem.api.subsystem.file_web.RegisterFileWebParser;
+import org.blackhuhu.commandsystem.api.subsystem.html.file.FileRoot;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_web.FileWebImport;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
+import org.blackhuhu.commandsystem.database.ClientManager;
+import org.blackhuhu.commandsystem.database.ServerAccountManager;
+import org.blackhuhu.commandsystem.database.file.CommandSystemFiles;
+import org.blackhuhu.commandsystem.database.file.DefaultBuild;
+import org.blackhuhu.commandsystem.database.file_web.FileWebStorage;
+import org.blackhuhu.commandsystem.database.registry.DefaultFiles;
+import org.blackhuhu.commandsystem.database.server.WorldAccounts;
+import org.blackhuhu.commandsystem.event.TestFileServices;
+import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.subsystem.control_pack.GetControlBuildHandle;
+import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileReader;
+import org.blackhuhu.commandsystem.subsystem.file_reader_write.TextFileReader;
+import org.blackhuhu.commandsystem.subsystem.file_web.CssWebParser;
+import org.blackhuhu.commandsystem.subsystem.file_web.HtmlWebParser;
+import org.blackhuhu.commandsystem.subsystem.file_web.JsonWebParser;
+import org.blackhuhu.commandsystem.util.Side;
+import org.blackhuhu.commandsystem.util.data_object.codec.SnapshotCodec;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
+
+/** 只提供启动前的旧存档、资源和目录。所有玩家查询与失效检查均通过注册句柄。 */
+public final class ControlBuildCheck {
+    private static final String NAME = "get_control_build";
+    private static final UUID ALPHA = UUID.randomUUID(), BETA = UUID.randomUUID(), EMPTY = UUID.randomUUID();
+    private static final UUID PAIR = UUID.randomUUID(), PEER = UUID.randomUUID();
+    private static final String ID = "demo:group";
+    private static final String UUID_A = "1739b289-85c6-45b7-9c67-b2b047924cf6";
+    private static final String UUID_B = "4b72b1a9-86bc-47da-bef2-36a12a9631dc";
+    private static final String PACK = "example:control_pack/blue/";
+    private static final String MAIN = "{\"title\":\"%s\",\"import\":{\"page\":\"pages/main.html\"}}";
+    private static final CompletableFuture<Void> started = new CompletableFuture<>(), resume = new CompletableFuture<>();
+    private static final CompletableFuture<Void> held = new CompletableFuture<>(), release = new CompletableFuture<>();
+
+    /** 仅计量临时目录中清单的物理读取次数，解析仍走正式 JSON 读取器。 */
+    private static final class Reads implements DataFileReader.ResourceReader {
+        private final JsonFileReader delegate = new JsonFileReader();
+        private final Map<Path, Integer> manifests = new ConcurrentHashMap<>();
+
+        @Override public DataObject read(Path path) throws IOException {
+            if (path.getFileName().toString().equals("build.json")) manifests.merge(path, 1, Integer::sum);
+            return delegate.read(path);
+        }
+
+        @Override public DataObject readResource(byte[] bytes) throws IOException {
+            return delegate.readResource(bytes);
+        }
+
+        Map<Path, Integer> snapshot() { return Map.copyOf(manifests); }
+    }
+
+    @Version("1") @RegisterFileWebParser("gate")
+    public static final class Gate implements FileWebParser {
+        @Override public List<Import> parse(DataObject file) {
+            if ("slow".equals(text(file, "content"))) {
+                started.complete(null);
+                resume.orTimeout(15, TimeUnit.SECONDS).join();
+            } else if ("stable".equals(text(file, "content"))) {
+                held.complete(null);
+                release.orTimeout(15, TimeUnit.SECONDS).join();
+            }
+            return List.of();
+        }
+    }
+
+    private static DataObject data(Map<String, ?> fields) {
+        return new org.blackhuhu.commandsystem.util.data_object.DataObject(fields);
+    }
+
+    private static void check(boolean ok, String message) {
+        if (!ok) throw new AssertionError(message);
+    }
+
+    private static WorldAccounts fixture() {
+        var root = new CompoundTag();
+        root.putUUID("system", UUID.randomUUID());
+        var players = new CompoundTag();
+        var accounts = new ListTag();
+        for (UUID player : List.of(ALPHA, BETA, PAIR, EMPTY, PEER)) {
+            var id = UUID.randomUUID();
+            players.putUUID(player.toString(), id);
+            var owner = new CompoundTag();
+            owner.putUUID("id", id);
+            if (!player.equals(EMPTY)) {
+                var path = new ListTag();
+                path.add(StringTag.valueOf("root_file"));
+                path.add(StringTag.valueOf("control_pack"));
+                var saved = new CompoundTag();
+                saved.put("path", path);
+                var key = player.equals(PAIR) ? "pair:group#" + UUID_A : ID + "#" + (player.equals(BETA) ? UUID_B : UUID_A);
+                saved.putByteArray("data", SnapshotCodec.encode(data(Map.of("controlPackKey", key))));
+                var records = new ListTag();
+                records.add(saved);
+                owner.put("storage", records);
+            }
+            accounts.add(owner);
+        }
+        root.put("players", players);
+        root.put("accounts", accounts);
+        return WorldAccounts.read(root, null);
+    }
+
+    private static String manifest(String uuid, String version, String relative) {
+        return """
+                {"packinfo":{"id":"%s","uuid":"%s","version":"%s"},"copyToLocal":false,
+                  "client":{"client_only":"private.json"},
+                  "server":{"gui":"%s","plain":"readme.note","bad":"../escape.json","missing":"absent.json",
+                            "cross":"cross.json","nested":"sub/child.json","no_reader":"unknown.missing",
+                            "link":"alias/leak.json","delay":"slow.gate","stable":"stable.gate"}}
+                """.formatted(ID, uuid, version, relative);
+    }
+
+    private static DataHandle issue(UUID player, String key) {
+        var handle = ServerAccountManager.getInstance().call((CallIdentity.PlayerIdentity) () -> player, NAME,
+                key == null ? null : data(Map.of("key", key)));
+        check(handle.getBridges().keySet().equals(Set.of("read")), "控制包只应签发 read");
+        return handle;
+    }
+
+    private static DataObject read(DataHandle handle) {
+        return handle.get("read", null).toCompletableFuture().orTimeout(8, TimeUnit.SECONDS).join();
+    }
+
+    private static boolean dirty(DataHandle handle) {
+        return handle.getBridges().get("read").getDirtyMark().getAsBoolean();
+    }
+
+    private static void waitDirty(DataHandle handle) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        while (!dirty(handle)) {
+            check(System.nanoTime() < deadline, "没有收到清单或内容变更");
+            Thread.sleep(20);
+        }
+    }
+
+    private static String text(DataObject data, String key) {
+        return data.get(key).orElseThrow(() -> new AssertionError("缺少 " + key + "，收到 " + data.values().keySet()))
+                .toJava(String.class);
+    }
+
+    private static void error(DataHandle handle, String expected) {
+        var reply = read(handle);
+        check(expected.equals(text(reply, "errorCode")), "预期 " + expected + " 实际 " + text(reply, "errorCode"));
+    }
+
+    private static FileWebImport page(DataHandle handle, String title) {
+        var answer = read(handle);
+        check(answer.get("errorCode").isEmpty(), "文件网读取错误 " + answer.get("errorCode").map(v -> v.toJava(String.class)));
+        var node = answer.get("root").orElseThrow().toJava(FileWebImport.class);
+        check(text(node.data(), "title").equals(title), "包来源不符 " + title);
+        return node;
+    }
+
+    private static void local(Path folder, String name, String text) throws IOException {
+        Path path = folder.resolve(name);
+        Files.createDirectories(path.getParent());
+        Files.writeString(path, text);
+    }
+
+    public static void main(String[] args) throws Exception {
+        var rules = RegistryScan.rules();
+        RegistryScan.scan(VersionRegistrationCheck.read(JsonFileReader.class, TextFileReader.Html.class, TextFileReader.Css.class,
+                DefaultBuild.class, DefaultBuild.ResourceHandle.class, CommandSystemFiles.class, CommandSystemFiles.Handle.class,
+                ControlPack.class, GetControlBuildHandle.class, FileWebStorage.class, FileWebStorage.Handle.class,
+                JsonWebParser.class, HtmlWebParser.class, CssWebParser.class, Gate.class), Dist.CLIENT, "pack-check", rules);
+        RegistryScan.registerMembers(rules, Dist.CLIENT);
+        var services = new TestFileServices();
+        ServerAccountManager.Lifecycle.start(null, fixture(), ignored -> {});
+        ClientManager.Lifecycle.start();
+        try {
+            verify(Files.createTempDirectory("control-build-check-"));
+        } finally {
+            ClientManager.Lifecycle.stop();
+            ServerAccountManager.Lifecycle.stop();
+            services.close();
+        }
+        System.out.println("ControlBuildCheck passed: selected world fixtures, versions, local/resource, scoped graph, dirty reload");
+    }
+
+    private static void verify(Path config) throws Exception {
+        var client = ClientManager.getInstance();
+        var server = ServerAccountManager.getInstance();
+        var assets = new DefaultFileCheck.Assets();
+        var files = DefaultFileCheck.readers(Side.SERVER);
+        var disk = new Reads();
+        files.registerReader("json", disk);
+        files.registerReader("note", new TextFileReader() {});
+        files.registerReader("gate", new TextFileReader() {});
+        assets.put("commandsystem:defaults/build.json", "{\"server\":{},\"client\":{}}");
+        // 服务端从同一个 assets 清单取 server 分区，内容仍必须在本端 data 中查找。
+        assets.put(PACK + "build.json", manifest(UUID_A, "999", "obsolete.json"));
+        assets.putClient(PACK + "build.json", manifest(UUID_A, "1.10", "ui/main.json"));
+        assets.putClient(PACK + "ui/main.json", MAIN.formatted("client"));
+        assets.put(PACK + "ui/main.json", MAIN.formatted("resource"));
+        assets.put(PACK + "ui/pages/main.html", "<import path='../style.css'/><text text='resource'/>");
+        assets.put(PACK + "ui/style.css", "text { color: blue; }");
+        assets.put(PACK + "readme.note", "resource note");
+        assets.put(PACK + "unknown.missing", "present but unsupported");
+        assets.put(PACK + "cross.json", "{\"import\":\"../blue/ui/main.json\"}");
+        assets.putClient(PACK + "sub/build.json", manifest(UUID_B, "0.1", "child.json"));
+        assets.put(PACK + "sub/child.json", "{}");
+        var custom = config.resolve("command_system/custom");
+        var local = custom.resolve("manual");
+        local(local, "build.json", manifest(UUID_A, "1.9", "other/main.json"));
+        local(local, "other/main.json", MAIN.formatted("local"));
+        local(local, "other/pages/main.html", "<import path='../style.css'/><text text='local'/>");
+        local(local, "other/style.css", "text { color: green; }");
+        local(local, "readme.note", "local note");
+        local(local, "slow.gate", "slow");
+        local(local, "stable.gate", "stable");
+        local(local, "new.gate", "fast");
+        local(local, "cross.json", "{\"import\":\"../manual/other/main.json\"}");
+        local(local, "sub/build.json", manifest(UUID_B, "1000", "child.json"));
+        local(local, "sub/child.json", "{}");
+        local(custom, "invalid/build.json", "{");
+        local(custom, "incomplete/build.json", manifest("1-2-3-4-5", "5.0", "other.json"));
+        local(custom, "second/build.json", manifest(UUID_B, "1.0", "other/main.json"));
+        local(custom, "second/other/main.json", MAIN.formatted("beta"));
+        local(custom, "second/other/pages/main.html", "<text text='second'/>");
+        String pair = manifest(UUID_A, "1.0", "feature.note").replace(ID, "pair:group");
+        assets.put("pair:control_pack/demo/build.json", pair);
+        assets.put("pair:control_pack/demo/feature.note", "paired resource");
+        String pairedLocal = """
+                {"packinfo":{"id":"pair:group","uuid":"%s","version":"1.0.0"},"client":{"gui":"ui.json"}}
+                """.formatted(UUID_A);
+        local(custom, "pair_demo/build.json", pairedLocal);
+        DefaultFileCheck.linkOutside(local);
+        local(custom, "outside/leak.json", "{}");
+        DefaultFiles.prepare(server.getRegistry(), Side.SERVER, config, files, assets);
+        check(assets.reads(PACK + "build.json") == 1 && assets.reads(PACK + "ui/main.json") == 0,
+                "清单被重复扫描或提前读取业务文件");
+        check(!Files.exists(custom.resolve("example_blue")), "禁止复制的模板仍然写盘");
+        check(client.fileRegistry().has("control_pack") && server.fileRegistry().has("control_pack"), "两端文件注册失败");
+        check(client.call(NAME, null).get("read", null).toCompletableFuture().join().values().isEmpty(), "空客户端账号");
+        var empty = issue(EMPTY, null);
+        check(read(empty).values().isEmpty() && read(issue(EMPTY, "gui")).values().isEmpty(), "未选包应返回空对象");
+        check(ServerAccountManager.Lifecycle.remote(ALPHA).getHandle(NAME, null).getBridges().isEmpty(), "允许跨端申请");
+        for (var input : List.of(data(Map.of("side", "client")), data(Map.of("key", "gui", "id", UUID_A)),
+                data(Map.of("key", "../ui")), data(Map.of("key", "other:x")), data(Map.of("key", "")))) {
+            check(server.call((CallIdentity.PlayerIdentity) () -> ALPHA, NAME, input).getBridges().isEmpty(), "非法申请被签发");
+        }
+        var section = issue(ALPHA, null);
+        var web = issue(ALPHA, ":gui");
+        var note = issue(ALPHA, "plain");
+        var initialReads = disk.snapshot();
+        var first = read(section);
+        check(text(first, "gui").equals("ui/main.json") && first.get("client_only").isEmpty()
+                && first.get("packinfo").isEmpty(), "返回了错误分区");
+        first.put("gui", "tampered");
+        check(text(read(section), "gui").equals("ui/main.json"), "外部改动污染了共享索引");
+        var reads = IntStream.range(0, 24).mapToObj(i -> CompletableFuture.supplyAsync(() ->
+                page(issue(ALPHA, "gui"), "resource"), Thread::startVirtualThread)).toArray(CompletableFuture[]::new);
+        CompletableFuture.allOf(reads).get(10, TimeUnit.SECONDS);
+        var resource = page(web, "resource");
+        check(resource.getNickname("page").orElseThrow() instanceof FileRoot html && html.getStyles().size() == 1,
+                "包内 HTML / CSS 未连接");
+        check(assets.reads(PACK + "build.json") == 1 && assets.reads(PACK + "ui/main.json") == 1, "并发重复建网");
+        check(text(read(note), "content").equals("resource note"), "非建网文件未直接返回");
+        error(issue(ALPHA, "client_only"), "FEATURE_NOT_FOUND");
+        error(issue(ALPHA, "bad"), "INVALID_PATH");
+        error(issue(ALPHA, "cross"), "INVALID_PATH");
+        error(issue(ALPHA, "nested"), "INVALID_PATH");
+        error(issue(ALPHA, "missing"), "FILE_NOT_FOUND");
+        error(issue(ALPHA, "no_reader"), "NO_READER");
+        var otherWeb = issue(BETA, "gui");
+        var otherSection = issue(BETA, null);
+        var peerSection = issue(PEER, null);
+        page(otherWeb, "beta");
+        read(otherSection);
+        read(peerSection);
+        var fallback = issue(PAIR, "gui");
+        check(text(read(fallback), "content").equals("paired resource"), "同源等价版本未补全缺失的整个分区");
+        check(disk.snapshot().equals(initialReads), "各账号的读取重复打开了清单");
+        local(custom, "pair_demo/build.json", pairedLocal.strip().replace("\"client\":", "\"server\":{},\"client\":"));
+        waitDirty(fallback);
+        check(!dirty(section) && !dirty(web) && !dirty(note) && !dirty(peerSection)
+                && !dirty(otherWeb) && !dirty(otherSection) && !dirty(empty), "清单变更污染了同 UUID 不同 id 的包或空账号");
+        error(fallback, "FEATURE_NOT_FOUND");
+        var expectedReads = new java.util.HashMap<>(initialReads);
+        expectedReads.merge(custom.resolve("pair_demo/build.json"), 1, Integer::sum);
+        check(disk.snapshot().equals(expectedReads), "仅修改一个分区时重读了其他清单");
+        local(local, "build.json", manifest(UUID_A, "1.10.0", "other/main.json"));
+        waitDirty(section);
+        waitDirty(web);
+        waitDirty(note);
+        waitDirty(peerSection);
+        check(!dirty(otherWeb) && !dirty(otherSection) && !dirty(empty), "改版影响了同 id 不同 UUID 的包或未选包账号");
+        check(text(read(peerSection), "gui").equals("other/main.json"), "同包的另一个账号未切换清单");
+        check(text(read(section), "gui").equals("other/main.json"), "等价版本未优先保留本地");
+        expectedReads.merge(local.resolve("build.json"), 1, Integer::sum);
+        check(disk.snapshot().equals(expectedReads), "本地更新未只重读变更的清单");
+        var previous = page(web, "local");
+        check(!dirty(web) && text(read(note), "content").equals("local note"), "切换来源失败");
+        check(previous != resource && text(resource.data(), "title").equals("resource"), "旧视图混入新版本");
+        error(issue(ALPHA, "cross"), "INVALID_PATH");
+        error(issue(ALPHA, "nested"), "INVALID_PATH");
+        error(issue(ALPHA, "link"), "INVALID_PATH");
+        local(local, "other/style.css", "text { color: orange; }");
+        waitDirty(web);
+        check(!dirty(section) && !dirty(note), "普通文件修改污染清单和其他功能");
+        check(((FileRoot) page(web, "local").getNickname("page").orElseThrow()).getStyles().getFirst()
+                .source().contains("orange"), "样式依赖未重新读取");
+        local(local, "readme.note", "updated");
+        waitDirty(note);
+        check(text(read(note), "content").equals("updated") && !dirty(note) && !dirty(web), "普通文件未独立刷新");
+        check(disk.snapshot().equals(expectedReads), "业务文件变更不应触发清单扫描");
+        check(!dirty(otherWeb) && !dirty(otherSection) && !dirty(empty), "清单变化后又污染其他账号的订阅");
+        local(custom, "second/other/main.json", MAIN.formatted("beta2"));
+        waitDirty(otherWeb);
+        page(otherWeb, "beta2");
+        check(!dirty(web) && !dirty(otherSection) && !dirty(empty), "无关包更新后原文件订阅丢失或串号");
+        // 一个目录从 A 改为 B，A 应退回资源包，B 则选中新版本。空账号仍不应收到通知。
+        local(local, "build.json", manifest(UUID_B, "2", "other/main.json"));
+        for (var active : List.of(section, peerSection, web, note, otherWeb, otherSection)) waitDirty(active);
+        check(!dirty(empty), "清单修改身份影响了未选包账号");
+        check(text(read(section), "gui").equals("ui/main.json") && text(read(note), "content").equals("resource note"),
+                "修改身份后旧包没有回退");
+        read(peerSection);
+        read(otherSection);
+        page(otherWeb, "local");
+        page(web, "resource");
+        assets.put(PACK + "ui/style.css", "text { color: violet; }");
+        DefaultFiles.prepare(server.getRegistry(), Side.SERVER, config, files, assets);
+        check(dirty(web) && !dirty(note) && !dirty(section) && !dirty(otherWeb) && !dirty(otherSection)
+                && !dirty(peerSection) && !dirty(empty), "仅资源依赖变动时错误通知了其他功能或包");
+        check(((FileRoot) page(web, "resource").getNickname("page").orElseThrow()).getStyles().getFirst()
+                .source().contains("violet"), "资源重载后复用了过期 CSS");
+        assets.put(PACK + "readme.note", "new resource note");
+        DefaultFiles.prepare(server.getRegistry(), Side.SERVER, config, files, assets);
+        check(dirty(note) && !dirty(web) && !dirty(section) && !dirty(otherWeb)
+                && text(read(note), "content").equals("new resource note"), "普通资源重载未按实际依赖通知");
+        local(local, "build.json", manifest(UUID_A, "1.10.0", "other/main.json"));
+        for (var active : List.of(section, web, note, otherWeb, otherSection)) waitDirty(active);
+        read(section);
+        read(note);
+        read(otherSection);
+        page(web, "local");
+        page(otherWeb, "beta2");
+        var stable = issue(ALPHA, "stable");
+        var working = stable.get("read", null).toCompletableFuture();
+        try {
+            held.get(8, TimeUnit.SECONDS);
+            local(custom, "second/build.json", manifest(UUID_B, "1.1", "other/main.json"));
+            waitDirty(otherSection);
+            check(!dirty(section) && !dirty(web) && !dirty(note) && !dirty(stable), "无关包清单影响了等待中的读取");
+        } finally {
+            release.complete(null);
+        }
+        check(text(working.get(8, TimeUnit.SECONDS).get("root").orElseThrow().toJava(FileWebImport.class)
+                .data(), "content").equals("stable") && !dirty(stable), "无关包换版拒绝了原包的在途查询");
+        read(otherSection);
+        page(otherWeb, "beta2");
+        var delay = issue(ALPHA, "delay");
+        var pending = delay.get("read", null).toCompletableFuture();
+        try {
+            started.get(8, TimeUnit.SECONDS);
+            local(local, "build.json", manifest(UUID_A, "1.11", "other/main.json").replace("slow.gate", "new.gate"));
+            waitDirty(section);
+            check(text(read(delay).get("root").orElseThrow().toJava(FileWebImport.class).data(), "content").equals("fast"),
+                    "同一功能键换路径后没有用新文件");
+        } finally {
+            resume.complete(null);
+        }
+        check(text(pending.get(8, TimeUnit.SECONDS), "errorCode").equals("REAPPLY"), "旧清单的迟到结果未被拒绝");
+        read(delay);
+        local(local, "new.gate", "changed");
+        waitDirty(delay);
+        check(text(read(delay).get("root").orElseThrow().toJava(FileWebImport.class).data(), "content").equals("changed"),
+                "迟到结果覆盖了新文件的订阅");
+        read(section);
+        Files.delete(local.resolve("build.json"));
+        waitDirty(section);
+        check(!dirty(otherWeb) && !dirty(otherSection) && !dirty(empty), "删除清单污染无关包");
+        page(web, "resource");
+        local(local, "build.json", manifest(UUID_A, "2", "other/main.json"));
+        waitDirty(web);
+        page(web, "local");
+        assets.items.remove(ResourceLocation.parse(PACK + "build.json"));
+        assets.clientResources.remove(ResourceLocation.parse(PACK + "build.json"));
+        Files.delete(local.resolve("build.json"));
+        DefaultFiles.prepare(server.getRegistry(), Side.SERVER, config, files, assets);
+        error(web, "PACK_NOT_FOUND");
+        check(!dirty(otherWeb) && !dirty(otherSection) && !dirty(empty), "重载未变的本地包时误发脏通知");
+        local(local, "build.json", manifest(UUID_A, "3", "other/main.json"));
+        DefaultFiles.prepare(server.getRegistry(), Side.SERVER, config, files, assets);
+        var result = page(web, "local");
+        ServerAccountManager.Lifecycle.disconnect(ALPHA);
+        error(web, "REAPPLY");
+        try { result.path(); throw new AssertionError("旧授权仍能访问文件网"); }
+        catch (IllegalStateException expected) { }
+        page(issue(BETA, "gui"), "beta2");
+    }
+}

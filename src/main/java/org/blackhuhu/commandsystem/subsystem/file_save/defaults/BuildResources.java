@@ -2,6 +2,7 @@ package org.blackhuhu.commandsystem.subsystem.file_save.defaults;
 
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.database.file.DefaultBuild;
@@ -21,6 +22,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Predicate;
 
 /** 同一轮资源清单只扫描、解析一次。写盘和后续选版使用相同的结果。 */
 public final class BuildResources {
@@ -28,14 +31,47 @@ public final class BuildResources {
     private record Template(byte[] bytes, DataObject manifest) {}
 
     private final ResourceManager resources;
+    private final Map<ResourceLocation, Resource> sharedManifests;
     private final Map<String, Map<ResourceLocation, DataObject>> folders = new HashMap<>();
     private final Map<ResourceLocation, Template> templates = new HashMap<>();
 
-    public BuildResources(ResourceManager resources) {
+    public BuildResources(ResourceManager resources, Side side) {
         this.resources = resources;
+        sharedManifests = side == Side.SERVER ? sharedManifests(resources) : Map.of();
     }
 
     public ResourceManager manager() { return resources; }
+
+    /** 服务端也从本端启用的资源包查找公共清单。只补入 build.json，不开放客户端业务文件。 */
+    private static Map<ResourceLocation, Resource> sharedManifests(ResourceManager resources) {
+        var result = new HashMap<ResourceLocation, Resource>();
+        resources.listPacks().forEachOrdered(pack -> {
+            var type = PackType.CLIENT_RESOURCES;
+            for (String namespace : pack.getNamespaces(type)) {
+                pack.listResources(type, namespace, "control_pack", (id, open) -> {
+                    if (id.getPath().startsWith("control_pack/") && id.getPath().endsWith("/build.json"))
+                        result.put(id, new Resource(pack, open));
+                });
+            }
+        });
+        return Map.copyOf(result);
+    }
+
+    public Optional<Resource> getResource(ResourceLocation id) {
+        var template = sharedManifests.get(id);
+        return template == null ? resources.getResource(id) : Optional.of(template);
+    }
+
+    Map<ResourceLocation, Resource> listResources(String folder, Predicate<ResourceLocation> accepts) {
+        var entries = resources.listResources(folder, accepts);
+        if (sharedManifests.isEmpty() || !(folder.equals("control_pack") || folder.startsWith("control_pack/")))
+            return entries;
+        var result = new LinkedHashMap<>(entries);
+        sharedManifests.forEach((id, resource) -> {
+            if (id.getPath().startsWith(folder + "/") && accepts.test(id)) result.put(id, resource);
+        });
+        return result;
+    }
 
     /** 整个模组只有 assets 下的一份根清单。普通业务资源仍由各端自己的资源管理器选择。 */
     public DataObject rootSection(Side side) {
@@ -67,7 +103,7 @@ public final class BuildResources {
 
     private Map<ResourceLocation, DataObject> scan(String folder) {
         var result = new LinkedHashMap<ResourceLocation, DataObject>();
-        resources.listResources(folder, id -> !DefaultBuild.RESOURCE.equals(id) && id.getPath().endsWith("/build.json"))
+        listResources(folder, id -> !DefaultBuild.RESOURCE.equals(id) && id.getPath().endsWith("/build.json"))
                 .keySet().stream().sorted().forEach(id -> {
                     try {
                         result.put(id, read(id).manifest());
@@ -83,7 +119,7 @@ public final class BuildResources {
         if (cached != null) return cached;
         if (!BuildFiles.relativeFile(id.getNamespace()) || !BuildFiles.relativeFile(id.getPath()))
             throw new IOException("无效的清单路径 " + id);
-        try (var input = resources.open(id)) {
+        try (var input = getResource(id).orElseThrow(() -> new FileNotFoundException(id.toString())).open()) {
             int limit = DataObjectTypeRegister.shared().limits().objectBytes();
             byte[] bytes = input.readNBytes(limit + 1);
             // 先验证再发布，防止损坏的模板成为本地清单。
@@ -106,5 +142,6 @@ public final class BuildResources {
     /** 选版只需要解析结果，副本发布后即丢弃原始字节。 */
     public void finish() {
         templates.clear();
+        folders.clear();
     }
 }

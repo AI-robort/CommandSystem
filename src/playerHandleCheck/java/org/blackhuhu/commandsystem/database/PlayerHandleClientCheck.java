@@ -42,7 +42,7 @@ public final class PlayerHandleClientCheck {
     private static final long START = System.nanoTime();
 
     private enum Step {
-        TITLE, LOGIN, BUILD, RELOAD, RELOADED, PROFILE, FILE, LOCAL_REFRESH, PRIVATE_CHANGE, SHARED_CHANGE,
+        TITLE, LOGIN, PROVISIONED, BOUND, BUILD, RELOAD, RELOADED, PROFILE, FILE, LOCAL_REFRESH, PRIVATE_CHANGE, SHARED_CHANGE,
         LUA, MODEL, LEAVE, RECONNECT, CLEARED, DONE, VERIFIED, EXIT
     }
 
@@ -90,6 +90,28 @@ public final class PlayerHandleClientCheck {
             var client = ClientManager.getInstance();
             switch (step) {
                 case LOGIN -> {
+                    reader = client.remote().getHandle(PROFILE, data("viewOnly", true));
+                    if (!ok(reader)) return;
+                    var id = game.player.getUUID();
+                    var shared = client.remote().getHandle(MODEL, null);
+                    check(!ok(client.remote().getHandle("test:provision", null)), "玩家获得测试管理员权限");
+                    work = reader.get("read", null).thenCompose(answer -> {
+                        check(answer.values().isEmpty() && !dirty(reader), "登录时自动获得私有账号");
+                        return shared.get("read", null);
+                    }).thenCompose(answer -> {
+                        check(answer.get("checks").isPresent() && !dirty(shared), "没有账号时不能读取公共烘焙数据");
+                        return AccountGameProbe.provision(id);
+                    }).toCompletableFuture();
+                    step = Step.PROVISIONED;
+                }
+                case PROVISIONED -> {
+                    if (!dirty(reader)) return;
+                    work = reader.get("read", null).thenAccept(answer ->
+                            check(error(answer, "REAPPLY"), "建号后旧读取未失效")).toCompletableFuture();
+                    log("Guest login: empty private read, public model accessible, explicit provisioning refreshed the session");
+                    step = Step.BOUND;
+                }
+                case BOUND -> {
                     writer = client.remote().getHandle(PROFILE, null);
                     if (!ok(writer)) return;
                     local = client.call(PROFILE, null);
@@ -138,6 +160,7 @@ public final class PlayerHandleClientCheck {
                     log("file_web/read: aliases, cycles, scoped parents, shared refresh, removal, recovery and resource reload verified");
                     log("HTML FileRoot via file_web/get_build: templates, cyclic imports, CSS and Lua embedding and refresh verified");
                     log("Nested pack isolation, in-pack parent paths and custom in-memory resource parser verified");
+                    log("get_control_build/read: unselected client account received empty objects for section and feature, side rejected");
                     log("get_build/read: client key isolation, direct root node, raw file, player identity, reload and dirty propagation");
                     var id = game.player.getUUID();
                     localLua = new LuaHandleScenario(client::call, id);

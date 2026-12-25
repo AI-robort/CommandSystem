@@ -19,11 +19,13 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_sa
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.ClientManager;
 import org.blackhuhu.commandsystem.database.ServerAccountManager;
+import org.blackhuhu.commandsystem.event.FileWatchEvents;
+import org.blackhuhu.commandsystem.event.TestFileServices;
 import org.blackhuhu.commandsystem.database.file.CommandSystemFiles;
 import org.blackhuhu.commandsystem.database.file.DefaultBuild;
 import org.blackhuhu.commandsystem.database.registry.DefaultFiles;
 import org.blackhuhu.commandsystem.register_list.FileCodecRegister;
-import org.blackhuhu.commandsystem.subsystem.control_pack.PackDefaults;
+import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPack;
 import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileReader;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.file_reader_write.DataFileReaderImpl;
@@ -50,7 +52,11 @@ import java.util.stream.Stream;
 public final class DefaultFileCheck {
     private static final String ROOT = "commandsystem:defaults/build.json";
     private static final String PACK = "demo:control_pack/sample/build.json";
-    private static final DataFileReaderImpl files = new DataFileReaderImpl();
+    static DataFileReaderImpl readers(Side side) {
+        var files = new DataFileReaderImpl(FileWatchEvents.watcher(side));
+        FileCodecRegister.install(files);
+        return files;
+    }
 
     static class Base implements DataStorage {
         @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
@@ -119,9 +125,9 @@ public final class DefaultFileCheck {
         var rules = RegistryScan.rules();
         RegistryScan.scan(VersionRegistrationCheck.read(JsonFileReader.class, DefaultBuild.class,
                 DefaultBuild.ResourceHandle.class, CommandSystemFiles.class, Parent.class,
-                PackDefaults.class, Old.class, Winner.class), Dist.CLIENT, "defaults", rules);
+                ControlPack.class, Old.class, Winner.class), Dist.CLIENT, "defaults", rules);
         RegistryScan.registerMembers(rules, Dist.CLIENT);
-        FileCodecRegister.install(files);
+        var services = new TestFileServices();
         ClientManager.Lifecycle.start();
         ServerAccountManager.Lifecycle.start();
         try {
@@ -139,11 +145,13 @@ public final class DefaultFileCheck {
         } finally {
             ServerAccountManager.Lifecycle.stop();
             ClientManager.Lifecycle.stop();
+            services.close();
         }
         System.out.println("DefaultFileCheck passed: dispatch, lifetime, boundaries, preservation, retry, concurrent sides");
     }
 
     private static void checkFiles(Path config) throws Exception {
+        var files = readers(Side.SERVER);
         var server = ServerAccountManager.getInstance().getRegistry();
         var assets = new Assets();
         String manifest = """
@@ -221,7 +229,7 @@ public final class DefaultFileCheck {
         check(annotation.crossThreadRejected, "跨线程仍能写入");
     }
 
-    private static void linkOutside(Path root) throws Exception {
+    static void linkOutside(Path root) throws Exception {
         var outside = Files.createDirectory(root.resolveSibling("outside"));
         var alias = root.resolve("alias");
         try {
@@ -248,9 +256,9 @@ public final class DefaultFileCheck {
         b.put("demo:shared", "server");
         b.put("demo:extra/build.json", "{}");
         var first = CompletableFuture.runAsync(() -> DefaultFiles.prepare(
-                ClientManager.getInstance().getRegistry(), Side.CLIENT, config, files, a));
+                ClientManager.getInstance().getRegistry(), Side.CLIENT, config, readers(Side.CLIENT), a));
         var second = CompletableFuture.runAsync(() -> DefaultFiles.prepare(
-                ServerAccountManager.getInstance().getRegistry(), Side.SERVER, config, files, b));
+                ServerAccountManager.getInstance().getRegistry(), Side.SERVER, config, readers(Side.SERVER), b));
         CompletableFuture.allOf(first, second).join();
         var annotation = (AnnotationOnly) ServerAccountManager.getInstance().getRegistry()
                 .storages().get(List.of("annotation")).get();
@@ -272,14 +280,23 @@ public final class DefaultFileCheck {
         if (!condition) throw new AssertionError(message);
     }
 
-    private static final class Assets implements ResourceManager {
+    static final class Assets implements ResourceManager {
         final Map<ResourceLocation, Resource> items = new LinkedHashMap<>();
+        final Map<ResourceLocation, Resource> clientResources = new LinkedHashMap<>();
         final Map<String, AtomicInteger> reads = new LinkedHashMap<>();
 
         void put(String name, String content) {
+            put(items, name, content);
+        }
+
+        void putClient(String name, String content) {
+            put(clientResources, name, content);
+        }
+
+        private void put(Map<ResourceLocation, Resource> target, String name, String content) {
             var count = new AtomicInteger();
             reads.put(name, count);
-            items.put(ResourceLocation.parse(name), new Resource(null, () -> {
+            target.put(ResourceLocation.parse(name), new Resource(null, () -> {
                 count.incrementAndGet();
                 return new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8));
             }));
@@ -299,8 +316,20 @@ public final class DefaultFileCheck {
         @Override public Set<String> getNamespaces() { throw new AssertionError(); }
         @Override public Stream<PackResources> listPacks() {
             return Stream.of(new EmptyPackResources(null, null) {
+                @Override public Set<String> getNamespaces(PackType type) {
+                    if (type != PackType.CLIENT_RESOURCES) return Set.of();
+                    return clientResources.keySet().stream().map(ResourceLocation::getNamespace)
+                            .collect(java.util.stream.Collectors.toSet());
+                }
+                @Override public void listResources(PackType type, String namespace, String folder, ResourceOutput output) {
+                    if (type != PackType.CLIENT_RESOURCES) return;
+                    clientResources.forEach((id, resource) -> {
+                        if (id.getNamespace().equals(namespace) && id.getPath().startsWith(folder + "/"))
+                            output.accept(id, resource::open);
+                    });
+                }
                 @Override public IoSupplier<InputStream> getResource(PackType type, ResourceLocation location) {
-                    var resource = items.get(location);
+                    var resource = clientResources.getOrDefault(location, items.get(location));
                     return type == PackType.CLIENT_RESOURCES && resource != null ? resource::open : null;
                 }
             });

@@ -48,7 +48,7 @@ public final class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseab
     private Map<String, Handle> handleSnapshot;
     private volatile boolean closed;
 
-    Side side() { return side; }
+    public Side side() { return side; }
 
     private final FileRegistry files = new FileRegistry() {
         @Override public void register(String key, Class<? extends FileModule> type) {

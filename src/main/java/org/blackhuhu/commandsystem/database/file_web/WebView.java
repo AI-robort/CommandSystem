@@ -38,8 +38,7 @@ final class WebView implements FileWebHandle {
     static String address(FileWebImport file) {
         var raw = (Node) file;
         raw.path(); // 先复核当前视图的授权。相对路径本身不包含包根和资源命名空间。
-        var target = raw.node.file().path;
-        return target.namespace().isEmpty() ? target.path() : target.handle() + ":" + target.request();
+        return raw.node.file().path.address();
     }
 
     @Override public FileWebImport root() {

@@ -168,7 +168,7 @@ public final class BuildWriter implements ConfigWriter, AutoCloseable {
     private void copyOriginal(BuildFiles files, String path, ResourceLocation template) {
         String location = template.getPath();
         String folder = location.substring(0, location.lastIndexOf('/'));
-        var entries = resources.manager().listResources(folder, id -> id.getNamespace().equals(template.getNamespace())
+        var entries = resources.listResources(folder, id -> id.getNamespace().equals(template.getNamespace())
                 && !id.equals(template) && id.getPath().startsWith(folder + "/"));
         // 子目录中带有独立清单的包自行决定是否写盘，不能借父目录绕过 copyToLocal。
         var nested = entries.keySet().stream().map(ResourceLocation::getPath)
