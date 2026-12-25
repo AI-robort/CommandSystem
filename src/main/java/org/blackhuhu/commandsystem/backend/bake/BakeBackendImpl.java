@@ -8,7 +8,7 @@ import org.blackhuhu.commandsystem.api.database.cache.BakeBackend;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
 import org.blackhuhu.commandsystem.api.database.cache.BakeService;
-import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
+import org.blackhuhu.commandsystem.api.database.cache.RegisteredBake;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterBackend;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
@@ -158,15 +158,14 @@ public final class BakeBackendImpl implements BakeBackend, BakeService, AutoClos
     }
 
     /** 持有本端生命周期直到每个等待者各自读完成品。普通数据桥不会进入这里。 */
-    public CompletionStage<DataObject> readBaked(BakeFunction generate, DataFileReader.Reader read,
-                                                 DirtyMarkTransfer dirty) {
+    public CompletionStage<DataObject> readBaked(RegisteredBake generate, DirtyMarkTransfer dirty) {
         try {
             acquire();
         } catch (RejectedExecutionException stopped) {
             return reject("UNAVAILABLE");
         }
         try {
-            return queue.readBaked(generate, read, dirty).whenComplete((value, failure) -> finish());
+            return queue.readBaked(generate, dirty).whenComplete((value, failure) -> finish());
         } catch (RuntimeException failure) {
             finish();
             throw failure;

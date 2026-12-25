@@ -16,6 +16,7 @@ import org.blackhuhu.commandsystem.register_list.FileCodecRegister;
 import org.blackhuhu.commandsystem.util.Side;
 import org.blackhuhu.commandsystem.util.file_reader_write.DataFileReaderImpl;
 import org.blackhuhu.commandsystem.util.infrastructure.file_watch.FileWatchServiceImpl;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,28 +26,31 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class FileWatchEvents {
     private FileWatchEvents() {}
 
-    private record Services(FileWatchService watcher, DataFileReader files) {}
+    private record Services(FileWatchService watcher, DataFileReaderImpl files) {}
     private static final Map<Side, Services> ACTIVE = new ConcurrentHashMap<>();
 
     /** 当前逻辑端共享的文件监听服务，启停由生命周期事件统一管理。 */
     public static FileWatchService watcher() {
-        return current().watcher();
+        return watcher(Side.current());
     }
 
     /** 数据库异步回调使用管理器捕获的逻辑端，不从工作线程反推。 */
     public static FileWatchService watcher(Side side) {
-        Services services = ACTIVE.get(side);
-        if (services == null) throw new IllegalStateException(side + " 文件服务未运行");
-        return services.watcher();
+        return services(side).watcher();
     }
 
     /** 当前逻辑端共享的文件读写器，带脏标记的读取使用本端的监听服务。 */
     public static DataFileReader files() {
-        return current().files();
+        return services(Side.current()).files();
     }
 
-    private static Services current() {
-        Side side = Side.current();
+    /** 使用所属存储的端别，和普通文件读取共享同一份懒加载实例。 */
+    @ApiStatus.Internal
+    public static DataFileReader.Reader reader(Side side, String suffix) {
+        return services(side).files().readerFor(suffix);
+    }
+
+    private static Services services(Side side) {
         Services services = ACTIVE.get(side);
         if (services == null) throw new IllegalStateException(side + " 文件服务未运行");
         return services;

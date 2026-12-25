@@ -9,7 +9,7 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)
 public @interface Bake {
-    /** 相对 cache 的固定成品路径。可直接使用文件名，也可放入当前逻辑端的一级目录。 */
+    /** 相对 cache 的固定成品路径。按最后一个后缀关联本端的文件读取器，首次读取时才加载。 */
     String product();
 
     /** 旧句柄预热声明的返回键。存储下属方法的注册键始终取方法名。 */

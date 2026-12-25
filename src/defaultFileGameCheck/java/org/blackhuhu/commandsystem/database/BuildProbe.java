@@ -123,7 +123,7 @@ public final class BuildProbe implements DataStorage, Config, BakeFunction {
     /** 两端声明同一个共享成品。计数只用于确认单人游戏中没有重复写入同一文件。 */
     @Version("1") @RegisterDatabase("test:summary")
     public static final class Summary implements DataStorage, BakeFunction {
-        private static final String PRODUCT = "summary.txt";
+        private static final String PRODUCT = "summary.plainfile";
         private static final AtomicLong WRITES = new AtomicLong();
         private final Path source = build.ROOT.resolve(FMLPaths.CONFIGDIR.get()).resolve("shared/test.lua");
         private StorageChanges changes;
@@ -145,8 +145,10 @@ public final class BuildProbe implements DataStorage, Config, BakeFunction {
 
         @RegisterDataBridge
         private CompletionStage<DataObject> summary(DataTable table, DataObject ignored, DirtyMarkTransfer dirty) {
-            return changes.readBaked("bake", path -> new org.blackhuhu.commandsystem.util.data_object.DataObject(
-                    Map.of("content", Files.readString(path), "writes", WRITES.get())), dirty);
+            return changes.readBaked("bake", dirty).thenApply(result -> {
+                if (result.get("errorCode").isEmpty()) result.put("writes", WRITES.get());
+                return result;
+            });
         }
     }
 

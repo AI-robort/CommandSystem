@@ -2,7 +2,7 @@ package org.blackhuhu.commandsystem.database.registry;
 
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
-import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
+import org.blackhuhu.commandsystem.api.database.cache.RegisteredBake;
 import org.blackhuhu.commandsystem.api.database.storage.StorageChanges;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
@@ -68,14 +68,18 @@ public final class SharedChanges implements StorageChanges {
         if (mark != null && mark.markClean()) markDirty();
     }
 
-    @Override public CompletionStage<DataObject> readBaked(String key, DataFileReader.Reader read, DirtyMarkTransfer dirty) {
-        if (key == null || key.isBlank() || read == null) return IssuedHandle.failure("INVALID_ARGUMENT");
+    @Override public CompletionStage<DataObject> readBaked(String key) {
+        return readBaked(key, null);
+    }
+
+    @Override public CompletionStage<DataObject> readBaked(String key, DirtyMarkTransfer dirty) {
+        if (key == null || key.isBlank()) return IssuedHandle.failure("INVALID_ARGUMENT");
         if (files == null) return IssuedHandle.failure("UNAVAILABLE");
         try {
             var storage = registry.storages().get(path);
             var bake = storage == null ? null : storage.bakes().get(key);
-            if (bake == null) return IssuedHandle.failure("UNKNOWN_BAKE");
-            return BackendRegistryImpl.baking(registry).readBaked(bake, read, dirty);
+            if (!(bake instanceof RegisteredBake registered)) return IssuedHandle.failure("UNKNOWN_BAKE");
+            return BackendRegistryImpl.baking(registry).readBaked(registered, dirty);
         } catch (IllegalStateException stopped) {
             return IssuedHandle.failure("UNAVAILABLE");
         }

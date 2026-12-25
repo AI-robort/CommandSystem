@@ -3,6 +3,8 @@ package org.blackhuhu.commandsystem.database.registry;
 import net.neoforged.fml.loading.FMLPaths;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
+import org.blackhuhu.commandsystem.api.database.cache.RegisteredBake;
+import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry.Bridge;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
@@ -12,6 +14,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.ModuleHandle;
 import org.blackhuhu.commandsystem.database.file.build;
+import org.blackhuhu.commandsystem.register_list.FileCodecRegister;
 import org.blackhuhu.commandsystem.register_list.StorageDeclaration;
 
 import java.lang.invoke.MethodHandle;
@@ -41,7 +44,7 @@ final class LazyStorage implements DatabaseRegistry.Storage {
         module = new ModuleHandle<>(declaration.type());
         module.init(children.initData());
         var functions = new LinkedHashMap<String, BakeFunction>();
-        declaration.bakes().forEach((name, entry) -> functions.put(name, new RegisteredBake(name, entry)));
+        declaration.bakes().forEach((name, entry) -> functions.put(name, new BoundBake(name, entry)));
         bakes = Collections.unmodifiableMap(functions);
         defaults = entries(declaration.defaults(), method -> writer -> run(method, Objects.requireNonNull(writer)));
         bridges = entries(declaration.bridges(), RegisteredBridge::new);
@@ -102,11 +105,11 @@ final class LazyStorage implements DatabaseRegistry.Storage {
     }
 
     /** 固定路径直接取自声明。查询注解方法的目标不会提前构造存储。 */
-    private final class RegisteredBake implements BakeFunction {
+    private final class BoundBake implements RegisteredBake {
         private final StorageDeclaration.Baking entry;
         private final boolean contract;
 
-        RegisteredBake(String name, StorageDeclaration.Baking entry) {
+        BoundBake(String name, StorageDeclaration.Baking entry) {
             this.entry = entry;
             contract = name.equals("bake") && BakeFunction.class.isAssignableFrom(type());
         }
@@ -120,6 +123,11 @@ final class LazyStorage implements DatabaseRegistry.Storage {
             return target().getTarget();
         }
         @Override public boolean isValid() { return !contract || target().isValid(); }
+        @Override public DataFileReader.Reader reader(Path product) {
+            requireOpen();
+            var binding = entry.reader() == null ? FileCodecRegister.productReader(product) : entry.reader();
+            return binding.apply(children.side());
+        }
         @Override public void bake(BakePort port) {
             Objects.requireNonNull(port);
             if (contract) target().bake(port);

@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMar
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.event.FileWatchEvents;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -49,7 +50,8 @@ public final class DataFileReaderImpl implements DataFileReader {
         readers.put(key(extension), Objects.requireNonNull(factory));
     }
 
-    Reader readerFor(String suffix) {
+    @ApiStatus.Internal
+    public Reader readerFor(String suffix) {
         var factory = readers.get(suffix);
         return factory == null ? null : factory.get();
     }
@@ -66,7 +68,8 @@ public final class DataFileReaderImpl implements DataFileReader {
         return extension.toLowerCase(Locale.ROOT);
     }
 
-    private static String extension(Path file) {
+    @ApiStatus.Internal
+    public static String extension(Path file) {
         if (file.getFileName() == null) return "";
         String name = file.getFileName().toString();
         int dot = name.lastIndexOf('.');

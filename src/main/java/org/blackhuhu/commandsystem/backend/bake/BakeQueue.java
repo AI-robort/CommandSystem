@@ -4,7 +4,7 @@ import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.fml.util.thread.SidedThreadGroups;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
-import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
+import org.blackhuhu.commandsystem.api.database.cache.RegisteredBake;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.backend.command.CommandResults;
@@ -163,9 +163,9 @@ final class BakeQueue implements AutoCloseable {
 
     void follow(CompletionStage<?> generation) { current.round.follow(generation); }
 
-    CompletionStage<DataObject> readBaked(BakeFunction generate, DataFileReader.Reader read, DirtyMarkTransfer dirty) {
+    CompletionStage<DataObject> readBaked(RegisteredBake generate, DirtyMarkTransfer dirty) {
         // 先在本端线程检查。等待指令和生成期间交还线程，其他桥可加入同一次生成。
-        return CompletableFuture.supplyAsync(() -> files.readBaked(generate, read, dirty, port, queue), queue)
+        return CompletableFuture.supplyAsync(() -> files.readBaked(generate, dirty, port, queue), queue)
                 .thenCompose(Function.identity()).minimalCompletionStage();
     }
 

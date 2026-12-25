@@ -6,6 +6,7 @@ import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDefaultFile;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
+import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
@@ -31,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 
 /** 只收集未绑定的方法。装配时向逻辑端交付只读声明，实例由本端管理。 */
 public final class StorageDeclaration {
@@ -41,7 +43,11 @@ public final class StorageDeclaration {
     public record Bridge(MethodHandle method, boolean needsDirtyMark) {}
 
     /** 注解入口在扫描时就固定相对路径。接口入口仍可在本端初始化后提供目标。 */
-    public record Baking(MethodHandle method, Path product) {}
+    public record Baking(MethodHandle method, Path product, Function<Side, DataFileReader.Reader> reader) {
+        Baking(MethodHandle method, Path product) {
+            this(method, product, product == null ? null : FileCodecRegister.productReader(product));
+        }
+    }
 
     private final Class<? extends DataStorage> type;
     private final Side side;

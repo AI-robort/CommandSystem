@@ -5,6 +5,7 @@ import com.google.common.hash.Hashing;
 import com.google.common.io.MoreFiles;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
+import org.blackhuhu.commandsystem.api.database.cache.RegisteredBake;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
@@ -166,11 +167,14 @@ final class BakeFiles {
         }
     }
 
-    CompletionStage<DataObject> readBaked(BakeFunction generate, DataFileReader.Reader read,
-                                         DirtyMarkTransfer reader, BakeBackendImpl port, Executor worker) {
+    CompletionStage<DataObject> readBaked(RegisteredBake generate, DirtyMarkTransfer reader,
+                                         BakeBackendImpl port, Executor worker) {
         try {
             var target = generate.getTarget();
             if (target.isEmpty()) return reject("NO_BAKE_PRODUCT");
+            // 先确认读取能力，缺少读取器时不登记监听或发起缺省生成。
+            var read = generate.reader(target.get());
+            if (read == null) return reject("NO_READER");
             return product(target.get(), generate).load(generate, read, reader, port, worker);
         } catch (IllegalArgumentException | SecurityException invalid) {
             return reject("INVALID_PATH");
@@ -381,7 +385,7 @@ final class BakeFiles {
             return after(preparing, read, reader, worker);
         }
 
-        // 只合并生成。读函数和返回值归每个调用者，不把一个桥的私有处理结果交给另一个桥。
+        // 合并生成工作，每个等待者仍独立读取并取得自己的数据副本。
         private CompletionStage<DataObject> after(CompletionStage<DataObject> work, DataFileReader.Reader read,
                                                   DirtyMarkTransfer reader, Executor worker) {
             return work.thenApplyAsync(status -> {

@@ -194,10 +194,11 @@ var scheduled = system.getDataStorage(StartupPlan.KEY)
 | 需要的数据 | 桥内的调用 |
 | --- | --- |
 | 原文、资源或账号数据 | 使用现有文件读取器、`BuildReader` 或 `table.getDataNode(...)` |
-| 按需成品 | 调用 `changes.readBaked("buildSummary", this::readProduct, dirty)` |
+| 一次性读取成品 | `changes.readBaked("buildSummary")` |
+| 读取成品并订阅变更 | `changes.readBaked("buildSummary", dirty)` |
 | 公共成品加账号字段 | 成品读取成功后，使用本次 `DataTable` 取得私有值，合入本次返回的副本 |
 
-存储在 `init` 里从 `shared` 取得 [StorageChanges](../api/database/storage/StorageChanges.java)。用 [@Bake](../api/database/annotation/Bake.java) 登记成品相对 `cache` 的路径。方法名是当前存储内的烘焙键。下面的示例把写入逻辑放在 `writeSummary` 里，读取器 `readProduct(Path)` 负责解析已生成的文件。
+存储在 `init` 里从 `shared` 取得 [StorageChanges](../api/database/storage/StorageChanges.java)。用 [@Bake](../api/database/annotation/Bake.java) 登记成品相对 `cache` 的路径。方法名是当前存储内的烘焙键。下面的 `summary.json` 在登记时关联已选版的 JSON 读取器，首次实际读取时才加载本端实例。
 
 ```java
 private static final String SUMMARY = "summary.json";
@@ -209,15 +210,15 @@ private void buildSummary(BakePort port) throws IOException {
 
 @RegisterDataBridge("summary")
 private CompletionStage<DataObject> summary(DataTable table, DataObject input, DirtyMarkTransfer dirty) {
-    return changes.readBaked("buildSummary", this::readProduct, dirty);
+    return changes.readBaked("buildSummary", dirty);
 }
 ```
 
-烘焙键只在当前存储的完整注册路径下查找，父模块、子模块和其他存储可以有同名方法。传入未知键返回 `UNKNOWN_BAKE`，接口入口未声明唯一目标时返回 `NO_BAKE_PRODUCT`。玩家仍只调用句柄开放的操作，不传烘焙键或文件路径。
+烘焙键只在当前存储的完整注册路径下查找，父模块、子模块和其他存储可以有同名方法。传入未知键返回 `UNKNOWN_BAKE`，接口入口未声明唯一目标时返回 `NO_BAKE_PRODUCT`。文件系统按最后一个后缀匹配 [@RegisterFileCodec](../api/database/file/RegisterFileCodec.java) 的读取器，忽略大小写。没有后缀、无匹配或仅注册写入器时，读取直接返回 `NO_READER`，不触发缺省生成。玩家仍只调用句柄开放的操作。
 
 启动扫描、定向指令和桥读取共用已登记的成品。文件有效时直接复用。缺失、为空或失效时才重新生成。读取器发现格式错误可抛出 `IOException`，本次读取会尝试一次重建。并发等待者分开读取并各得一份副本。生成失败返回 `BAKE_FAILED`，生成后仍无法读取返回 `READ_FAILED`。
 
-同一成品应始终对应同一份公共内容。生成函数只使用公共输入。需要声明来源和业务校验时，存储可实现 `BakeFunction`，在 `bake` 上标注 `@Bake(product = SUMMARY)`，并实现 `getSources()` 和 `isValid()`。同一方法只登记一次。传入 `null` 标记可放弃本次订阅。
+同一成品应始终对应同一份公共内容。生成函数只使用公共输入。需要声明来源和业务校验时，存储可实现 `BakeFunction`，在 `bake` 上标注 `@Bake(product = SUMMARY)`，并实现 `getSources()` 和 `isValid()`。同一方法只登记一次。无需订阅时省略脏标记。每个桥拿到独立的 `DataObject` 副本，可在读取成功后追加业务字段。
 
 参见[三种读取方式的句柄测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/BakedReadCheck.java)和[游戏中的成品读取桥](../../../../../../defaultFileGameCheck/java/org/blackhuhu/commandsystem/database/BuildProbe.java)。
 
