@@ -66,7 +66,7 @@ abstract class DatabaseSession implements DatabaseChannel {
                 var generation = field(data, "epoch", Long.class);
                 var kind = field(data, "kind", String.class);
                 if ("bind".equals(kind)) {
-                    bind(token, generation, data.get("firstAccount").map(v -> v.toJava(Boolean.class)).orElse(false));
+                    bind(token, generation, data);
                     return;
                 }
                 if (!token.equals(session) || generation != epoch) return;
@@ -79,7 +79,7 @@ abstract class DatabaseSession implements DatabaseChannel {
         }
     }
 
-    void bind(UUID token, long generation, boolean firstAccount) {}
+    void bind(UUID token, long generation, DataObject notice) {}
     abstract void receive(String kind, long id, long seq, DataObject data);
 
     @Override public void tick() {

@@ -88,6 +88,12 @@ final class PackIndex {
             return scan != null && scan.files == builds.sources() && scan.get(pack.key()) == this;
         }
 
+        /** 提交点不做文件 IO。检查后又有清单变化时不能按旧版本建号。 */
+        boolean ready() {
+            var scan = current;
+            return scan != null && !scan.dirty.isDirty() && live();
+        }
+
         void watch(DirtyMarkTransfer mark) {
             changes.watch(mark);
             if (!live()) mark.markDirty();

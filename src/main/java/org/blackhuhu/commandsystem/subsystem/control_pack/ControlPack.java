@@ -20,7 +20,7 @@ import java.util.Optional;
 @RegisterFileModule(ControlPack.KEY)
 public final class ControlPack implements AccountFileModule, Config {
     public static final String KEY = "control_pack";
-    static final String SELECTION = "controlPackKey";
+    public static final String SELECTION = "controlPackKey";
     private PackIndex index;
     private BuildReaderImpl builds;
     private Side side;

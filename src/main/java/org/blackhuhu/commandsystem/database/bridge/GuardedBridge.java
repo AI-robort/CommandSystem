@@ -4,6 +4,7 @@ import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
+import org.blackhuhu.commandsystem.database.ServerAccountManager;
 import org.blackhuhu.commandsystem.database.handle.BusinessData;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
@@ -100,6 +101,11 @@ public final class GuardedBridge<T extends DataStorage> implements PermissionBri
     }
 
     @Override public CompletionStage<DataObject> call(DataObject data) {
+        return call(data, null);
+    }
+
+    /** 网络端仅为发起换绑的这一次调用提供回执，普通桥仍走原来的交付路径。 */
+    public CompletionStage<DataObject> call(DataObject data, AccountTable.ConnectionChange connection) {
         if (!authorized()) return IssuedHandle.failure("REAPPLY");
         final DataObject input;
         try { input = data == null ? null : data.copy(); }
@@ -113,7 +119,7 @@ public final class GuardedBridge<T extends DataStorage> implements PermissionBri
                     result.complete(IssuedHandle.error(authorized() ? "LOAD_FAILED" : "REAPPLY"));
                     return;
                 }
-                execute(op, input, result);
+                execute(op, input, result, connection);
             });
         } catch (RuntimeException invalid) {
             result.complete(IssuedHandle.error("REAPPLY"));
@@ -121,7 +127,8 @@ public final class GuardedBridge<T extends DataStorage> implements PermissionBri
         return result.minimalCompletionStage();
     }
 
-    private void execute(AccountTable.Operation op, DataObject input, CompletableFuture<DataObject> result) {
+    private void execute(AccountTable.Operation op, DataObject input, CompletableFuture<DataObject> result,
+                         AccountTable.ConnectionChange connection) {
         try {
             if (!authorized() || !accepts(input)) {
                 op.close();
@@ -139,19 +146,19 @@ public final class GuardedBridge<T extends DataStorage> implements PermissionBri
             long sharedVersion = shared.watch(mark);
             for (var file : sources) table.watcher().watch(file, mark);
             var stage = Objects.requireNonNull(action.apply(type.cast(op.storage()), op, input, mark));
-            stage.whenComplete((answer, error) -> deliver(op, input, version, sharedVersion, answer, error, result));
+            stage.whenComplete((answer, error) -> deliver(op, input, version, sharedVersion, answer, error, result, connection));
         } catch (IOException error) {
             op.close();
             mark.markDirty();
             result.complete(IssuedHandle.error("WATCH_FAILED"));
         } catch (Throwable failure) {
-            deliver(op, input, changes.version(), shared.version(), null, failure, result);
+            deliver(op, input, changes.version(), shared.version(), null, failure, result, connection);
         }
     }
 
     private void deliver(AccountTable.Operation op, DataObject input, long version, long sharedVersion,
                          DataObject answer, Throwable error,
-                         CompletableFuture<DataObject> result) {
+                         CompletableFuture<DataObject> result, AccountTable.ConnectionChange connection) {
         DataObject output = null;
         Throwable failure = null;
         try (op) {
@@ -175,7 +182,19 @@ public final class GuardedBridge<T extends DataStorage> implements PermissionBri
         }
         if (failure != null || IssuedHandle.failed(output)) mark.markDirty();
         if (failure != null) result.completeExceptionally(failure);
-        else result.complete(output);
+        else if (!IssuedHandle.failed(output) && op.selection() != null) {
+            // 原表已释放调用许可。换绑会撤销原桥，不能让旧授权接触新账号的数据。
+            try {
+                ServerAccountManager.Lifecycle.select(table, op.selection(), connection).whenComplete((reply, problem) -> {
+                    if (problem != null || IssuedHandle.failed(reply)) mark.markDirty();
+                    if (problem != null) result.completeExceptionally(problem);
+                    else result.complete(reply);
+                });
+            } catch (RuntimeException expired) {
+                mark.markDirty();
+                result.complete(IssuedHandle.error("REAPPLY"));
+            }
+        } else result.complete(output);
     }
 
     private static boolean missingAccount(Throwable failure) {

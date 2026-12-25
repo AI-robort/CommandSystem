@@ -207,12 +207,103 @@ public final class ControlBuildCheck {
         ClientManager.Lifecycle.start();
         try {
             verify(Files.createTempDirectory("control-build-check-"));
+            ServerAccountManager.Lifecycle.stop();
+            selections(Files.createTempDirectory("control-account-check-"));
         } finally {
             ClientManager.Lifecycle.stop();
             ServerAccountManager.Lifecycle.stop();
             services.close();
         }
-        System.out.println("ControlBuildCheck passed: selected world fixtures, versions, local/resource, scoped graph, dirty reload");
+        System.out.println("ControlBuildCheck passed: versions, graph, dirty reload, fresh accounts, co-control, world limit and save/reopen");
+    }
+
+    private static DataHandle selector(UUID player) {
+        return ServerAccountManager.getInstance().call((CallIdentity.PlayerIdentity) () -> player, "control_pack", null);
+    }
+
+    private static DataObject confirm(DataHandle handle, String key) {
+        return query(handle, "select", data(Map.of("key", key)));
+    }
+
+    private static void start(WorldAccounts world, Path config) {
+        ServerAccountManager.Lifecycle.start(null, world, ignored -> {}, () -> 4);
+        var assets = new DefaultFileCheck.Assets();
+        assets.put("commandsystem:defaults/build.json", "{\"server\":{},\"client\":{}}");
+        DefaultFiles.prepare(ServerAccountManager.getInstance().getRegistry(), Side.SERVER, config,
+                DefaultFileCheck.readers(Side.SERVER), assets);
+    }
+
+    /** 世界装配和关服使用正式 NBT。玩家业务只经签发的句柄，离线检查只看绑定和回收顺序。 */
+    private static void selections(Path config) throws Exception {
+        var custom = config.resolve("command_system/custom");
+        for (String uuid : List.of(UUID_A, UUID_B)) {
+            var dir = custom.resolve(uuid);
+            local(dir, "build.json", """
+                    {"packinfo":{"id":"fleet","uuid":"%s","version":"1"},
+                    "client":{"gui":"menu.json"},"server":{"rules":"rules.json"}}
+                    """.formatted(uuid));
+            local(dir, "rules.json", "{}");
+        }
+        String a = "fleet#" + UUID_A, b = "fleet#" + UUID_B;
+        var world = new WorldAccounts();
+        start(world, config);
+        var guest = selector(ALPHA);
+        var forged = data(Map.of("key", a, "account", BETA, "player", BETA));
+        check("INVALID_INPUT".equals(text(query(guest, "select", forged), "errorCode"))
+                && "PACK_NOT_FOUND".equals(text(confirm(guest, "other#" + UUID_A), "errorCode"))
+                && query(guest, "current", null).values().isEmpty(), "伪造参数或未授权选择建号");
+        check(!ClientManager.getInstance().call("control_pack", null).getBridges().containsKey("select")
+                && !ServerAccountManager.getInstance().call(new CallIdentity.SystemIdentity() {},
+                "control_pack", null).getBridges().containsKey("select"), "客户端本地或系统账号获得建号权限");
+        var first = confirm(guest, a);
+        check(first.values().size() == 1 && a.equals(text(first, "controlPackKey"))
+                && dirty(guest, "current") && "REAPPLY".equals(text(confirm(guest, b), "errorCode")), "首次建号回执或撤权失败");
+        ServerAccountManager.Lifecycle.stop();
+        var saved = world.save(new CompoundTag(), null);
+        var players = saved.getCompound("players");
+        var shared = players.getUUID(ALPHA.toString());
+        // 预置一份两个玩家控制同一账号的世界，第二个玩家离线时也必须保护这份绑定。
+        players.putUUID(BETA.toString(), shared);
+        world = WorldAccounts.read(saved, null);
+        start(world, config);
+        var peer = selector(BETA);
+        check(a.equals(text(query(peer, "current", null), "controlPackKey")), "共控玩家未恢复原包");
+        var previous = issue(ALPHA, null);
+        check("rules.json".equals(text(read(previous), "rules")), "服务端分区未恢复");
+        check(b.equals(text(confirm(selector(ALPHA), b), "controlPackKey")), "切换控制包失败");
+        var oldest = world.save(new CompoundTag(), null).getCompound("players").getUUID(ALPHA.toString());
+        error(previous, "REAPPLY");
+        check(!dirty(peer, "current") && a.equals(text(query(peer, "current", null), "controlPackKey")),
+                "换包修改了原账号或撤销了其他控制者");
+        ServerAccountManager.Lifecycle.disconnect(BETA);
+        check(a.equals(text(confirm(selector(ALPHA), a), "controlPackKey")), "切回同包失败");
+        check(a.equals(text(confirm(selector(ALPHA), a), "controlPackKey")), "显式同包建号失败");
+        ServerAccountManager.Lifecycle.stop();
+        world = WorldAccounts.read(world.save(new CompoundTag(), null), null);
+        var order = world.last().uncontrolled();
+        check(order.size() == 2 && order.getFirst().equals(oldest)
+                && !order.contains(shared) && !order.contains(world.last().bindings().get(ALPHA)),
+                "同包复用了账号、离线失去控制或释放顺序未保存");
+        start(world, config);
+        var racing = selector(EMPTY);
+        var one = racing.get("select", data(Map.of("key", a))).toCompletableFuture();
+        var two = racing.get("select", data(Map.of("key", b))).toCompletableFuture();
+        var results = List.of(one.get(8, TimeUnit.SECONDS), two.get(8, TimeUnit.SECONDS));
+        check(results.stream().filter(r -> r.get("controlPackKey").isPresent()).count() == 1
+                && results.stream().anyMatch(r -> r.get("errorCode").isPresent() && "REAPPLY".equals(text(r, "errorCode"))),
+                "同一次授权并发创建了两个账号");
+        ServerAccountManager.Lifecycle.stop();
+        world = WorldAccounts.read(world.save(new CompoundTag(), null), null);
+        check(world.last().uncontrolled().equals(List.of(order.getLast()))
+                && shared.equals(world.last().bindings().get(BETA)), "没有按保存的顺序回收最早无人控制的账号");
+        start(world, config);
+        check(b.equals(text(confirm(selector(PAIR), b), "controlPackKey")), "没有回收最后一个空闲账号");
+        var existing = selector(ALPHA);
+        check("ACCOUNT_LIMIT".equals(text(confirm(existing, b), "errorCode"))
+                && "ACCOUNT_LIMIT".equals(text(confirm(selector(PEER), b), "errorCode"))
+                && a.equals(text(query(existing, "current", null), "controlPackKey"))
+                && a.equals(text(query(selector(BETA), "current", null), "controlPackKey")),
+                "满额时错误回收了受控账号或修改了原绑定");
     }
 
     private static void verify(Path config) throws Exception {
@@ -277,7 +368,7 @@ public final class ControlBuildCheck {
         var guestId = UUID.randomUUID();
         CallIdentity.PlayerIdentity guest = () -> guestId;
         var directory = server.call(guest, "control_pack", null);
-        check(directory.getBridges().keySet().equals(Set.of("list", "detail", "current")), "公共查询签发了额外权限");
+        check(directory.getBridges().keySet().equals(Set.of("list", "detail", "current", "select")), "选择器权限与声明不符");
         check(server.call(guest, "control_pack", data(Map.of("key", ID))).getBridges().isEmpty(), "允许伪造申请");
         check(ServerAccountManager.Lifecycle.remote(guestId).getHandle("control_pack", null)
                 .getBridges().keySet().equals(directory.getBridges().keySet()), "真实连接缺少查询权限");
@@ -309,7 +400,7 @@ public final class ControlBuildCheck {
         check(text(inspect(probe, "hidden#" + UUID_B), "errorCode").equals("PACK_NOT_FOUND")
                 && text(inspect(probe, "../build.json"), "errorCode").equals("INVALID_INPUT")
                 && text(query(probe, "detail", data(Map.of("key", keyA, "side", "server"))), "errorCode").equals("INVALID_INPUT")
-                && text(query(probe, "select", null), "errorCode").equals("UNKNOWN_BRIDGE"), "越权的控制包浏览");
+                && text(query(probe, "select", null), "errorCode").equals("INVALID_INPUT"), "越权的控制包浏览");
         check(!dirty(directory, "list") && !dirty(directory, "detail") && assets.reads(PACK + "ui/main.json") == 0,
                 "浏览时提前建网或读取业务文件");
         inspect(directory, keyB);

@@ -1,9 +1,37 @@
 <import path="packs.css"/>
 <lua>
     previewKey = ""
+    pendingKey = ""
+    feedback = ""
 
     function preview(key)
-        if previewKey ~= key then previewKey = key end
+        if pendingKey == "" then
+            previewKey = key
+            feedback = ""
+        end
+    end
+
+    function confirmPack(action)
+        if pendingKey ~= "" or not action.enabled or previewKey ~= action.key then return end
+        local key = action.key
+        pendingKey = key
+        feedback = ""
+        local reply = db.remote("control_pack", "select", nil, {key = key})
+        pendingKey = ""
+        if reply.controlPackKey == key then
+            feedback = "已创建新账号"
+            previewKey = ""
+        elseif reply.errorCode == "ACCOUNT_LIMIT" then
+            feedback = "账号已满，暂无可回收账号"
+        elseif reply.errorCode == "PACK_NOT_SELECTABLE" then
+            feedback = "控制包入口不可用"
+        elseif reply.errorCode == "PACK_NOT_FOUND" or reply.errorCode == "REAPPLY" then
+            feedback = "选择已变化，请重新确认"
+        elseif reply.errorCode == "TIMEOUT" then
+            feedback = "确认超时，请核对当前选择"
+        else
+            feedback = "创建失败，请稍后重试"
+        end
     end
 
     function loadPacks()
@@ -27,7 +55,8 @@
         end
 
         local view = {
-            packs = rows, count = #rows, current = currentName, mode = "empty", details = {},
+            packs = rows, count = #rows, current = currentName, mode = "empty", details = {}, actions = {},
+            status = feedback ~= "" and feedback or "滚轮浏览    Esc 关闭",
             hint = #rows == 0 and "暂无可浏览的控制包" or "点击左侧控制包查看详情"
         }
         if catalog.errorCode or selected.errorCode then
@@ -46,6 +75,14 @@
                 pack.caption = key == currentKey and "当前控制包" or "正在预览"
                 view.mode = "ready"
                 view.details = {pack}
+                local waiting = pendingKey ~= ""
+                local enabled = not waiting and pack.selectable and requested == key
+                local label = waiting and "创建中…" or not pack.selectable and "不可选择"
+                    or not enabled and "使用中" or key == currentKey and "新建同包账号" or "确认选包"
+                view.actions = {{key = key, enabled = enabled, label = label, state = enabled and "ready" or "disabled"}}
+                if waiting then view.status = "等待服务端确认"
+                elseif feedback == "" and enabled then view.status = "确认将创建新账号"
+                elseif not pack.selectable then view.status = "缺少有效入口" end
             end
         end
         return view
@@ -61,7 +98,7 @@
                     <div class="stripe short"/>
                 </col>
                 <text id="title" text="控制包选择"/>
-                <text id="mode" text="只读浏览"/>
+                <text id="mode" text="服务端"/>
             </row>
             <row id="browser">
                 <col id="catalog">
@@ -103,7 +140,10 @@
         </col>
         <row id="footer">
             <text id="current" text="当前使用   {{current}}"/>
-            <text id="help" text="滚轮浏览    Esc 关闭"/>
+            <text id="help" text="{{status}}"/>
+            <col id="confirm" each="actions" class="{{item.state}}" onclick:="confirmPack(data.scope.item)">
+                <text id="confirm-label" text="{{item.label}}"/>
+            </col>
         </row>
     </col>
 </template>

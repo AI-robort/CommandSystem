@@ -31,6 +31,12 @@ public final class StartupStorage implements StartupPlan {
         return true;
     }
 
+    /** 账号任务停止后，删除该账号所有恢复目标，其他账号的登记保持不变。 */
+    public synchronized void forget(DataNode system, java.util.Set<UUID> retired) {
+        var entries = new LinkedHashSet<>(targets(system));
+        if (entries.removeIf(target -> retired.contains(target.account()))) save(system, entries);
+    }
+
     private static void save(DataNode system, Iterable<Target> targets) {
         var data = new org.blackhuhu.commandsystem.util.data_object.DataObject();
         int n = 0;

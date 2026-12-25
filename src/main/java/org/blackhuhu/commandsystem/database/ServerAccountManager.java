@@ -12,22 +12,30 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHand
 import org.blackhuhu.commandsystem.database.file.build;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.database.server.WorldAccounts;
+import org.blackhuhu.commandsystem.database.server.StartupStorage;
+import org.blackhuhu.commandsystem.database.table.AccountPack;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.database.table.NodeSnapshot;
 import org.blackhuhu.commandsystem.database.table.TableShutdown;
+import org.blackhuhu.commandsystem.register_list.ServerConfig;
+import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPack;
+import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPackHandle.Approval;
 import org.blackhuhu.commandsystem.util.Side;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.nio.file.Files;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.ArrayList;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 
 /** 主世界持有账号和玩家映射。一次玩家绑定有自己的签发视图，失效时不销毁原账号表。 */
 public final class ServerAccountManager extends AbstractDatabaseManager
@@ -39,17 +47,21 @@ public final class ServerAccountManager extends AbstractDatabaseManager
     private final Map<UUID, AccountTable> accounts = new LinkedHashMap<>();
     private final Map<UUID, UUID> players = new LinkedHashMap<>();
     private final Map<UUID, AccountTable> selected = new LinkedHashMap<>();
+    // 由玩家绑定的最后一次解除决定顺序。断线只撤销签发视图，不影响此队列。
+    private final LinkedHashSet<UUID> uncontrolled = new LinkedHashSet<>();
+    private final IntSupplier limit;
     /** 无账号的本端公共读取共用一个只读上下文，不分配 UUID，不进入账号表集合或世界存档。 */
     private final AccountTable publicReads;
     private final Consumer<UUID> switched;
     private UUID system;
     private volatile boolean stopping;
 
-    private ServerAccountManager(MinecraftServer server, WorldAccounts world, Consumer<UUID> switched) {
+    private ServerAccountManager(MinecraftServer server, WorldAccounts world, Consumer<UUID> switched, IntSupplier limit) {
         super(Side.SERVER);
         this.server = server;
         this.world = world;
         this.switched = switched;
+        this.limit = limit;
         publicReads = table(null, false, Map.of(), () -> {});
         Load();
     }
@@ -100,21 +112,69 @@ public final class ServerAccountManager extends AbstractDatabaseManager
 
     @Override public boolean createAccount(PlayerIdentity identity) {
         var player = identity == null ? null : identity.playerUuid();
+        return player != null && !IssuedHandle.failed(create(player, null, null, null));
+    }
+
+    /** 兼容原来的显式空账号创建。选包每次都生成新表，绑定原样保留到所有校验通过。 */
+    private DataObject create(UUID player, AccountTable issuer, Approval approval,
+                              AccountTable.ConnectionChange connection) {
+        String key = approval == null ? null : approval.key();
+        var initial = AccountPack.initial(key);
+        var reply = new org.blackhuhu.commandsystem.util.data_object.DataObject();
+        if (key != null) reply.put(ControlPack.SELECTION, key);
         Runnable notify;
+        var retired = new LinkedHashMap<UUID, AccountTable>();
         synchronized (this) {
-            if (stopping || player == null || players.containsKey(player)) return false;
+            if (stopping || (issuer == null ? players.containsKey(player) : selected.get(player) != issuer || !issuer.valid())
+                    || connection != null && !connection.live().getAsBoolean() || approval != null && !approval.valid())
+                return IssuedHandle.error("REAPPLY");
+            // accounts 含系统账号，补入一个新账号后，需释放的数量恰为 size - limit。
+            int needed = accounts.size() - limit.getAsInt();
+            if (needed > uncontrolled.size()) return IssuedHandle.error("ACCOUNT_LIMIT");
+            for (var candidate : uncontrolled) {
+                if (retired.size() >= needed) break;
+                if (candidate.equals(system) || players.containsValue(candidate)) continue;
+                retired.put(candidate, accounts.get(candidate));
+            }
+            if (retired.size() < needed) return IssuedHandle.error("ACCOUNT_LIMIT");
             UUID id;
             do { id = UUID.randomUUID(); } while (accounts.containsKey(id));
-            accounts.put(id, table(id, false, Map.of(), world::changed));
+            var fresh = table(id, false, initial, world::changed);
+            retired.keySet().forEach(accounts::remove);
+            uncontrolled.removeAll(retired.keySet());
+            accounts.put(id, fresh);
             notify = selected.containsKey(player) ? invalidate(player) : null;
-            players.put(player, id);
-            world.changed();
+            control(player, id);
         }
         if (notify != null) {
             notify.run();
-            switched.accept(player);
+            if (connection != null) connection.confirm().run();
+            else switched.accept(player);
         }
-        return true;
+        if (!retired.isEmpty()) retire(retired);
+        return reply;
+    }
+
+    private void control(UUID player, UUID id) {
+        var previous = players.put(player, id);
+        uncontrolled.remove(id);
+        if (previous != null && !players.containsValue(previous)) uncontrolled.add(previous);
+        world.changed();
+    }
+
+    private void retire(Map<UUID, AccountTable> retired) {
+        // 被替换的账号仍独立运行，只有实际淘汰的表才进入停止流程。
+        TableShutdown.finish(retired.values(), server, Map.of());
+        AccountTable root;
+        synchronized (this) { root = accounts.get(system); }
+        if (root == null || !root.snapshots().containsKey(List.of(StartupPlan.KEY))) return;
+        root.getDataStorage(StartupPlan.KEY).thenCompose(storage -> root.getDataNode(StartupPlan.KEY)
+                .thenAccept(node -> {
+                    if (storage instanceof StartupStorage plan) plan.forget(node, retired.keySet());
+                })).exceptionally(error -> {
+                    LOG.log(System.Logger.Level.WARNING, "清理已回收账号的启动记录失败", error);
+                    return null;
+                });
     }
 
     @Override public boolean setAccount(PlayerIdentity identity, UUID id) {
@@ -124,8 +184,7 @@ public final class ServerAccountManager extends AbstractDatabaseManager
             if (stopping || player == null || system.equals(id) || !accounts.containsKey(id)) return false;
             if (id.equals(players.get(player))) return true;
             notify = invalidate(player);
-            players.put(player, id);
-            world.changed();
+            control(player, id);
         }
         notify.run();
         switched.accept(player);
@@ -143,6 +202,7 @@ public final class ServerAccountManager extends AbstractDatabaseManager
         var image = world.last();
         system = image.system();
         players.putAll(image.bindings());
+        uncontrolled.addAll(image.uncontrolled());
         image.tables().forEach((id, records) -> accounts.put(id, table(id, system.equals(id), records, world::changed)));
         world.attach(this::snapshot);
     }
@@ -150,7 +210,7 @@ public final class ServerAccountManager extends AbstractDatabaseManager
     private synchronized WorldAccounts.Image snapshot() {
         var records = new LinkedHashMap<UUID, Map<List<String>, NodeSnapshot>>();
         accounts.forEach((id, table) -> records.put(id, table.snapshots()));
-        return new WorldAccounts.Image(system, players, records);
+        return new WorldAccounts.Image(system, players, records, List.copyOf(uncontrolled));
     }
 
     @Override public void save() {
@@ -168,9 +228,10 @@ public final class ServerAccountManager extends AbstractDatabaseManager
         }
         publicReads.close();
         var finalTables = TableShutdown.finish(List.copyOf(accounts.values()), server, world.last().tables());
-        world.freeze(new WorldAccounts.Image(system, players, finalTables));
+        world.freeze(new WorldAccounts.Image(system, players, finalTables, List.copyOf(uncontrolled)));
         synchronized (this) {
             selected.clear();
+            uncontrolled.clear();
             accounts.clear();
         }
     }
@@ -228,20 +289,37 @@ public final class ServerAccountManager extends AbstractDatabaseManager
         }
 
         public static synchronized void start(MinecraftServer server, WorldAccounts data, Consumer<UUID> switched) {
+            start(server, data, switched, ServerConfig::worldAccountLimit);
+        }
+
+        public static synchronized void start(MinecraftServer server, WorldAccounts data, Consumer<UUID> switched,
+                                              IntSupplier limit) {
             if (instance != null) throw new IllegalStateException("服务端数据库已启动");
-            instance = new ServerAccountManager(server, data, switched);
+            instance = new ServerAccountManager(server, data, switched, limit);
+        }
+
+        /** 发起人取自授权视图，外部业务参数不能指定玩家、账号或存档。 */
+        public static CompletionStage<DataObject> select(AccountTable issuer, Approval approval,
+                                                         AccountTable.ConnectionChange connection) {
+            var manager = instance;
+            if (manager == null || approval == null || !issuer.valid()
+                    || !(issuer.commandIdentity() instanceof PlayerIdentity identity))
+                return IssuedHandle.failure("REAPPLY");
+            return CompletableFuture.supplyAsync(() -> manager.create(identity.playerUuid(), issuer, approval, connection),
+                    manager.server == null ? Runnable::run : manager.server);
         }
 
         /** 在同一次选表中取得签发入口和绑定状态，避免建号恰好发生在两次查询之间。 */
-        public record RemoteBinding(CrossSideHandle issuer, boolean bound) {}
+        public record RemoteBinding(CrossSideHandle issuer, boolean bound, String pack) {}
 
         public static RemoteBinding binding(UUID player) {
             var current = instance;
             if (current == null)
-                return new RemoteBinding((key, data) -> IssuedHandle.reject("DISCONNECTED"), false);
+                return new RemoteBinding((key, data) -> IssuedHandle.reject("DISCONNECTED"), false, null);
             synchronized (current) {
-                return new RemoteBinding(current.issuePlayer(player, true),
-                        !current.stopping && current.players.containsKey(player));
+                var owner = current.stopping ? null : current.accounts.get(current.players.get(player));
+                return new RemoteBinding(current.issuePlayer(player, true), owner != null,
+                        owner == null ? null : AccountPack.key(owner));
             }
         }
 

@@ -17,6 +17,7 @@ import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.database.registry.DatabaseRegistryImpl;
+import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPackHandle.Approval;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.lang.ref.WeakReference;
@@ -97,6 +98,13 @@ public final class AccountTable implements DataTable {
     @Override public UUID getAccount() { require(); return state.account; }
     /** 客户端的本地表也没有账号 UUID，但仍持有自己的动态数据。 */
     public boolean publicOnly() { return state.publicOnly; }
+
+    /** 客户端仅在构造跨端声明时使用未签名的 player 表，本地玩家句柄没有换绑操作。 */
+    public boolean canRequestBindingChange() {
+        requireIssuer();
+        if (state.system) return false;
+        return state.account != null || publicOnly() ? binding.player != null : binding == state.lifetime;
+    }
 
     /** 私有读取没有可用账号时只订阅当前绑定，不装载对应存储或创建节点。 */
     public DataHandle emptyRead() {
@@ -280,6 +288,18 @@ public final class AccountTable implements DataTable {
         operation.finish = Objects.requireNonNull(action);
     }
 
+    /** 换绑回执只跟随本次请求。业务输入无法设置连接、桥戳和序号。 */
+    public record ConnectionChange(BooleanSupplier live, Runnable confirm) {}
+
+    /** 必须先完成旧表的只读校验，再由管理器在原绑定仍有效时创建新账号。 */
+    public void prepareSelection(Approval approval) {
+        require();
+        if (operation == null || operation.selection != null || binding.player == null || state.system
+                || !operation.slot.path.equals(AccountPack.PATH) || state.account == null && !state.publicOnly)
+            throw new IllegalStateException("需要服务端玩家的选包授权");
+        operation.selection = Objects.requireNonNull(approval);
+    }
+
     public ChangeSignal watch(List<String> path, DirtyMarkTransfer dirty) {
         requireIssuer();
         binding.watch(dirty);
@@ -306,6 +326,7 @@ public final class AccountTable implements DataTable {
         private volatile boolean done;
         private volatile boolean notifyShared;
         private Consumer<Boolean> finish;
+        private Approval selection;
         private boolean committed;
 
         private Operation(TableState.Slot slot, BooleanSupplier allowed, boolean writable) {
@@ -327,7 +348,9 @@ public final class AccountTable implements DataTable {
             edit.enableWrites();
         }
         public boolean modified() { synchronized (state) { return edit.modified() || notifyShared; } }
+        public Approval selection() { return selection; }
         public void commit() {
+            if (selection != null && modified()) throw new IllegalStateException("换绑不能修改原表");
             if (!valid() || !allowed.getAsBoolean()) throw new IllegalStateException("提交授权已失效");
             edit.commit();
             committed = true;

@@ -30,11 +30,13 @@ final class SelectorScenario {
     private long started = System.nanoTime(), lastId, holdUntil;
     private HtmlRef page;
     private GuiVM gui;
-    private DataHandle directory;
+    private DataHandle directory, mirror;
     private CompletableFuture<DataObject> details, current;
 
     static void install() throws IOException {
         for (int i = 1; i <= EXTRA; i++) write(i, false);
+        Files.writeString(manifest(3).resolveSibling("private.lua"), "return 3");
+        Files.writeString(manifest(3).resolveSibling("ui.json"), "{}");
     }
 
     private static String uuid(int i) { return "12345678-aaaa-bbbb-cccc-" + (100000000000L + i); }
@@ -104,7 +106,7 @@ final class SelectorScenario {
         var packs = find(root, "packs");
         if (packs == null || packs.children().isEmpty()) return false;
         var list = packs.children();
-        check(field(root, "current").contains("未选择"), "浏览改变了已确认的选择");
+        if (step < 15) check(field(root, "current").contains("未选择"), "浏览改变了已确认的选择");
         switch (step) {
             case 0 -> {
                 if (!drawn.test("初始控制包")) return false;
@@ -113,7 +115,7 @@ final class SelectorScenario {
                         "默认预览状态或行事件错误");
                 lastId = list.getLast().getInstanceId();
                 directory = ClientManager.getInstance().remote().getHandle("control_pack", null);
-                check(directory.getBridges().keySet().equals(java.util.Set.of("list", "detail", "current")), "公共查询签发越界");
+                check(directory.getBridges().keySet().equals(java.util.Set.of("list", "detail", "current", "select")), "选择器签发越界");
                 details = detail();
                 current = directory.get("current", null).toCompletableFuture();
                 // 点击深层文本，操作必须从文字沿到行节点，并带上该行作用域。
@@ -189,6 +191,58 @@ final class SelectorScenario {
             case 11 -> {
                 if (list.getFirst().getVisibleArea().h() == 0) return false;
                 log("H selector: gesture bridge, text-to-row bubble, latest UUID, no selection, hidden refresh and two independent scroll areas passed");
+                mirror = ClientManager.getInstance().call("get_control_build", null);
+                current = mirror.get("read", null).toCompletableFuture();
+                click(game, list.get(1));
+            }
+            case 12 -> {
+                if (!current.isDone() || !field(root, "uuid").equals(uuid(1)) || !drawn.test("确认选包")) return false;
+                check(current.join().values().isEmpty(), "本地提前出现了选择");
+                click(game, find(root, "confirm-label"));
+            }
+            case 13 -> {
+                if (!field(root, "help").equals("控制包入口不可用")) return false;
+                check(!mirror.getBridges().get("read").getDirtyMark().getAsBoolean(), "无效选择污染本地同步数据");
+                click(game, list.getFirst());
+            }
+            case 14 -> {
+                if (!field(root, "detail-name").equals("初始控制包") || !drawn.test("确认选包")) return false;
+                click(game, find(root, "confirm"));
+            }
+            case 15 -> {
+                if (!field(root, "current").contains("初始控制包") || !drawn.test("使用中")
+                        || !field(root, "help").equals("已创建新账号")) return false;
+                check(mirror.getBridges().get("read").getDirtyMark().getAsBoolean(), "首次确认没有同步本地选择");
+                check(directory.getBridges().get("current").getDirtyMark().getAsBoolean(), "建号未撤销旧远端句柄");
+                current = mirror.get("read", null).toCompletableFuture();
+                details = directory.get("current", null).toCompletableFuture();
+            }
+            case 16 -> {
+                if (!current.isDone() || !details.isDone()) return false;
+                check("ui/main.json".equals(current.join().get("gui").orElseThrow().toJava(String.class))
+                        && current.join().get("tech_pack").isEmpty(), "本地 player 未使用 starter 客户端分区");
+                check("REAPPLY".equals(details.join().get("errorCode").orElseThrow().toJava(String.class)), "旧远端句柄复活");
+                click(game, list.get(2));
+            }
+            case 17 -> {
+                if (!field(root, "uuid").equals(uuid(3)) || !drawn.test("确认选包")) return false;
+                click(game, find(root, "confirm-label"));
+            }
+            case 18 -> {
+                if (!field(root, "current").contains(name(3)) || !drawn.test("使用中")
+                        || !field(root, "help").equals("已创建新账号")) return false;
+                check(mirror.getBridges().get("read").getDirtyMark().getAsBoolean(), "再次确认没有同步到固定 player 表");
+                current = mirror.get("read", null).toCompletableFuture();
+                details = ClientManager.getInstance().remote().getHandle("control_pack", null)
+                        .get("current", null).toCompletableFuture();
+            }
+            case 19 -> {
+                if (!current.isDone() || !details.isDone()) return false;
+                check("ui.json".equals(current.join().get("gui").orElseThrow().toJava(String.class))
+                        && current.join().values().size() == 1, "客户端读到了服务端数据");
+                check(("demo:expedition#" + uuid(3)).equals(details.join().get("controlPackKey").orElseThrow().toJava(String.class))
+                        && details.join().values().size() == 1, "服务端选择不符或泄漏额外字段");
+                log("H confirm: missing entry rejected, created starter then another account, same local player and HTML, old grants revoked, client section synced");
                 return true;
             }
             default -> throw new AssertionError(step);

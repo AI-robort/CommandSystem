@@ -8,6 +8,8 @@ import org.blackhuhu.commandsystem.database.ServerAccountManager;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
 import org.blackhuhu.commandsystem.database.handle.BusinessData;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
+import org.blackhuhu.commandsystem.database.table.AccountTable;
+import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPack;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.util.HashSet;
@@ -57,6 +59,10 @@ public final class ServerDatabaseSession extends DatabaseSession {
     public UUID player() { return player; }
 
     public void bind() {
+        bind(0, 0);
+    }
+
+    private void bind(long id, long seq) {
         if (!live()) return;
         reset();
         var binding = ServerAccountManager.Lifecycle.binding(player);
@@ -64,7 +70,9 @@ public final class ServerDatabaseSession extends DatabaseSession {
         boolean firstAccount = epoch > 0 && !bound && binding.bound();
         bound = binding.bound();
         epoch++;
-        var notice = message("bind", 0, 0);
+        // 新绑定和触发换绑的回执同包抵达，避免旧代次先失效导致成功调用被误报为失败。
+        var notice = message("bind", id, seq);
+        if (binding.pack() != null) notice.put(ControlPack.SELECTION, binding.pack());
         if (firstAccount) notice.put("firstAccount", true);
         send(notice);
     }
@@ -118,16 +126,23 @@ public final class ServerDatabaseSession extends DatabaseSession {
     }
 
     private void invoke(Binding binding, long id, long seq, String kind, DataObject data) {
+        long version = epoch;
+        pending++;
         CompletionStage<DataObject> stage;
         try {
-            stage = kind.equals("prepare")
-                    ? binding.bridge.prepare().thenApply(ignored -> new org.blackhuhu.commandsystem.util.data_object.DataObject())
-                    : binding.bridge.call(optional(data, "input"));
+            if (kind.equals("prepare")) {
+                stage = binding.bridge.prepare().thenApply(ignored -> new org.blackhuhu.commandsystem.util.data_object.DataObject());
+            } else {
+                var input = optional(data, "input");
+                if (binding.bridge instanceof GuardedBridge<?> guarded) {
+                    var change = new AccountTable.ConnectionChange(() -> live() && version == epoch,
+                            () -> main.execute(() -> { if (version == epoch) bind(id, seq); }));
+                    stage = guarded.call(input, change);
+                } else stage = binding.bridge.call(input);
+            }
         } catch (RuntimeException invalid) {
             stage = CompletableFuture.failedStage(invalid);
         }
-        long version = epoch;
-        pending++;
         stage.whenComplete((answer, error) -> main.execute(() -> {
             if (!live() || version != epoch) return;
             pending--;

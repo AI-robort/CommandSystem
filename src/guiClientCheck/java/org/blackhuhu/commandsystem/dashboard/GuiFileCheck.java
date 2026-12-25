@@ -57,6 +57,7 @@ public final class GuiFileCheck {
     private static DataHandle observer;
     private static DataHandle beforeLogin;
     private static CompletableFuture<DataObject> opening;
+    private static CompletableFuture<DataObject> malformed;
     private static HtmlRef oldPage;
     private static BooleanSupplier dirty;
     private static CompletableFuture<DataObject> read;
@@ -248,6 +249,60 @@ public final class GuiFileCheck {
                     if (game.getSingleplayerServer() != null || game.level != null) return;
                     check(html.released() && ControlPackScreen.gui == null && GuiFileScreen.gui == null, "离开世界后常驻界面未回收");
                     log("World exit released both VMs and the HTML page");
+                    // 本轮专用世界，故意把上限调到低于已有数量，不能删掉仍被控制的账号。
+                    var folder = Path.of("saves/GuiFileCheck");
+                    check(Files.isRegularFile(folder.resolve("data/commandsystem_accounts.dat")), "缺失主世界账号存档");
+                    Files.createDirectories(folder.resolve("serverconfig"));
+                    Files.writeString(folder.resolve("serverconfig/commandsystem-server.toml"), "worldAccountLimit = 1\n");
+                    step++;
+                    game.createWorldOpenFlows().openWorld("GuiFileCheck", () -> problem = new AssertionError("无法重开测试世界"));
+                }
+                case 18 -> {
+                    if (game.player == null || game.level == null || game.screen != null || game.getOverlay() != null) return;
+                    var client = ClientManager.getInstance();
+                    observer = client.remote().getHandle("control_pack", null);
+                    if (!observer.getBridges().containsKey("current")) return;
+                    read = observer.get("current", null).toCompletableFuture();
+                    opening = client.call("get_control_build", null).get("read", null).toCompletableFuture();
+                    var extra = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of(
+                            "key", "commandsystem:starter#1739b289-85c6-45b7-9c67-b2b047924cf6",
+                            "account", "untrusted", "player", "untrusted"));
+                    malformed = observer.get("select", extra).toCompletableFuture();
+                    step++;
+                }
+                case 19 -> {
+                    if (!read.isDone() || !opening.isDone() || !malformed.isDone()) return;
+                    check("INVALID_INPUT".equals(malformed.join().get("errorCode").orElseThrow().toJava(String.class)),
+                            "服务端接受了客户端指定的玩家或账号");
+                    check("demo:expedition#12345678-aaaa-bbbb-cccc-100000000003".equals(
+                            read.join().get("controlPackKey").orElseThrow().toJava(String.class)), "真实存档未恢复选包");
+                    check("ui.json".equals(opening.join().get("gui").orElseThrow().toJava(String.class)),
+                            "重新登录后未同步到本地 player");
+                    var request = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of(
+                            "key", "commandsystem:starter#1739b289-85c6-45b7-9c67-b2b047924cf6"));
+                    read = observer.get("select", request).toCompletableFuture();
+                    step++;
+                }
+                case 20 -> {
+                    if (!read.isDone()) return;
+                    check("ACCOUNT_LIMIT".equals(read.join().get("errorCode").orElseThrow().toJava(String.class)),
+                            "未遵守当前世界的服务端账号上限");
+                    read = observer.get("current", null).toCompletableFuture();
+                    step++;
+                }
+                case 21 -> {
+                    if (!read.isDone()) return;
+                    check("demo:expedition#12345678-aaaa-bbbb-cccc-100000000003".equals(
+                            read.join().get("controlPackKey").orElseThrow().toJava(String.class)),
+                            "满额失败丢失原选择");
+                    log("World reopened: selection restored before H, client player synced, extra identity fields rejected, serverconfig limit kept original binding");
+                    game.level.disconnect();
+                    game.disconnect(new TitleScreen());
+                    game.setScreen(new TitleScreen());
+                    step++;
+                }
+                case 22 -> {
+                    if (game.getSingleplayerServer() != null || game.level != null) return;
                     step = -1;
                     game.stop();
                     log("PASS");

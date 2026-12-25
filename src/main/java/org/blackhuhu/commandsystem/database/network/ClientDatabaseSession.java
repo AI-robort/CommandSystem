@@ -10,6 +10,7 @@ import org.blackhuhu.commandsystem.database.ClientManager;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
 import org.blackhuhu.commandsystem.database.handle.BusinessData;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
+import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPack;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.lang.ref.WeakReference;
@@ -27,7 +28,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
-/** 同步按本端句柄协议生成镜像，服务器逐桥独立签发。玩家绑定只交换代次，不发送账号 UUID。 */
+/** 同步按本端句柄协议生成镜像，服务端逐桥签发。绑定通知同步代次与包键，不携带账号 UUID。 */
 @ApiStatus.Internal
 public final class ClientDatabaseSession extends DatabaseSession implements CrossSideHandle {
     private static final long TIMEOUT = TimeUnit.SECONDS.toNanos(30);
@@ -57,26 +58,41 @@ public final class ClientDatabaseSession extends DatabaseSession implements Cros
         this.playerId = playerId;
     }
 
-    @Override void bind(UUID token, long generation, boolean firstAccount) {
+    @Override void bind(UUID token, long generation, DataObject notice) {
         if (generation <= epoch || session != null && !token.equals(session)) return;
-        // 同一连接首次建号只撤销旧的远端镜像。页面、客户端表及 Lua 实例继续使用原本地授权。
-        boolean keepLocal = firstAccount && session != null && generation == epoch + 1;
+        boolean next = session != null && generation == epoch + 1;
+        boolean first = notice.get("firstAccount").map(v -> v.toJava(Boolean.class)).orElse(false);
+        String key = notice.get(ControlPack.SELECTION).map(v -> v.toJava(String.class)).orElse(null);
+        var call = new Call(field(notice, "bridge", Long.class), field(notice, "seq", Long.class));
+        boolean selected = next && key != null && call.id > 0 && call.sequence > 0;
+        var confirmed = selected ? pending.remove(call) : null;
+        var revoke = detach("REAPPLY");
         session = token;
         epoch = generation;
-        reset("REAPPLY");
-        if (!keepLocal) ClientManager.Lifecycle.bind(this, playerId);
+        // 选包保留本地 player 的页面。换号和断线仍隔离旧的本地运行态。
+        ClientManager.Lifecycle.bind(this, playerId, key, next && (first || selected));
+        revoke.run();
+        if (confirmed != null) {
+            var owner = confirmed.owner;
+            confirmed.result.complete(ControlPack.KEY.equals(owner.key) && "select".equals(owner.operation)
+                    ? new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of(ControlPack.SELECTION, key))
+                    : IssuedHandle.error("REAPPLY"));
+        }
     }
 
-    private void reset(String code) {
+    /** 先摘除旧代次，再发布同步值。置脏回调里发起的新查询不能被这次重置误删。 */
+    private Runnable detach(String code) {
         var old = List.copyOf(pending.values());
         pending.clear();
         var refs = List.copyOf(bridges.values());
         bridges.clear();
-        refs.forEach(ref -> {
-            var mirror = ref.get();
-            if (mirror != null) mirror.mark.markDirty();
-        });
-        old.forEach(wait -> wait.result.complete(IssuedHandle.error(code)));
+        return () -> {
+            refs.forEach(ref -> {
+                var mirror = ref.get();
+                if (mirror != null) mirror.mark.markDirty();
+            });
+            old.forEach(wait -> wait.result.complete(IssuedHandle.error(code)));
+        };
     }
 
     @Override public DataHandle getHandle(String key, DataObject request) {
@@ -200,7 +216,7 @@ public final class ClientDatabaseSession extends DatabaseSession implements Cros
     @Override public void close() {
         if (closed) return;
         super.close();
-        reset("DISCONNECTED");
+        detach("DISCONNECTED").run();
         ClientManager.Lifecycle.bind(null);
     }
 }

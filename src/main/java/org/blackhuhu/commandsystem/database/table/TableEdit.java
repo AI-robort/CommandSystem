@@ -73,12 +73,16 @@ final class TableEdit {
 
     void write(Slot slot, Value value) {
         require(true);
-        read(slot);
+        var before = read(slot);
+        if (slot.path.equals(AccountPack.PATH) && before.snapshot().data() != value.snapshot().data())
+            throw new IllegalStateException("账号的控制包不可修改");
         writes.put(slot, value);
     }
 
     void remove(List<String> path) {
         require(true);
+        if (TableState.under(AccountPack.PATH, path) && state.slots.containsKey(AccountPack.PATH))
+            throw new IllegalStateException("账号的控制包不可删除");
         for (var slot : state.slots.values()) {
             if (TableState.under(slot.path, path)) {
                 if (slot.calls != 0 || slot.ready != null && !slot.ready.isDone())

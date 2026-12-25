@@ -85,8 +85,8 @@
 #description { color: #d8e8f1; line-height: 14px; white-space: pre-wrap; }
 #uuid { color: #93aebf; font-size: 8px; margin-top: 10px; }
 #footer {
-    height: 22px;
-    padding: 0 11px;
+    height: 28px;
+    padding: 0 5px 0 10px;
     background-color: #0a1420;
     font-size: 9px;
     color: #b1c6d4;
@@ -94,4 +94,14 @@
     align-items: center;
 }
 #current { color: #8cddce; }
-#help { width: 108px; text-align: right; }
+#help { width: 42%; text-align: right; white-space: nowrap; text-overflow: ellipsis; }
+#confirm {
+    width: 84px;
+    height: 20px;
+    justify-content: center;
+    background-color: #264151;
+    color: #bdceda;
+}
+#confirm.ready { background-color: #69e3cb; color: #10292b; }
+#confirm.ready:hover { background-color: #94f7e5; }
+#confirm-label { font-size: 10px; text-align: center; }

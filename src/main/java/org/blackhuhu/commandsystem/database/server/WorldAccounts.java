@@ -12,6 +12,7 @@ import org.jetbrains.annotations.ApiStatus;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -22,8 +23,21 @@ import java.util.function.Supplier;
 public final class WorldAccounts extends SavedData {
     public static final Factory<WorldAccounts> FACTORY = new Factory<>(WorldAccounts::new, WorldAccounts::read);
 
-    public record Image(UUID system, Map<UUID, UUID> bindings, Map<UUID, Map<List<String>, NodeSnapshot>> tables) {
+    public record Image(UUID system, Map<UUID, UUID> bindings, Map<UUID, Map<List<String>, NodeSnapshot>> tables,
+                        List<UUID> uncontrolled) {
+        public Image(UUID system, Map<UUID, UUID> bindings, Map<UUID, Map<List<String>, NodeSnapshot>> tables) {
+            this(system, bindings, tables, List.of());
+        }
+
         public Image {
+            // 旧存档没有释放顺序，按原表顺序补录。控制关系始终以 players 为准。
+            var free = new LinkedHashSet<>(tables.keySet());
+            free.remove(system);
+            free.removeAll(bindings.values());
+            var ordered = new ArrayList<UUID>();
+            for (var id : uncontrolled) if (free.remove(id)) ordered.add(id);
+            ordered.addAll(free);
+            uncontrolled = List.copyOf(ordered);
             bindings = Map.copyOf(bindings);
             tables = Map.copyOf(tables);
         }
@@ -63,6 +77,9 @@ public final class WorldAccounts extends SavedData {
         var players = new CompoundTag();
         image.bindings().forEach((player, account) -> players.putUUID(player.toString(), account));
         tag.put("players", players);
+        var free = new ListTag();
+        image.uncontrolled().forEach(id -> free.add(StringTag.valueOf(id.toString())));
+        tag.put("uncontrolled", free);
 
         // 沿用已有世界的字段布局。系统表在根节点，玩家表按 UUID 保存在 accounts 列表。
         var accounts = new ListTag();
@@ -114,7 +131,10 @@ public final class WorldAccounts extends SavedData {
                 throw new IllegalArgumentException("玩家绑定指向无效账号");
             bindings.put(UUID.fromString(key), target);
         }
-        return new WorldAccounts(new Image(system, bindings, tables));
+        var free = new ArrayList<UUID>();
+        for (var item : tag.getList("uncontrolled", Tag.TAG_STRING))
+            free.add(UUID.fromString(item.getAsString()));
+        return new WorldAccounts(new Image(system, bindings, tables, free));
     }
 
     private static Map<List<String>, NodeSnapshot> records(CompoundTag owner) {

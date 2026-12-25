@@ -185,7 +185,8 @@ final class HtmlPreviewCheck {
             case 0 -> {
                 var list = SelectorScenario.find(root, "packs");
                 if (list == null || list.children().isEmpty()) return false;
-                check(SelectorScenario.find(root, "details") == null, "重新打开后仍保留旧的预览");
+                check(SelectorScenario.find(root, "preview").get("text", String.class).orElseThrow().equals("当前控制包"),
+                        "确认后未显示真实选择");
                 var title = SelectorScenario.find(root, "title");
                 var bounds = title.getScreenArea();
                 var panel = SelectorScenario.find(root, "panel").getScreenArea();
@@ -198,7 +199,7 @@ final class HtmlPreviewCheck {
                         && heading.color == 0xffe6f5ff && heading.sequence > fill.sequence, "标题样式错误 " + heading);
                 check(view.hitTest(bounds.x(), bounds.y()).orElseThrow() == title, "标题命中错误");
                 original = Files.readString(style);
-                log("H reopened the selector, clear preview, native heading and panel " + panel + ". Preview ready");
+                log("H reopened the selector, confirmed detail, native heading and panel " + panel + ". Preview ready");
                 holdUntil = System.nanoTime() + HOLD;
             }
             case 1 -> {
