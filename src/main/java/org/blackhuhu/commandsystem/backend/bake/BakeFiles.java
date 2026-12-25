@@ -1,14 +1,17 @@
-package org.blackhuhu.commandsystem.database.cache;
+package org.blackhuhu.commandsystem.backend.bake;
 
 import com.google.common.hash.HashCode;
 import com.google.common.hash.Hashing;
 import com.google.common.io.MoreFiles;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.database.file.build;
 import org.blackhuhu.commandsystem.database.registry.SharedChanges;
+import org.blackhuhu.commandsystem.subsystem.file_save.defaults.BuildFiles;
+import org.blackhuhu.commandsystem.util.data_object.codec.SnapshotCodec;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -31,6 +34,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** 所属队列串行管理声明。公共文件监听只负责唤醒，不在监听线程读写成品或执行业务。 */
@@ -72,6 +76,9 @@ final class BakeFiles {
     }
 
     private final Map<Key, Binding> bindings = new LinkedHashMap<>();
+    private record Cached(String version, Version files, byte[] result) {}
+    // 临时提交只缓存内容快照，不保留生成函数、账号视图或 Java 引用。
+    private final LinkedHashMap<Path, Cached> recent = new LinkedHashMap<>(16, .75f, true);
     private final BakeQueue queue;
     private final Supplier<FileWatchService> watcher;
     private final Supplier<Path> config;
@@ -82,16 +89,91 @@ final class BakeFiles {
         this.config = config;
     }
 
-    void watch(List<String> path, String method, Set<Path> declared, SharedChanges owner, Path source,
-               Path product, BooleanSupplier valid, BakeFunction generate, Path... dependencies) {
+    boolean matches(List<String> path, String method, String request, BakeFunction function) {
+        if (!BuildFiles.relativeFile(request)) return false;
+        var base = config.get();
+        var output = build.BAKE.resolve(base).resolve(request);
+        var source = build.ROOT.resolve(base).resolve(request);
+        if (bindings.containsKey(new Key(path, method, output))) return true;
+        for (var binding : bindings.values()) {
+            if (binding.key.path.equals(path) && binding.key.method.equals(method) && binding.sources.contains(source))
+                return true;
+        }
+        return function.getTarget().map(target -> output.equals(target.toAbsolutePath().normalize())).orElse(false)
+                || function.getSources().stream().anyMatch(file -> source.equals(file.toAbsolutePath().normalize()));
+    }
+
+    void submit(BakeRequest file, BakeFunction generate, BakePort port) {
+        var declared = generate.getTarget();
+        if (file == null && declared.isEmpty()) {
+            generate.bake(port);
+            return;
+        }
+        dynamic(file, declared.orElse(null), generate.getSources(), generate::isValid, port, p -> {
+            generate.bake(p);
+            return null;
+        }, false);
+    }
+
+    DataObject submitAsync(BakeRequest file, Function<BakePort, DataObject> generate, BakePort port) {
+        return dynamic(file, null, List.of(), () -> true, port, generate, true);
+    }
+
+    private DataObject dynamic(BakeRequest file, Path declared, List<Path> sources, BooleanSupplier valid,
+                               BakePort port, Function<BakePort, DataObject> generate, boolean hasResult) {
+        Path root = build.BAKE.resolve(config.get());
+        if (file != null && !BuildFiles.relativeFile(file.request())) throw new IllegalArgumentException("无效烘焙引用");
+        Path output = file != null ? root.resolve(file.request()) : declared.toAbsolutePath().normalize();
+        if (!output.startsWith(root) || output.equals(root)
+                || declared != null && !output.equals(declared.toAbsolutePath().normalize()))
+            throw new IllegalArgumentException("成品与本端烘焙引用不一致");
+        var inputs = sources.stream().map(p -> p.toAbsolutePath().normalize()).distinct().sorted().toList();
+        String version = file == null ? null : file.version();
+        try {
+            checkTarget(root, output);
+            var binding = new Binding(new Key(List.of(), "", output), null, inputs, root);
+            try {
+                synchronized (binding.target) {
+                    var before = binding.read();
+                    if (before.missing()) throw new NoSuchFileException("缺少烘焙来源");
+                    var last = recent.get(output);
+                    boolean same = last != null && last.files.equals(before) && Objects.equals(version, last.version);
+                    if (same && hasResult && last.result != null) return SnapshotCodec.decode(last.result);
+                    if (!hasResult && before.product != null && (same || last == null && version == null
+                            && !binding.newerSource()) && valid.getAsBoolean()) return null;
+                    DataObject[] answer = new DataObject[1];
+                    binding.generate(port, p -> {
+                        answer[0] = generate.apply(p);
+                        if (hasResult) Objects.requireNonNull(answer[0], "烘焙函数返回 null");
+                    }, valid, before, !hasResult || before.product != null);
+                    if (binding.dirty.isDirty()) throw new IOException("生成期间烘焙来源已变化");
+                    var after = binding.observed;
+                    if (hasResult && answer[0].get("errorCode").isPresent()) {
+                        recent.remove(output);
+                    } else if (after.product != null || hasResult && version != null) {
+                        byte[] bytes = hasResult ? SnapshotCodec.encode(answer[0]) : null;
+                        recent.put(output, new Cached(version, after, bytes));
+                        if (recent.size() > 128) recent.pollFirstEntry();
+                    } else recent.remove(output);
+                    return answer[0];
+                }
+            } finally {
+                binding.retire();
+            }
+        } catch (IOException failure) {
+            throw new UncheckedIOException("动态烘焙失败 " + output, failure);
+        }
+    }
+
+    void watch(List<String> path, String method, Set<Path> declared, SharedChanges owner, List<Path> sources,
+               Path product, BooleanSupplier valid, BakeFunction generate) {
         Objects.requireNonNull(valid);
         Objects.requireNonNull(generate);
         Path output = product.toAbsolutePath().normalize();
         Path root = build.BAKE.resolve(config.get());
         if (!output.startsWith(root) || output.equals(root)) throw new IllegalArgumentException("烘焙目标必须在 cache 内 " + output);
         var paths = new LinkedHashSet<Path>();
-        paths.add(source.toAbsolutePath().normalize());
-        for (Path dependency : dependencies) paths.add(dependency.toAbsolutePath().normalize());
+        for (Path dependency : sources) paths.add(dependency.toAbsolutePath().normalize());
         if (!declared.add(output)) throw new IllegalArgumentException("同一入口重复声明成品 " + output);
         var key = new Key(path, method, output);
         var inputs = paths.stream().sorted().toList();
@@ -126,6 +208,7 @@ final class BakeFiles {
     synchronized void close() {
         bindings.values().forEach(Binding::retire);
         bindings.clear();
+        recent.clear();
     }
 
     private static void checkTarget(Path root, Path target) throws IOException {
@@ -167,6 +250,7 @@ final class BakeFiles {
             this.sources = sources;
             this.root = root;
             target = retainTarget(key.product, sources);
+            if (owner == null) return;
             try {
                 var service = watcher.get();
                 for (var path : sources) service.watch(path, event);
@@ -184,9 +268,9 @@ final class BakeFiles {
         }
 
         void schedule() {
-            if (retired) return;
+            if (retired || owner == null) return;
             try {
-                queue.submit(ignored -> {
+                queue.signal(ignored -> {
                     if (retired || bindings.get(key) != this || !event.markClean()) return;
                     try {
                         if (observe()) queue.recheck(key.path, key.method);
@@ -245,7 +329,7 @@ final class BakeFiles {
             dirty.markDirty();
             queued = new CompletableFuture<>();
             try {
-                queue.submit(port -> {
+                queue.generate(port -> {
                     try {
                         if (!retired) publish(port, generate, valid);
                         queued.complete(null);
@@ -281,7 +365,7 @@ final class BakeFiles {
                         return;
                     }
                     dirty.markClean();
-                    generate(port, generate, valid, before);
+                    generate(port, generate, valid, before, true);
                 }
             } catch (Throwable failure) {
                 dirty.markDirty();
@@ -291,7 +375,8 @@ final class BakeFiles {
             }
         }
 
-        private void generate(BakePort port, BakeFunction action, BooleanSupplier valid, Version before) throws IOException {
+        private void generate(BakePort port, BakeFunction action, BooleanSupplier valid, Version before,
+                              boolean requireProduct) throws IOException {
             var output = key.product;
             Files.createDirectories(output.getParent());
             checkTarget(root, output);
@@ -301,7 +386,7 @@ final class BakeFiles {
             try {
                 action.bake(port);
                 after = read();
-                if (before.inputs.equals(after.inputs) && (after.product == null || !valid.getAsBoolean()))
+                if (before.inputs.equals(after.inputs) && (requireProduct && after.product == null || !valid.getAsBoolean()))
                     throw new IOException("生成函数未写出有效成品 " + output);
             } catch (Throwable failure) {
                 // 恢复也失败时保留备份，不能在 finally 中删除唯一完整的版本。
@@ -315,7 +400,8 @@ final class BakeFiles {
                 event.markDirty();
                 return;
             }
-            target.published = observed = after;
+            observed = after;
+            if (after.product != null) target.published = after;
             if (backup != null) Files.deleteIfExists(backup);
         }
 

@@ -41,6 +41,7 @@ final class BackendRegistrationCheck {
     static class Manual extends BackendCommandCheck.Module {
         static int constructed;
         Manual() { constructed++; }
+        @RegisterCommand(template = "manual", side = Side.SERVER, caller = RegisterCommand.Caller.SYSTEM)
         CompletionStage<DataObject> fire(DataObject args) { return done(args); }
         static CompletionStage<DataObject> invalid(DataObject args) { return done(args); }
         CompletionStage<String> wrong(DataObject args) { return null; }

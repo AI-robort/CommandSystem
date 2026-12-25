@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.database.registry;
 
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
+import org.blackhuhu.commandsystem.api.database.cache.BakePort;
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry.Bridge;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
@@ -12,11 +13,13 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.module.ModuleHand
 import org.blackhuhu.commandsystem.register_list.StorageDeclaration;
 
 import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
@@ -35,7 +38,13 @@ final class LazyStorage implements DatabaseRegistry.Storage {
         this.children = children;
         module = new ModuleHandle<>(declaration.type());
         module.init(children.initData());
-        bakes = entries(declaration.bakes(), method -> port -> run(method, Objects.requireNonNull(port)));
+        var functions = new LinkedHashMap<String, BakeFunction>();
+        declaration.bakes().forEach((name, method) -> {
+            if (name.equals("bake") && BakeFunction.class.isAssignableFrom(type()))
+                functions.put(name, new RegisteredBake());
+            else functions.put(name, port -> run(method, Objects.requireNonNull(port)));
+        });
+        bakes = Collections.unmodifiableMap(functions);
         defaults = entries(declaration.defaults(), method -> writer -> run(method, Objects.requireNonNull(writer)));
         bridges = entries(declaration.bridges(), RegisteredBridge::new);
     }
@@ -92,6 +101,15 @@ final class LazyStorage implements DatabaseRegistry.Storage {
                 throw new IllegalStateException("执行存储方法失败 " + type().getName(), failure);
             }
         }).toCompletableFuture().join();
+    }
+
+    /** 只在后端访问声明时解析接收者，保留接口自带的来源、成品和校验方法。 */
+    private final class RegisteredBake implements BakeFunction {
+        private BakeFunction target() { return (BakeFunction) get(); }
+        @Override public List<Path> getSources() { return target().getSources(); }
+        @Override public Optional<Path> getTarget() { return target().getTarget(); }
+        @Override public boolean isValid() { return target().isValid(); }
+        @Override public void bake(BakePort port) { target().bake(Objects.requireNonNull(port)); }
     }
 
     private final class RegisteredBridge implements Bridge {

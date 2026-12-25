@@ -10,7 +10,6 @@ import org.blackhuhu.commandsystem.network.command.CommandSession;
 import org.blackhuhu.commandsystem.register_list.DataObjectTypeRegister;
 import org.blackhuhu.commandsystem.util.Side;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -44,7 +43,7 @@ public final class CommandDispatcher {
     private final CommandTree tree;
     private final Modules modules;
     private final Map<UUID, CommandSession> sessions = new ConcurrentHashMap<>();
-    private final Set<RootCall> roots = new HashSet<>();
+    private final Set<RootCall> roots = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
 
     public CommandDispatcher(Side side, Executor main, LongSupplier clock, CommandTree tree, Modules modules) {
@@ -163,6 +162,8 @@ public final class CommandDispatcher {
             return reject("INVALID_ARGUMENT");
         }
         var target = tree.match(words);
+        // 本地、子指令、Lua 及远端执行都按本端声明复核。先拒绝，再绑定参数或构造实例。
+        if (target != null && !target.accepts(root.identity())) return reject("FORBIDDEN");
         if (remote != null) {
             if (target == null || target.proxy() || !remote.equals(target.route())) return reject("UNAVAILABLE");
             return invokeLocal(root, id, depth, target, words);
@@ -182,7 +183,8 @@ public final class CommandDispatcher {
         }
         var frame = new CommandFrameImpl(root, id, depth);
         CompletionStage<DataObject> work;
-        try (var ignored = CommandScope.command(this, root.connection(), frame).enter()) {
+        var scope = CommandScope.command(this, root.connection(), frame).enter();
+        try (scope) {
             work = modules.invoke(target.route().key(), instance -> frame.invoke(target.method().bind(instance), args));
         }
         var answer = new CompletableFuture<DataObject>();

@@ -1,12 +1,34 @@
 package org.blackhuhu.commandsystem.api.database.cache;
 
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+
 /**
- * 烘焙注册和提交共用的函数。存储可选择直接实现此接口，也可用 @Bake 登记独立入口。
- * 登记的入口检查静态成品，只有需要生成时才调用 port.submit(this::generate)。
- * 生成函数收到同一端口，成品统一写到 build.BAKE 定位的 cache 目录。
- * 各注册项独立检查，不重复调用已登记的子模块入口。
+ * 数据保存方法声明生成函数及其文件依赖，烘焙后端决定何时执行。
+ * 只有 {@link #bake(BakePort)} 是抽象方法，可以直接提交 Lambda 或方法引用。
+ * 后端在本端读取描述，负责依赖监听、成品检查及相同工作的合并。
  */
 @FunctionalInterface
 public interface BakeFunction {
+    /**
+     * 返回本次生成依赖的本端文件，包含原文件和额外依赖。
+     * 空列表表示没有磁盘来源，例如直接使用已取得的动态快照。
+     */
+    default List<Path> getSources() { return List.of(); }
+
+    /**
+     * 返回本端 {@code build.BAKE} 目录内的成品路径。
+     * 未指定目标时，后端按本次文件描述解析。两者都没有目标时，每次提交都执行。
+     */
+    default Optional<Path> getTarget() { return Optional.empty(); }
+
+    /**
+     * 后端确认成品存在且依赖未变化后，在烘焙线程上调用的附加校验。
+     * 返回 {@code false} 要求重新生成。默认只使用后端的检查结果。
+     */
+    default boolean isValid() { return true; }
+
+    /** 在本端烘焙线程执行一次生成。返回前完成写入，失败时抛出异常。 */
     void bake(BakePort port);
 }

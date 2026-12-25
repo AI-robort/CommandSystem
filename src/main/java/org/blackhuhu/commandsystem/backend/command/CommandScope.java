@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.backend.command;
 
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
 import org.blackhuhu.commandsystem.network.command.CommandSession;
 import org.jetbrains.annotations.ApiStatus;
 
@@ -30,6 +31,16 @@ public final class CommandScope {
     }
 
     static boolean active() { return ACTIVE.get() != null; }
+
+    /** 本地服务在指令内调用时保留父帧和权限。玩家上下文不能借本端服务重新取得系统身份。 */
+    public static CompletionStage<DataObject> systemCommand(CommandDispatcher owner, String input) {
+        var source = ACTIVE.get();
+        if (source == null) return owner.execute(new CallIdentity.SystemIdentity() {}, input);
+        if (source.owner != owner || source.connection != null) return reject("FORBIDDEN");
+        BooleanSupplier permitted = source.permitted == null ? () -> true : source.permitted;
+        if (!permitted.getAsBoolean()) return reject("REAPPLY");
+        return source.parent == null ? owner.start(null, input, permitted) : source.parent.call(input, permitted);
+    }
 
     static CommandScope command(CommandDispatcher owner, CommandSession session, CommandFrameImpl frame) {
         return new CommandScope(owner, session, frame, null);

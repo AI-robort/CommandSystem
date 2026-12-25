@@ -15,6 +15,9 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotati
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.ClientManager;
+import org.blackhuhu.commandsystem.backend.ClientBackend;
+import org.blackhuhu.commandsystem.backend.ServerBackend;
+import org.blackhuhu.commandsystem.backend.bake.BakeBackendImpl;
 import org.blackhuhu.commandsystem.database.ServerAccountManager;
 import org.blackhuhu.commandsystem.database.file.build;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
@@ -101,12 +104,15 @@ public final class DirtyDataCheck {
         catalog = Files.writeString(config.resolve("catalog.txt"), "0");
         output = build.BAKE.resolve(config).resolve("nested/result.txt");
         var rules = RegistryScan.rules();
-        RegistryScan.scan(VersionRegistrationCheck.read(Model.class, Catalog.class), Dist.CLIENT, "dirty", rules);
+        RegistryScan.scan(VersionRegistrationCheck.read(Model.class, Catalog.class, BakeBackendImpl.class), Dist.CLIENT, "dirty", rules);
         RegistryScan.registerMembers(rules, Dist.CLIENT);
-        try (var services = new TestFileServices()) {
+        var services = new TestFileServices();
+        try (services) {
             var world = new WorldAccounts();
             ServerAccountManager.Lifecycle.start(null, world, ignored -> {});
             ClientManager.Lifecycle.start();
+            ClientBackend.Lifecycle.start(Runnable::run, System::nanoTime);
+            ServerBackend.Lifecycle.start(Runnable::run, System::nanoTime);
             try {
                 var server = ServerAccountManager.getInstance();
                 server.createAccount(alice);
@@ -119,6 +125,8 @@ public final class DirtyDataCheck {
                 sharedProduct(a);
             } finally {
                 if (proceed != null) proceed.countDown();
+                ClientBackend.Lifecycle.stop();
+                ServerBackend.Lifecycle.stop();
                 ClientManager.Lifecycle.stop();
                 ServerAccountManager.Lifecycle.stop();
             }
@@ -329,12 +337,16 @@ public final class DirtyDataCheck {
         var first = reader(table, "model");
         clean(first, second);
         Files.writeString(source, "G");
-        until(() -> text().equals("G3-" + (previous + 1)) && dirty(first) && dirty(second), "双端未合并或通知遗漏");
+        until(() -> text().equals("G3-" + (previous + 1)), "shared product writes expected " + (previous + 1));
+        until(() -> dirty(first), "missing server notification");
+        until(() -> dirty(second), "missing client notification");
         stable(previous + 1);
+        ServerBackend.Lifecycle.stop();
         ServerAccountManager.Lifecycle.stop();
         Files.writeString(source, "H");
         until(() -> text().equals("H3-" + (previous + 2)), "服务端关闭影响了客户端独立监听");
         stable(previous + 2);
+        ClientBackend.Lifecycle.stop();
         ClientManager.Lifecycle.stop();
         Files.writeString(source, "I");
         stable(previous + 2);

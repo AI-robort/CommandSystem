@@ -349,7 +349,6 @@ public final class ServerAccountManager extends AbstractDatabaseManager
         public static void stop() {
             var current = instance;
             if (current == null) return;
-            current.drainBake();
             synchronized (Lifecycle.class) {
                 if (instance != current) return;
                 current.stopAccounts();

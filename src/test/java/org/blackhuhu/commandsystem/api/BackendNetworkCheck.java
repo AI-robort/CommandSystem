@@ -88,6 +88,18 @@ final class BackendNetworkCheck {
         static int constructed;
         Server() { constructed++; }
 
+        @RegisterCommand(template = "restricted <n:long>", side = Side.SERVER, caller = RegisterCommand.Caller.SYSTEM)
+        CompletionStage<DataObject> restricted(DataObject args) { return done(args); }
+
+        @RegisterCommand(template = "restricted remote", side = Side.CLIENT, caller = RegisterCommand.Caller.SYSTEM)
+        CompletionStage<DataObject> forbidden(DataObject args) { throw new AssertionError("玩家调用了系统方法"); }
+
+        @RegisterCommand(template = "restricted child", side = Side.SERVER)
+        CompletionStage<DataObject> child(CommandFrame frame, DataObject args) { return frame.call("restricted 7"); }
+
+        @RegisterCommand(template = "only player", side = Side.SERVER, caller = RegisterCommand.Caller.PLAYER)
+        CompletionStage<DataObject> onlyPlayer(CommandFrame frame, DataObject args) { return done(who(frame)); }
+
         @RegisterCommand(template = "server player", side = Side.SERVER)
         CompletionStage<DataObject> player(CommandFrame frame, DataObject args) {
             var identity = (PlayerIdentity) frame.getIdentity();
@@ -149,9 +161,17 @@ final class BackendNetworkCheck {
         PlayerIdentity second = () -> stranger;
         expect(client().function(SYSTEM, "server count"), "FORBIDDEN");
         expect(server().function(SYSTEM, "client permit"), "FORBIDDEN");
-        expect(server().function(SYSTEM, "server callback"), "FORBIDDEN");
         expect(client().function((PlayerIdentity) () -> stranger, "server count"), "FORBIDDEN");
         expect(server().function(ME, "server count"), "FORBIDDEN");
+        expect(server().function(ME, "restricted invalid"), "FORBIDDEN");
+        expect(server().function(SYSTEM, "only player"), "FORBIDDEN");
+        expect(server().function(ME, "manual fixed extra"), "FORBIDDEN");
+        expect(client().function(ME, "restricted remote"), "FORBIDDEN");
+        check(Server.constructed == 0, "拒绝受限指令之前加载了后端");
+        expect(server().function(SYSTEM, "server callback"), "FORBIDDEN");
+        expect(server().function(ME, "restricted child"), "FORBIDDEN");
+        check(number(call("restricted child"), "n") == 7, "系统子指令未继承身份");
+        check(text(await(server().function(ME, "only player")), "who").equals(PLAYER.toString()), "玩家身份未生效");
         check(toClient.isEmpty() && toServer.isEmpty(), "被拒绝的调用发了包");
 
         var firstPlayer = server().function(ME, "server player");

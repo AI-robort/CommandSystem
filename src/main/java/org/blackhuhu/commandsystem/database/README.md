@@ -5,7 +5,7 @@
 | 目录 | 职责 |
 | --- | --- |
 | [register_list](../register_list/) | 数据保存工厂和句柄分别按逻辑端、键与版本选出实现 |
-| [管理器](AbstractDatabaseManager.java) | 每端持有注册表和烘焙队列。玩家切号只撤销旧绑定 |
+| [管理器](AbstractDatabaseManager.java) | 每端持有注册表，`getBake()` 返回本端后端的提交入口。玩家切号只撤销旧绑定 |
 | [server](server/) | 将账号、玩家绑定和分层存储快照写入主世界的 `commandsystem_accounts` |
 | [文件入口](file/) | 数据库的默认根清单与文件位置。控制包默认文件由独立子模块准备 |
 | [registry](registry/) | 本端运行时注册表及按完整路径懒加载的共享实例 |
@@ -189,7 +189,7 @@ var scheduled = system.getDataStorage(StartupPlan.KEY)
 
 ## 烘焙成品目录
 
-每端启动且默认文件就绪后，`getBake().bake()` 自动检查一次本端的 `BakeFunction` 和 `@Bake` 存储方法。需要生成时调用 `port.submit(this::generate)`。也可直接使用 `getBake().submit(this::generate)`。检查和生成都在本端独立线程执行，成品固定在 `build.BAKE.resolve(FMLPaths.CONFIGDIR.get())` 定位的 `config/command_system/cache/` 下。登录、切号和账号创建不触发烘焙。
+数据库只登记 `BakeFunction` 和 `@Bake`。静态检查、文件通知和动态提交都通过本端系统指令 `bake {file}` 交给[烘焙后端](../backend/bake/BakeBackendImpl.java)。`getBake().bake()` 发起全表检查，`submit` 与 `submitAsync` 接收普通函数和结果函数。检查和生成在本端独立线程执行，成品固定在 `build.BAKE` 定位的 `config/command_system/cache/` 下。登录、切号和账号创建不触发烘焙。
 
 带文件依赖的存储在 `init` 中取得 [`StorageChanges`](../api/database/storage/StorageChanges.java)，并在每轮检查中登记原文件和成品。即使成品当前有效，也要保留登记。
 

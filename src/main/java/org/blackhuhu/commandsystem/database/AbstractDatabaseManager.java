@@ -9,7 +9,7 @@ import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileRegistry;
-import org.blackhuhu.commandsystem.database.cache.BakeQueue;
+import org.blackhuhu.commandsystem.backend.BackendRegistryImpl;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.database.registry.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.database.table.AccountTable;
@@ -23,17 +23,15 @@ import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
-/** 每个管理器持有一张注册表和一个烘焙实例，两者随逻辑端一起启停。 */
+/** 数据库登记本端存储及其下属方法，烘焙入口由本端后端提供。 */
 abstract sealed class AbstractDatabaseManager implements DatabaseRegistry, SystemAccount
         permits ClientManager, ServerAccountManager {
     private final DatabaseRegistryImpl registry;
-    private final BakeQueue bake;
     private final Side side;
 
     AbstractDatabaseManager(Side side) {
         this.side = side;
         registry = new DatabaseRegistryImpl(side, this::issueLocal, this::issueRemote, this::issueSystem);
-        bake = new BakeQueue(side, registry);
     }
 
     final AccountTable table(UUID id, boolean system, Map<List<String>, NodeSnapshot> initial, Runnable changed) {
@@ -51,7 +49,7 @@ abstract sealed class AbstractDatabaseManager implements DatabaseRegistry, Syste
     }
 
     public final DatabaseRegistry getRegistry() { return registry; }
-    @Override public final BakeService getBake() { return bake; }
+    @Override public final BakeService getBake() { return BackendRegistryImpl.baking(registry); }
 
     @Override public final <T> List<T> children(Class<T> type, Class<?>... required) {
         return registry.children(type, required);
@@ -77,8 +75,10 @@ abstract sealed class AbstractDatabaseManager implements DatabaseRegistry, Syste
     @Override public final DataHandle call(String key, DataObject data) { return registry.call(key, data); }
     @Override public final CrossSideHandle remote() { return registry.remote(); }
 
-    // 生成函数仍可能使用本端存储。先在生命周期锁外排空队列，再撤下管理器并释放注册表。
-    final void drainBake() { bake.close(); }
-    final void resourcesChanged() { bake.resourcesChanged(); }
+    final void resourcesChanged() {
+        var paths = registry.resourcePaths();
+        paths.forEach(path -> registry.changes(path).markDirty());
+        BackendRegistryImpl.resourcesChanged(registry, paths);
+    }
     final void closeRegistry() { registry.close(); }
 }

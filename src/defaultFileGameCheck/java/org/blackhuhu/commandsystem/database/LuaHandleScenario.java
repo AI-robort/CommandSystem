@@ -181,6 +181,8 @@ final class LuaHandleScenario {
         check(text(who, "actor").equals(player.toString()) && text(who, "side").equals(client ? "CLIENT" : "SERVER"),
                 "指令来源或逻辑端错误");
         denied(exec(ref, "lua-check missing"), "UNKNOWN_COMMAND");
+        String bake = "bake {\"request\":\"test:build-result#commandProbe\"}";
+        denied(exec(ref, bake), "FORBIDDEN");
         denied(exec(ref, "  "), "INVALID_ARGUMENT");
         denied(result(ref.call("send", args(5L))), "INVALID_ARGUMENT");
         denied(result(ref.call("send", List.of())), "INVALID_ARGUMENT");
@@ -213,6 +215,11 @@ final class LuaHandleScenario {
         check(result(system.call("database", List.of())).get("system").orElseThrow().toJava(Boolean.class),
                 "系统脚本的本端查询没有使用系统身份");
         check("system".equals(text(exec(system, "lua-check who"), "actor")), "系统脚本没有保持系统身份");
+        var output = issue.apply("test:build-result", null);
+        long before = await(output.get("read", null)).get("commandWrites").orElseThrow().toJava(Long.class);
+        check(exec(system, bake).get("errorCode").isEmpty(), "系统脚本未能执行本端烘焙指令");
+        long after = await(output.get("read", null)).get("commandWrites").orElseThrow().toJava(Long.class);
+        check(after == before + 1, "烘焙指令未等待嵌套写入或重复执行");
         denied(exec(system, "lua-check client 11"), "FORBIDDEN");
         if (integrated) {
             var clientReply = exec(ref, "lua-check client 12");

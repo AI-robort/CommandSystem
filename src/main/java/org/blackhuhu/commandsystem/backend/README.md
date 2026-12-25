@@ -4,6 +4,10 @@
 
 ## 调用
 
+`@RegisterCommand` 的 `caller` 默认是 `RegisterCommand.Caller.BOTH`。`PLAYER` 只接受真实玩家，`SYSTEM` 只接受本端系统。调用端和执行端各自按指令声明核验原始身份，拒绝时返回 `FORBIDDEN`。
+
+[烘焙后端](bake/BakeBackendImpl.java)在两端分别登记 `bake {file}`，只允许本端系统调用。`bake {"request":"*"}` 检查全部声明，`bake {"request":"preview#bake"}` 只检查指定入口。动态文件和结果函数通过 [BakeService](../api/database/cache/BakeService.java) 交给同一条指令。
+
 下面的命令来自[游戏测试](../../../../../../backendGameCheck/java/org/blackhuhu/commandsystem/backend/)。实际可用的命令由业务模块登记。
 
 [`lua` 后端模块](../subsystem/lua/LuaKernelImpl.java)由本端 `lua_instance` 代码库按需取得，复用一个 Cobalt VM。它不注册玩家指令。三个 [Mixin](../../../../../resources/commandsystem.mixins.json) 将协程和中断定位到当前片段，并在共享上值读写前让出控制权。详见 [Lua 单核心与执行片段](../../../../../../../docs/提示词/下级方法/lua.md#单核心与执行片段)。

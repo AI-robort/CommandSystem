@@ -12,6 +12,9 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotati
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.file_save.FileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.ClientManager;
+import org.blackhuhu.commandsystem.backend.ClientBackend;
+import org.blackhuhu.commandsystem.backend.ServerBackend;
+import org.blackhuhu.commandsystem.backend.bake.BakeBackendImpl;
 import org.blackhuhu.commandsystem.database.ServerAccountManager;
 import org.blackhuhu.commandsystem.util.Side;
 
@@ -103,10 +106,12 @@ public final class BakeQueueCheck {
 
     public static void main(String[] args) throws Exception {
         var rules = RegistryScan.rules();
-        RegistryScan.scan(VersionRegistrationCheck.read(Root.class, Child.class), Dist.CLIENT, "bake", rules);
+        RegistryScan.scan(VersionRegistrationCheck.read(Root.class, Child.class, BakeBackendImpl.class), Dist.CLIENT, "bake", rules);
         RegistryScan.registerMembers(rules, Dist.CLIENT);
         ClientManager.Lifecycle.start();
         ServerAccountManager.Lifecycle.start();
+        ClientBackend.Lifecycle.start(Runnable::run, System::nanoTime);
+        ServerBackend.Lifecycle.start(Runnable::run, System::nanoTime);
         try {
             var server = ServerAccountManager.getInstance();
             var client = ClientManager.getInstance();
@@ -151,12 +156,15 @@ public final class BakeQueueCheck {
             drain(service, root);
             check(thread(client.getBake(), Side.CLIENT) != worker, "服务端停止影响了客户端");
             ServerAccountManager.Lifecycle.start();
+            ServerBackend.Lifecycle.start(Runnable::run, System::nanoTime);
             var next = ServerAccountManager.getInstance().getBake();
             check(next != service && thread(next, Side.SERVER) != worker, "新世界复用了旧端口或旧线程");
             await(next.bake());
             check(constructed.get() == 3, "重开世界未创建新的存储实例");
         } finally {
             allowWrite.countDown();
+            ServerBackend.Lifecycle.stop();
+            ClientBackend.Lifecycle.stop();
             ServerAccountManager.Lifecycle.stop();
             ClientManager.Lifecycle.stop();
         }
@@ -168,7 +176,7 @@ public final class BakeQueueCheck {
         var guarded = new CompletableFuture<Boolean>();
         service.submit(port -> {
             try {
-                ServerAccountManager.Lifecycle.stop();
+                ServerBackend.Lifecycle.stop();
                 guarded.complete(false);
             } catch (IllegalStateException expected) {
                 guarded.complete(true);
@@ -228,6 +236,7 @@ public final class BakeQueueCheck {
         service.submit(write);
         var stopping = CompletableFuture.supplyAsync(() -> {
             Thread.currentThread().interrupt();
+            ServerBackend.Lifecycle.stop();
             ServerAccountManager.Lifecycle.stop();
             return Thread.currentThread().isInterrupted();
         }, Thread::startVirtualThread);

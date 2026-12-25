@@ -33,10 +33,15 @@ public final class ClientBackend extends BackendRegistryImpl
             return instance.dispatcher;
         }
 
-        public static synchronized void stop() {
+        public static void stop() {
             var current = instance;
-            instance = null;
-            if (current != null) current.close();
+            if (current == null) return;
+            current.checkStop();
+            synchronized (Lifecycle.class) {
+                if (instance != current) return;
+                current.close();
+                instance = null;
+            }
         }
     }
 }

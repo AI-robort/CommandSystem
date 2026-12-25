@@ -6,7 +6,7 @@ import org.blackhuhu.commandsystem.api.database.storage.StorageChanges;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.file_watch.FileWatchService;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
-import org.blackhuhu.commandsystem.database.cache.BakeQueue;
+import org.blackhuhu.commandsystem.backend.bake.BakeBackendImpl;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.io.IOException;
@@ -69,7 +69,7 @@ public final class SharedChanges implements StorageChanges {
 
     @Override public void watchBake(BakePort port, Path source, Path product, BooleanSupplier valid,
                                     BakeFunction generate, Path... dependencies) {
-        if (!(port instanceof BakeQueue queue)) throw new IllegalArgumentException("请使用所属管理器传入的烘焙端口");
-        queue.watch(this, source, product, valid, generate, dependencies);
+        if (!(port instanceof BakeBackendImpl backend)) throw new IllegalArgumentException("请使用所属管理器传入的烘焙端口");
+        backend.watch(this, source, product, valid, generate, dependencies);
     }
 }

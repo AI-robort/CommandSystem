@@ -5,6 +5,7 @@ import net.neoforged.fml.loading.modscan.ModAnnotation;
 import net.neoforged.neoforgespi.language.ModFileScanData;
 import org.blackhuhu.commandsystem.api.backend.CommandFrame;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand.Caller;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.BackendMethod;
 import org.blackhuhu.commandsystem.backend.command.CommandTree.Route;
@@ -35,7 +36,7 @@ public final class BackendMethodRegister {
     private final VersionManager<String, Side> versions;
     private final Map<List<String>, Declaration> commands = new LinkedHashMap<>();
 
-    public record Declaration(Route route, String owner, String method, String descriptor) {
+    public record Declaration(Route route, String owner, String method, String descriptor, Caller caller) {
         public String location() { return owner + "." + method + descriptor; }
 
         public Method resolve(Class<? extends BackendMethod> type) {
@@ -84,7 +85,7 @@ public final class BackendMethodRegister {
                 if (caller == Side.COMMON) throw new IllegalArgumentException("指令调用端须为 CLIENT 或 SERVER");
                 if (entry.declaration() == Side.COMMON && caller != side || !local && caller == side) continue;
                 var route = new Route(key, entry.implementationVersion(), (String) attribute(spec, "template"), caller, side);
-                var declaration = new Declaration(route, entry.member(), method.name, method.desc);
+                var declaration = new Declaration(route, entry.member(), method.name, method.desc, callerType(spec));
                 var args = Type.getArgumentTypes(method.desc);
                 if ((method.access & (Opcodes.ACC_STATIC | Opcodes.ACC_ABSTRACT)) != 0
                         || args.length < 1 || args.length > 2
@@ -96,6 +97,13 @@ public final class BackendMethodRegister {
                 if (hasPeer && caller != side) peer.add(declaration);
             }
         });
+    }
+
+    // 代理端不加载执行类。ASM 不写出省略的注解默认值。
+    private static Caller callerType(AnnotationNode spec) {
+        for (int i = 0; i < spec.values.size(); i += 2)
+            if ("caller".equals(spec.values.get(i))) return Caller.valueOf(((String[]) spec.values.get(i + 1))[1]);
+        return Caller.BOTH;
     }
 
     private static Object attribute(AnnotationNode spec, String name) {

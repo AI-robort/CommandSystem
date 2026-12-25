@@ -11,6 +11,7 @@ import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.ConfigWriter;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
@@ -35,6 +36,10 @@ public final class BuildProbe implements DataStorage, Config, BakeFunction {
     private DataObject configured;
     private volatile DataObject result;
     private int rounds;
+    private volatile long commandWrites;
+
+    @Bake
+    private void commandProbe(BakePort port) { port.submit(ignored -> commandWrites++); }
 
     @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
 
@@ -74,8 +79,9 @@ public final class BuildProbe implements DataStorage, Config, BakeFunction {
     @RegisterDataBridge
     private CompletionStage<DataObject> read(DataTable table, DataObject ignored) {
         var ready = result;
-        return CompletableFuture.completedStage(ready == null
-                ? new org.blackhuhu.commandsystem.util.data_object.DataObject() : ready);
+        var reply = ready == null ? new org.blackhuhu.commandsystem.util.data_object.DataObject() : ready.copy();
+        reply.put("commandWrites", commandWrites);
+        return CompletableFuture.completedStage(reply);
     }
 
     @Version("1") @RegisterDataHandle(value = KEY, localOnly = true)

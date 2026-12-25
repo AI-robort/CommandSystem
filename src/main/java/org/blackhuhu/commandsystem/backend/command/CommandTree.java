@@ -1,6 +1,9 @@
 package org.blackhuhu.commandsystem.backend.command;
 
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand.Caller;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.BackendMethod;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.lang.reflect.Method;
@@ -25,8 +28,16 @@ public final class CommandTree {
         }
     }
 
-    record Target(Route route, List<CommandInput.Parameter> parameters, CommandMethod method, String location) {
+    record Target(Route route, List<CommandInput.Parameter> parameters, CommandMethod method, String location, Caller caller) {
         boolean proxy() { return method == null; }
+
+        boolean accepts(CallIdentity identity) {
+            return switch (caller) {
+                case PLAYER -> identity instanceof CallIdentity.PlayerIdentity;
+                case SYSTEM -> identity instanceof CallIdentity.SystemIdentity;
+                case BOTH -> true;
+            };
+        }
     }
 
     private static final class Node {
@@ -43,22 +54,23 @@ public final class CommandTree {
 
     public void register(Route route, Class<? extends BackendMethod> owner, Method method) {
         if (route.executor() != side) throw new IllegalArgumentException("执行端不匹配");
-        add(route, CommandMethod.resolve(owner, method), method.toString());
+        var spec = method.getDeclaredAnnotation(RegisterCommand.class);
+        add(route, CommandMethod.resolve(owner, method), method.toString(), spec == null ? Caller.BOTH : spec.caller());
     }
 
-    public void registerProxy(Route route, String location) {
+    public void registerProxy(Route route, String location, Caller caller) {
         if (route.caller() != side || route.executor() == side)
             throw new IllegalArgumentException("转发方向不匹配");
-        add(route, null, location);
+        add(route, null, location, caller);
     }
 
-    private synchronized void add(Route route, CommandMethod method, String location) {
+    private synchronized void add(Route route, CommandMethod method, String location, Caller caller) {
         var template = CommandInput.Template.parse(route.template());
         Node node = root;
         for (String token : template.path()) node = node.children.computeIfAbsent(token, ignored -> new Node());
         if (node.target != null) throw new IllegalArgumentException(side + " 指令路径冲突 " + route.template()
                 + " / " + node.target.location + " / " + location);
-        node.target = new Target(route, template.parameters(), method, Objects.requireNonNull(location));
+        node.target = new Target(route, template.parameters(), method, Objects.requireNonNull(location), Objects.requireNonNull(caller));
     }
 
     /** 用显式回退栈处理长路径，完整命中后即结束，参数解析失败不会重新选路。 */

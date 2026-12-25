@@ -96,7 +96,6 @@ public final class ClientManager extends AbstractDatabaseManager
         public static void stop() {
             var current = instance;
             if (current == null) return;
-            current.drainBake();
             synchronized (Lifecycle.class) {
                 if (instance != current) return;
                 instance = null;
