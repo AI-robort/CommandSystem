@@ -198,14 +198,12 @@ var scheduled = system.getDataStorage(StartupPlan.KEY)
 | 读取成品并订阅变更 | `changes.readBaked("buildSummary", dirty)` |
 | 公共成品加账号字段 | 成品读取成功后，使用本次 `DataTable` 取得私有值，合入本次返回的副本 |
 
-存储在 `init` 里从 `shared` 取得 [StorageChanges](../api/database/storage/StorageChanges.java)。用 [@Bake](../api/database/annotation/Bake.java) 登记成品相对 `cache` 的路径。方法名是当前存储内的烘焙键。下面的 `summary.json` 在登记时关联已选版的 JSON 读取器，首次实际读取时才加载本端实例。
+存储在 `init` 里从 `shared` 取得 [StorageChanges](../api/database/storage/StorageChanges.java)。用 [@Bake](../api/zzz_read_only_interface/database/annotation/Bake.java) 的 `value` 指定烘焙键，`product` 指定成品相对 `cache` 的路径。下面的 Java 方法可以改名，只要保留 `value = "buildSummary"`，两个 `readBaked` 重载和定向指令都能继续使用原键。
 
 ```java
-private static final String SUMMARY = "summary.json";
-
-@Bake(product = SUMMARY)
-private void buildSummary(BakePort port) throws IOException {
-    writeSummary(build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(SUMMARY));
+@Bake(value = "buildSummary", product = "summary.json")
+private DataObject assembleSummary(BakePort port) {
+    return calculateSummary();
 }
 
 @RegisterDataBridge("summary")
@@ -214,11 +212,13 @@ private CompletionStage<DataObject> summary(DataTable table, DataObject input, D
 }
 ```
 
-烘焙键只在当前存储的完整注册路径下查找，父模块、子模块和其他存储可以有同名方法。传入未知键返回 `UNKNOWN_BAKE`，接口入口未声明唯一目标时返回 `NO_BAKE_PRODUCT`。文件系统按最后一个后缀匹配 [@RegisterFileCodec](../api/database/file/RegisterFileCodec.java) 的读取器，忽略大小写。没有后缀、无匹配或仅注册写入器时，读取直接返回 `NO_READER`，不触发缺省生成。玩家仍只调用句柄开放的操作。
+省略 `value` 或传入空字符串时使用方法名。每个方法只登记一个键，显式指定后只认该键。纯空白、多个值或同一存储内重复的烘焙键会导致注册失败。实现 `BakeFunction` 的存储已经占用 `bake` 键。不同存储可使用同名键，烘焙键与数据桥键各自独立。
 
-启动扫描、定向指令和桥读取共用已登记的成品。文件有效时直接复用。缺失、为空或失效时才重新生成。读取器发现格式错误可抛出 `IOException`，本次读取会尝试一次重建。并发等待者分开读取并各得一份副本。生成失败返回 `BAKE_FAILED`，生成后仍无法读取返回 `READ_FAILED`。
+传入未知键返回 `UNKNOWN_BAKE`，接口入口未声明唯一目标时返回 `NO_BAKE_PRODUCT`。文件系统按最后一个后缀匹配 [@RegisterFileCodec](../api/database/file/RegisterFileCodec.java) 的读取器，忽略大小写。没有后缀、无匹配或仅注册写入器时，读取直接返回 `NO_READER`，不触发缺省生成。玩家仍只调用句柄开放的操作。
 
-同一成品应始终对应同一份公共内容。生成函数只使用公共输入。需要声明来源和业务校验时，存储可实现 `BakeFunction`，在 `bake` 上标注 `@Bake(product = SUMMARY)`，并实现 `getSources()` 和 `isValid()`。同一方法只登记一次。无需订阅时省略脏标记。每个桥拿到独立的 `DataObject` 副本，可在读取成功后追加业务字段。
+启动扫描、定向指令和桥读取共用已登记的成品。文件有效时直接复用，即使只有读取器也能读取。缺失、为空或失效时才重新生成。读写器独立选版、按端复用，首次实际写盘时才构造写入器。需要生成但没有对应写入器时返回 `NO_WRITER`，不会执行注解方法。读取器发现格式错误可抛出 `IOException`，本次读取会尝试一次重建。
+
+`@Bake` 方法必须同步返回 `DataObject`。返回 `null`、包含 `errorCode`、生成抛出异常或写入失败时保留先前成品，读取桥返回 `BAKE_FAILED`。生成后仍无法读取返回 `READ_FAILED`。每个桥拿到独立副本，可在成功后追加账号字段。无需订阅时省略脏标记。
 
 参见[三种读取方式的句柄测试](../../../../../../test/java/org/blackhuhu/commandsystem/api/BakedReadCheck.java)和[游戏中的成品读取桥](../../../../../../defaultFileGameCheck/java/org/blackhuhu/commandsystem/database/BuildProbe.java)。
 
@@ -226,7 +226,7 @@ private CompletionStage<DataObject> summary(DataTable table, DataObject input, D
 
 数据库登记通用生成函数。启动事件与 `getBake().bake()` 通过无参系统指令 `bake` 发起全表检查。文件通知和动态提交通过定向指令 `bake {file}` 交给[烘焙后端](../backend/bake/BakeBackendImpl.java)。`submit` 与 `submitAsync` 接收普通函数和结果函数。成品只允许直接放在 `config/command_system/cache/` 或本端一级目录 `client/`、`server/`。登录、切号和账号创建不触发全表检查。控制包文件的读取和传输不写入烘焙目录。
 
-已有的多文件检查入口仍可以实现 `BakeFunction` 并用 `watchBake` 登记多组依赖。需要通过 `readBaked` 按键读取的成品应各自声明一个明确的目标。
+底层 `BakeFunction.bake(BakePort)` 保持 `void`，不要给这个接口方法加 `@Bake`。需要自定义来源和业务校验时，继续使用 `getSources()`、`isValid()` 或 `watchBake`。同一个存储也可以另用独立的方法名声明返回数据的 `@Bake` 方法。
 
 ```java
 private StorageChanges changes;

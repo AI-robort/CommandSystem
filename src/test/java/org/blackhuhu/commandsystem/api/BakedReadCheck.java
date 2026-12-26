@@ -4,9 +4,8 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLPaths;
-import org.blackhuhu.commandsystem.api.database.annotation.Bake;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
-import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
 import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.file.RegisterFileCodec;
@@ -17,6 +16,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
@@ -27,6 +27,8 @@ import org.blackhuhu.commandsystem.database.file.build;
 import org.blackhuhu.commandsystem.database.server.WorldAccounts;
 import org.blackhuhu.commandsystem.event.TestFileServices;
 import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileReader;
+import org.blackhuhu.commandsystem.subsystem.file_reader_write.JsonFileWriter;
+import org.blackhuhu.commandsystem.subsystem.file_reader_write.TextFileReader;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.io.IOException;
@@ -34,6 +36,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -52,7 +55,9 @@ public final class BakedReadCheck {
     private static final String VIEW = "server/view.txt";
     private static final String READY = "server/ready.summary.TxT";
     private static final String NO_READER = "server/unknown.writeonly";
-    private static final AtomicInteger constructed = new AtomicInteger();
+    private static final AtomicInteger constructed = new AtomicInteger(), writers = new AtomicInteger(), saves = new AtomicInteger();
+    private static final String NO_WRITER = "server/reader.only";
+    private static volatile boolean rejectStored;
     private static final String REPORT = "server/report.txt";
     private static final String VERSIONED = "server/versioned.JSON";
     private static Path source, product;
@@ -68,8 +73,33 @@ public final class BakedReadCheck {
         public ProductReader() { constructed.incrementAndGet(); }
         @Override public DataObject read(Path file) throws IOException {
             String text = Files.readString(file);
-            if (!text.startsWith("done:")) throw new IOException("corrupt product");
+            if (rejectStored || !text.startsWith("done:")) throw new IOException("corrupt product");
             return data(Map.of("value", text));
+        }
+    }
+
+    @Version("1") @RegisterFileCodec("only")
+    public static final class ReadOnly extends TextFileReader {}
+
+    @Version("1") @RegisterFileCodec("txt")
+    public static final class OldWriter implements DataFileReader.Writer {
+        public OldWriter() { throw new AssertionError("constructed losing writer"); }
+        @Override public void write(Path path, DataObject data) { throw new AssertionError(); }
+    }
+
+    @Version("2") @RegisterFileCodec("TxT")
+    public static final class ProductWriter implements DataFileReader.Writer {
+        public ProductWriter() { writers.incrementAndGet(); }
+        @Override public void write(Path path, DataObject data) throws IOException {
+            check(Side.current() == Side.SERVER, "wrong writer side");
+            saves.incrementAndGet();
+            var value = data.get("value").orElseThrow().toJava(String.class);
+            if (value.equals("fail")) {
+                Files.writeString(path, "partial");
+                throw new IOException("expected failed write");
+            }
+            // 读取结果必须经过文件编码和解码，不能直接把生成方法的对象交给调用者。
+            Files.writeString(path, "done:" + value);
         }
     }
 
@@ -80,7 +110,7 @@ public final class BakedReadCheck {
     }
 
     @RegisterDatabase(value = KEY, side = Side.SERVER) @Version("1")
-    public static final class Views implements DataStorage, BakeFunction {
+    public static final class Views implements DataStorage {
         private StorageChanges changes;
         private volatile int writes;
         private int reports;
@@ -89,30 +119,28 @@ public final class BakedReadCheck {
             changes = shared.get(CHANGES).orElseThrow().toJava(StorageChanges.class);
         }
 
-        @Override public List<Path> getSources() { return List.of(source); }
-        @Bake(product = VIEW)
-        @Override public void bake(BakePort port) {
+        @Bake(value = "bake", product = VIEW)
+        private DataObject generateView(BakePort port) throws IOException, InterruptedException {
             check(Side.current() == Side.SERVER, "wrong worker side");
-            int version = ++writes;
-            try {
-                if (version == 1) {
-                    started.countDown();
-                    check(resume.await(8, TimeUnit.SECONDS), "test gate timed out");
-                }
-                String input = Files.readString(source);
-                Files.writeString(product, "done:" + input);
-                if (input.equals("fail")) throw new IllegalStateException("expected failed generation");
-            } catch (IOException e) { throw new UncheckedIOException(e); }
-            catch (InterruptedException e) { throw new IllegalStateException(e); }
+            if (++writes == 1) {
+                started.countDown();
+                check(resume.await(8, TimeUnit.SECONDS), "test gate timed out");
+            }
+            String input = Files.readString(source);
+            return switch (input) {
+                case "null" -> null;
+                case "error" -> data(Map.of("errorCode", "INVALID_DATA"));
+                default -> data(Map.of("value", input));
+            };
         }
 
-        @Bake(product = READY)
-        private void buildSummary(BakePort port) {
+        @Bake(value = "", product = READY)
+        private DataObject buildSummary(BakePort port) {
             throw new AssertionError("prebuilt product was generated again");
         }
 
         @Bake(product = NO_READER)
-        private void unreadable(BakePort port) {
+        private DataObject unreadable(BakePort port) {
             throw new AssertionError("missing reader triggered generation");
         }
 
@@ -120,11 +148,20 @@ public final class BakedReadCheck {
             return changes.readBaked("unreadable");
         }
 
-        @Bake(product = REPORT)
-        private void buildReport(BakePort port) throws IOException, InterruptedException {
+        @Bake(product = NO_WRITER)
+        private DataObject unwritable(BakePort port) {
+            throw new AssertionError("missing writer triggered generation");
+        }
+
+        @RegisterDataBridge private CompletionStage<DataObject> readonly(DataTable table, DataObject input) {
+            return changes.readBaked("unwritable");
+        }
+
+        @Bake(value = "buildReport", product = REPORT)
+        private DataObject assembleReport(BakePort port) throws InterruptedException {
             scanning.countDown();
             check(publish.await(8, TimeUnit.SECONDS), "startup did not release generator");
-            Files.writeString(build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(REPORT), "done:report-" + ++reports);
+            return data(Map.of("value", "report-" + ++reports));
         }
 
         @RegisterDataBridge private CompletionStage<DataObject> report(DataTable table, DataObject input,
@@ -181,31 +218,19 @@ public final class BakedReadCheck {
     }
 
     @RegisterDatabase(value = "test:versioned", side = Side.SERVER) @Version("1")
-    public static final class Versioned implements DataStorage, BakeFunction {
-        private static final String CURRENT = "{\"value\":\"done:v2\"}";
-        private static final String REPAIR = "server/repair.json";
-        private final Path file = build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(VERSIONED);
+    public static final class Versioned implements DataStorage {
         private StorageChanges changes;
 
         @Override public boolean has(String key, Class<?> type, Class<?>... more) { return false; }
         @Override public void init(DataObject shared) {
             changes = shared.get(CHANGES).orElseThrow().toJava(StorageChanges.class);
         }
-        @Override public boolean isValid() {
-            try { return Files.readString(file).equals(CURRENT); }
-            catch (IOException e) { return false; }
-        }
 
-        @Override @Bake(product = VERSIONED)
-        public void bake(BakePort port) {
-            try { Files.writeString(file, CURRENT); }
-            catch (IOException e) { throw new UncheckedIOException(e); }
-        }
+        @Bake(product = VERSIONED)
+        private DataObject bake(BakePort port) { return data(Map.of("value", "done:v2")); }
 
-        @Bake(product = REPAIR)
-        private void repair(BakePort port) throws IOException {
-            Files.writeString(build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(REPAIR), "{\"repaired\":true}");
-        }
+        @Bake(product = "server/repair.json")
+        private DataObject repair(BakePort port) { return data(Map.of("repaired", true)); }
 
         @RegisterDataBridge private CompletionStage<DataObject> versioned(DataTable table, DataObject input) {
             return changes.readBaked("bake").thenCombine(changes.readBaked("repair"), (version, repaired) -> {
@@ -220,17 +245,12 @@ public final class BakedReadCheck {
         public static DataHandle getHandle(DataTable table, DataObject request) {
             var bridges = table.bridges(KEY, Views.class);
             var versioned = table.bridges("test:versioned", Versioned.class);
-            return table.handle(Map.of(
-                    "raw", bridges.wrap("raw", () -> true, in -> in == null),
-                    "name", bridges.wrap("name", () -> true, in -> in != null),
-                    "baked", bridges.wrap("baked", () -> true, in -> in == null),
-                    "existing", bridges.wrap("existing", () -> true, in -> in == null),
-                    "once", bridges.wrap("once", () -> true, in -> in == null),
-                    "missing", bridges.wrap("missing", () -> true, in -> in == null),
-                    "report", bridges.wrap("report", () -> true, in -> in == null),
-                    "versioned", versioned.wrap("versioned", () -> true, in -> in == null),
-                    "mixed", bridges.wrap("mixed", () -> true, in -> in == null),
-                    "denied", bridges.wrap("denied", () -> true, in -> in == null)));
+            var operations = new LinkedHashMap<String, PermissionBridge>();
+            for (var key : List.of("raw", "baked", "existing", "once", "missing", "readonly", "report", "mixed", "denied"))
+                operations.put(key, bridges.wrap(key, () -> true, in -> in == null));
+            operations.put("name", bridges.wrap("name", () -> true, in -> in != null));
+            operations.put("versioned", versioned.wrap("versioned", () -> true, in -> in == null));
+            return table.handle(operations);
         }
     }
 
@@ -282,9 +302,23 @@ public final class BakedReadCheck {
         var missing = read(a, "missing");
         check("NO_READER".equals(missing.get("errorCode").orElseThrow().toJava(String.class))
                 && Files.notExists(product.resolveSibling("unknown.writeonly")), "writer-only suffix accepted");
+        var noWriter = read(a, "readonly");
+        check("NO_WRITER".equals(noWriter.get("errorCode").orElseThrow().toJava(String.class)),
+                "a missing writer did not reject generation");
+        var backend = ServerBackend.getInstance();
+        var system = new CallIdentity.SystemIdentity() {};
+        var oldName = await(backend.function(system, "bake {\"request\":\"test:views#assembleReport\"}"));
+        check("UNKNOWN_BAKE".equals(oldName.get("errorCode").orElseThrow().toJava(String.class)),
+                "explicit key also registered its Java method name");
+        var denied = await(backend.function(system, "bake {\"request\":\"test:views#unwritable\"}"));
+        check("NO_WRITER".equals(denied.get("errorCode").orElseThrow().toJava(String.class)),
+                "targeted command lost NO_WRITER");
+        Files.writeString(build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(NO_WRITER), "ready");
+        check("ready".equals(read(a, "readonly").get("content").orElseThrow().toJava(String.class)),
+                "a valid product should not need a writer");
         check(constructed.get() == 0, "scan, install or unrelated bridge instantiated the reader");
         expect(read(a, "existing"), "done:ready", 0);
-        check(constructed.get() == 1, "first call did not load the registered reader");
+        check(constructed.get() == 1 && writers.get() == 0, "reading a valid product constructed the writer");
         var version = read(b, "versioned");
         check("done:v2".equals(version.get("value").orElseThrow().toJava(String.class))
                         && version.get("repaired").orElseThrow().toJava(Boolean.class),
@@ -301,9 +335,11 @@ public final class BakedReadCheck {
             for (int i = 0; i < 24; i++) pending.add((i % 2 == 0 ? a : b).get("mixed", null));
             check(!first.toCompletableFuture().isDone(), "read finished before generation");
             expect(read(b, "raw"), "first", 1);
+            check(writers.get() == 0, "writer initialized before receiving valid data");
         } finally { resume.countDown(); }
         var one = await(first);
         expect(one, "done:first", 1);
+        check(writers.get() == 1 && saves.get() == 1, "concurrent first use did not share one write");
         check(one.get("alternate").isEmpty() && one.get("name").isEmpty(), "private fields leaked");
         for (int i = 0; i < pending.size(); i++) {
             var view = await(pending.get(i));
@@ -318,6 +354,7 @@ public final class BakedReadCheck {
         expect(read(a, "baked"), "done:first", 1);
         expect(read(a, "once"), "done:first", 1);
         Files.writeString(source, "second");
+        Files.writeString(product, "external edit");
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
         while (!dirty(a, "baked") || !dirty(b, "mixed")) {
             check(System.nanoTime() < deadline, "missing bridge notification");
@@ -330,30 +367,40 @@ public final class BakedReadCheck {
         expect(read(a, "baked"), "done:second", 3);
         Files.writeString(product, "truncated");
         expect(read(a, "baked"), "done:second", 4);
-        Files.writeString(source, "fail");
-        Files.delete(product);
-        var failed = read(a, "mixed");
-        check("BAKE_FAILED".equals(failed.get("errorCode").map(field -> field.toJava(String.class)).orElse("")) && failed.get("name").isEmpty()
-                && Files.notExists(product), "failed generation published a partial product or raw data");
+        var previous = Files.readAllBytes(product);
+        int before = saves.get();
+        rejectStored = true;
+        try {
+            for (String bad : List.of("null", "error", "fail")) {
+                Files.writeString(source, bad);
+                var failed = read(a, "mixed");
+                check("BAKE_FAILED".equals(failed.get("errorCode").orElseThrow().toJava(String.class))
+                        && failed.get("name").isEmpty(), "invalid output reached the caller");
+                check(java.util.Arrays.equals(previous, Files.readAllBytes(product)), "old product lost after " + bad);
+                check(saves.get() == before + (bad.equals("fail") ? 1 : 0), "invalid data reached the writer");
+            }
+        } finally {
+            rejectStored = false;
+        }
         Files.writeString(source, "retry");
-        expect(read(a, "baked"), "done:retry", 6);
+        expect(read(a, "baked"), "done:retry", 8);
         Thread.sleep(400);
         check(!dirty(a, "baked") && !dirty(a, "raw"), "self notification or unrelated dirty mark");
 
         // 启动扫描遇到空成品，读桥同时请求同一个键。只生成一次，后续按路径、键检查均应命中。
-        var backend = ServerBackend.getInstance();
-        var system = new CallIdentity.SystemIdentity() {};
         Files.writeString(product.resolveSibling("unknown.writeonly"), "not readable");
         var scan = backend.function(system, "bake");
         check(scanning.await(6, TimeUnit.SECONDS), "empty file passed startup validation");
         var reading = a.get("report", null);
         publish.countDown();
         check(await(scan).values().isEmpty(), "startup failed");
-        expect(await(reading), "done:report-1", 6);
+        expect(await(reading), "done:report-1", 8);
+        check(await(backend.function(system, "bake {\"request\":\"test:views#buildReport\"}")).values().isEmpty(),
+                "system command did not find the stable bake key");
         var batch = "bake {\"request\":[\"test:views#buildReport\",\"server/report.txt\"]}";
         check(await(backend.function(system, batch)).values().isEmpty(), "batch did not find product");
-        expect(read(b, "report"), "done:report-1", 6);
-        check(constructed.get() == 1, "same-side products did not share the selected reader");
+        expect(read(b, "report"), "done:report-1", 8);
+        check(constructed.get() == 1 && writers.get() == 1, "same-side products did not share selected codecs");
         check(!dirty(a, "raw") && !dirty(a, "report"), "scan dirtied an unrelated or current reader");
     }
 
@@ -365,11 +412,12 @@ public final class BakedReadCheck {
         Files.createDirectories(product.getParent());
         Files.writeString(build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(READY), "done:ready");
         Files.createFile(product.resolveSibling("report.txt"));
-        Files.writeString(build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(VERSIONED), "{\"value\":\"done:v1\"}");
+        Files.createFile(build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(VERSIONED));
         Files.writeString(product.resolveSibling("repair.json"), "{");
         var rules = RegistryScan.rules();
         RegistryScan.scan(VersionRegistrationCheck.read(Views.class, Versioned.class, Handle.class, BakeBackendImpl.class,
-                        OldReader.class, ProductReader.class, WriteOnly.class, JsonFileReader.class),
+                        OldReader.class, ProductReader.class, OldWriter.class, ProductWriter.class, ReadOnly.class,
+                        WriteOnly.class, JsonFileReader.class, JsonFileWriter.class),
                 Dist.CLIENT, "baked-read", rules);
         RegistryScan.registerMembers(rules, Dist.CLIENT);
         var services = new TestFileServices();
@@ -384,6 +432,6 @@ public final class BakedReadCheck {
                 ServerAccountManager.Lifecycle.stop();
             }
         }
-        System.out.println("BakedReadCheck passed: lazy codec, suffix and version, NO_READER, optional dirty mark, recovery");
+        System.out.println("BakedReadCheck passed: lazy codecs, read-back, NO_READER, NO_WRITER, rollback, dirty isolation");
     }
 }

@@ -25,15 +25,13 @@ import java.util.function.Supplier;
 public final class FileCodecRegister {
     private FileCodecRegister() {}
 
-    private record ReadCodec(String suffix, Supplier<? extends Reader> factory) {
-        Reader resolve(Side side) { return FileWatchEvents.reader(side, suffix); }
-    }
+    private record Codec<T>(Supplier<? extends T> factory, Function<Side, T> handle) {}
 
-    private static final Map<String, Entry<ReadCodec>> READERS = new HashMap<>();
-    private static final Map<String, Entry<Supplier<? extends Writer>>> WRITERS = new HashMap<>();
-    private static final VersionManager<String, ReadCodec> READ_VERSIONS =
+    private static final Map<String, Entry<Codec<Reader>>> READERS = new HashMap<>();
+    private static final Map<String, Entry<Codec<Writer>>> WRITERS = new HashMap<>();
+    private static final VersionManager<String, Codec<Reader>> READ_VERSIONS =
             new VersionManager<>("file/read", READERS);
-    private static final VersionManager<String, Supplier<? extends Writer>> WRITE_VERSIONS =
+    private static final VersionManager<String, Codec<Writer>> WRITE_VERSIONS =
             new VersionManager<>("file/write", WRITERS);
 
     static void onScan(ModFileScanData.AnnotationData data, Dist dist, String modId, String version)
@@ -46,19 +44,31 @@ public final class FileCodecRegister {
         if (reader == writer) throw new IllegalArgumentException("文件注册类必须只实现 Reader 或 Writer 之一 " + owner);
         if (reader) {
             READ_VERSIONS.register(extension, new Entry<>(version, modId, owner,
-                    new ReadCodec(extension, RegistrationFactory.factory(type.asSubclass(Reader.class)))));
+                    new Codec<>(RegistrationFactory.factory(type.asSubclass(Reader.class)),
+                            side -> FileWatchEvents.reader(side, extension))));
         } else {
             WRITE_VERSIONS.register(extension, new Entry<>(version, modId, owner,
-                    RegistrationFactory.factory(type.asSubclass(Writer.class))));
+                    new Codec<>(RegistrationFactory.factory(type.asSubclass(Writer.class)),
+                            side -> FileWatchEvents.writer(side, extension))));
         }
     }
 
-    /** 固定成品在下属方法登记时选择胜出的读声明。没有注解声明时也允许本端手动登记。 */
-    @ApiStatus.Internal
-    public static Function<Side, Reader> productReader(Path product) {
+    /** 固定成品在登记时关联两个独立选版的句柄。仅保存声明，不持有本端实例。 */
+    public record ProductCodecs(Function<Side, Reader> reader, Function<Side, Writer> writer) {}
+
+    static ProductCodecs productCodecs(Path product) {
         String suffix = DataFileReaderImpl.extension(product);
-        var selected = READERS.get(suffix);
-        return selected == null ? side -> FileWatchEvents.reader(side, suffix) : selected.declaration()::resolve;
+        var read = READERS.get(suffix);
+        var write = WRITERS.get(suffix);
+        // 没有自动声明时仍允许模块在本端文件表中手动登记。
+        return new ProductCodecs(read == null ? side -> FileWatchEvents.reader(side, suffix) : read.declaration().handle(),
+                write == null ? side -> FileWatchEvents.writer(side, suffix) : write.declaration().handle());
+    }
+
+    /** 未标注的 BakeFunction 可能动态决定成品路径。 */
+    @ApiStatus.Internal
+    public static Reader productReader(Path product, Side side) {
+        return FileWatchEvents.reader(side, DataFileReaderImpl.extension(product));
     }
 
     public static void install(DataFileReader files) {
@@ -68,7 +78,7 @@ public final class FileCodecRegister {
             else files.registerReader(key, path -> reader.get().read(path));
         });
         WRITERS.forEach((key, entry) -> {
-            var writer = Lazy.of(entry.declaration());
+            var writer = Lazy.of(entry.declaration().factory());
             files.registerWriter(key, (path, data) -> writer.get().write(path, data));
         });
     }

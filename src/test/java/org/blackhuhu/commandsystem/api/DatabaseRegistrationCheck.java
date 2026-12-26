@@ -1,7 +1,7 @@
 package org.blackhuhu.commandsystem.api;
 
 import net.neoforged.api.distmarker.Dist;
-import org.blackhuhu.commandsystem.api.database.annotation.Bake;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDefaultFile;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
@@ -88,6 +88,9 @@ public final class DatabaseRegistrationCheck {
         }
 
         void other(BakePort value) { throw new AssertionError("不能调用未登记的方法"); }
+
+        @Bake(value = "summary", product = "summary.json")
+        private DataObject assembleSummary(BakePort port) { throw new AssertionError("注册时不应烘焙"); }
 
         @RegisterDefaultFile void build(ConfigWriter value) {
             check(writer == value && files != null, "默认文件写入头不符");
@@ -275,7 +278,7 @@ public final class DatabaseRegistrationCheck {
                 "不同端没有独立选版");
         var store = server.storages().get(List.of("store"));
         check(store.type() == Store.class && !server.storages().containsKey(List.of("unversioned")), "版本过滤失败");
-        check(store.bakes().keySet().equals(Set.of("bake"))
+        check(List.copyOf(store.bakes().keySet()).equals(List.of("summary", "bake"))
                 && store.defaultFiles().keySet().equals(Set.of("build", "another"))
                 && store.bridges().keySet().equals(Set.of("read", "watch")), "下属方法丢失或登记了继承方法");
         check(!store.bridges().get("read").needsDirtyMark() && store.bridges().get("watch").needsDirtyMark(),
@@ -336,7 +339,7 @@ public final class DatabaseRegistrationCheck {
         server.registerStorage("copy", Store.class);
         var copy = server.storages().get(List.of("copy"));
         var scanned = server.storages().get(List.of("store"));
-        check(copy.bakes().keySet().equals(scanned.bakes().keySet())
+        check(List.copyOf(copy.bakes().keySet()).equals(List.copyOf(scanned.bakes().keySet()))
                 && copy.defaultFiles().keySet().equals(scanned.defaultFiles().keySet())
                 && copy.bridges().keySet().equals(scanned.bridges().keySet())
                 && !copy.bridges().get("read").needsDirtyMark() && copy.bridges().get("watch").needsDirtyMark(),
@@ -411,16 +414,46 @@ public final class DatabaseRegistrationCheck {
     static class StaticFile extends Base { @RegisterDefaultFile static void build(ConfigWriter writer) {} }
 
     @Version("1") @RegisterDatabase("bad")
-    static class Escape extends Base { @Bake(product = "../file") void prepare(BakePort port) {} }
+    static class Escape extends Base { @Bake(product = "../file") DataObject prepare(BakePort port) { return null; } }
 
     @Version("1") @RegisterDatabase(value = "bad", side = Side.SERVER)
-    static class WrongSide extends Base { @Bake(product = "client/file") void prepare(BakePort port) {} }
+    static class WrongSide extends Base { @Bake(product = "client/file") DataObject prepare(BakePort port) { return null; } }
 
     @Version("1") @RegisterDatabase("bad")
-    static class Nested extends Base { @Bake(product = "server/extra/file") void prepare(BakePort port) {} }
+    static class Nested extends Base { @Bake(product = "server/extra/file") DataObject prepare(BakePort port) { return null; } }
 
     @Version("1") @RegisterDatabase("bad")
-    static class NoProduct extends Base { @Bake(product = "") void prepare(BakePort port) {} }
+    static class NoProduct extends Base { @Bake(product = "") DataObject prepare(BakePort port) { return null; } }
+
+    @Version("1") @RegisterDatabase("bad")
+    static class VoidBake extends Base { @Bake(product = "test.json") void prepare(BakePort port) {} }
+
+    @Version("1") @RegisterDatabase("bad")
+    static class AsyncBake extends Base {
+        @Bake(product = "test.json") CompletionStage<DataObject> prepare(BakePort port) { return null; }
+    }
+
+    @Version("1") @RegisterDatabase("bad")
+    static class BlankBakeKey extends Base {
+        @Bake(value = "   ", product = "test.json") DataObject prepare(BakePort port) { return null; }
+    }
+
+    @Version("1") @RegisterDatabase("bad")
+    static class MultipleBakeKeys extends Base {
+        @Bake(value = {"first", "second"}, product = "test.json") DataObject prepare(BakePort port) { return null; }
+    }
+
+    @Version("1") @RegisterDatabase("bad")
+    static class DuplicateBakeKey extends Base {
+        @Bake(value = "report", product = "first.json") DataObject create(BakePort port) { return null; }
+        @Bake(product = "second.json") DataObject report(BakePort port) { return null; }
+    }
+
+    @Version("1") @RegisterDatabase("bad")
+    static class BakeInterfaceConflict extends Base implements BakeFunction {
+        @Override public void bake(BakePort port) {}
+        @Bake(value = "bake", product = "test.json") DataObject prepare(BakePort port) { return null; }
+    }
 
     @Version("1") @RegisterDatabase("bad")
     static class BadFile extends Base { @RegisterDefaultFile boolean create(ConfigWriter writer) { return false; } }
@@ -461,7 +494,9 @@ public final class DatabaseRegistrationCheck {
     private static void invalidDeclarations() throws Exception {
         for (Class<?> type : List.of(StaticFile.class, BadFile.class, BadBridge.class, BadOrder.class,
                 Duplicate.class, TwoRoles.class, BadHandle.class, Losing.class, NoConstructor.class,
-                WrongWriter.class, Synchronous.class, Escape.class, WrongSide.class, Nested.class, NoProduct.class)) {
+                WrongWriter.class, Synchronous.class, Escape.class, WrongSide.class, Nested.class, NoProduct.class,
+                VoidBake.class, AsyncBake.class, BlankBakeKey.class, MultipleBakeKeys.class,
+                DuplicateBakeKey.class, BakeInterfaceConflict.class)) {
             var rules = RegistryScan.rules();
             RegistryScan.scan(VersionRegistrationCheck.read(type), Dist.CLIENT, "bad", rules);
             var problem = expectFailure(() -> RegistryScan.registerMembers(rules, Dist.CLIENT));

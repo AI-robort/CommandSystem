@@ -31,10 +31,11 @@ public interface StorageChanges {
      * 缺失、失效或无法解析时，由本端后端合并生成，再分别读取。混合读取应在取得结果后
      * 再合入本次账号数据，公共生成方法不能使用账号信息。
      *
-     * @param key 本存储的烘焙方法名，不解析其他存储名或文件路径
+     * @param key 本存储的烘焙键，取 Bake.value，未指定时取方法名。不解析其他存储名或文件路径
      * @param dirty 本桥的标记，仅订阅该成品与声明的来源。传 null 表示不订阅
      * @return 异步读取结果。键不存在返回 UNKNOWN_BAKE，未声明单一成品返回 NO_BAKE_PRODUCT。
-     *         没有对应读取器时直接返回 NO_READER，不触发生成。其他失败通过 errorCode 返回
+     *         没有对应读取器时直接返回 NO_READER，需要重新生成但缺少写入器时返回 NO_WRITER。
+     *         已有效的成品无需写入器即可读取。其他失败通过 errorCode 返回
      */
     CompletionStage<DataObject> readBaked(String key, DirtyMarkTransfer dirty);
 

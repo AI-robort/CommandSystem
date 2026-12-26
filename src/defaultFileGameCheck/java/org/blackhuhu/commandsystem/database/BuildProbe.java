@@ -1,7 +1,6 @@
 package org.blackhuhu.commandsystem.database;
 
 import net.neoforged.fml.loading.FMLPaths;
-import org.blackhuhu.commandsystem.api.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
@@ -15,6 +14,7 @@ import org.blackhuhu.commandsystem.api.subsystem.file_save.ConfigWriter;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDatabase;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
@@ -24,10 +24,8 @@ import org.blackhuhu.commandsystem.subsystem.file_reader_write.TextFileReader;
 import org.blackhuhu.commandsystem.util.Side;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -122,8 +120,7 @@ public final class BuildProbe implements DataStorage, Config, BakeFunction {
 
     /** 两端声明同一个共享成品。计数只用于确认单人游戏中没有重复写入同一文件。 */
     @Version("1") @RegisterDatabase("test:summary")
-    public static final class Summary implements DataStorage, BakeFunction {
-        private static final String PRODUCT = "summary.plainfile";
+    public static final class Summary implements DataStorage {
         private static final AtomicLong WRITES = new AtomicLong();
         private final Path source = build.ROOT.resolve(FMLPaths.CONFIGDIR.get()).resolve("shared/test.lua");
         private StorageChanges changes;
@@ -132,23 +129,15 @@ public final class BuildProbe implements DataStorage, Config, BakeFunction {
         @Override public void init(DataObject shared) {
             changes = shared.get(CHANGES).orElseThrow().toJava(StorageChanges.class);
         }
-        @Override public List<Path> getSources() { return List.of(source); }
-
-        @Override @Bake(product = PRODUCT)
-        public void bake(BakePort port) {
-            try {
-                var path = build.BAKE.resolve(FMLPaths.CONFIGDIR.get()).resolve(PRODUCT);
-                Files.writeString(path, Files.readString(source).toUpperCase(Locale.ROOT));
-                WRITES.incrementAndGet();
-            } catch (IOException failure) { throw new UncheckedIOException(failure); }
+        @Bake(value = "buildSummary", product = "summary.json")
+        private DataObject assembleSummary(BakePort port) throws IOException {
+            return new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of(
+                    "content", Files.readString(source).toUpperCase(Locale.ROOT), "writes", WRITES.incrementAndGet()));
         }
 
         @RegisterDataBridge
         private CompletionStage<DataObject> summary(DataTable table, DataObject ignored, DirtyMarkTransfer dirty) {
-            return changes.readBaked("bake", dirty).thenApply(result -> {
-                if (result.get("errorCode").isEmpty()) result.put("writes", WRITES.get());
-                return result;
-            });
+            return changes.readBaked("buildSummary", dirty);
         }
     }
 

@@ -346,7 +346,7 @@ final class BakeFiles {
         }
 
         /** 只在首次接入或收到文件变化时核对来源。正常命中不解析原始文件。 */
-        CompletionStage<DataObject> load(BakeFunction generate, DataFileReader.Reader read, DirtyMarkTransfer reader,
+        CompletionStage<DataObject> load(RegisteredBake generate, DataFileReader.Reader read, DirtyMarkTransfer reader,
                                          BakeBackendImpl port, Executor worker) throws IOException {
             if (reader != null) readers.remove(reader);
             if (queued != null) {
@@ -359,14 +359,18 @@ final class BakeFiles {
                     if (observed == null || event.markClean() || !Objects.equals(content(key.product), observed.product))
                         observe();
                     if (observed.missing()) return reject("FILE_NOT_FOUND");
-                    if (!dirty.isDirty() && valid(generate)) {
+                    // 只有读取器的格式也允许外部补回有效成品。先解码，确实需要重建时才报 NO_WRITER。
+                    if ((!dirty.isDirty() || !generate.canWrite()) && valid(generate)) {
                         try {
-                            return CompletableFuture.completedStage(decode(read, reader));
+                            var value = decode(read, reader);
+                            dirty.markClean();
+                            return CompletableFuture.completedStage(value);
                         } catch (IOException invalid) {
                             // 成品不可解析，和缺失时一样只尝试一次生成。
                         }
                     }
                 }
+                if (!generate.canWrite()) return reject("NO_WRITER");
                 dirty.markDirty();
                 changed();
                 String relative = root.relativize(key.product).toString().replace('\\', '/');
@@ -518,6 +522,10 @@ final class BakeFiles {
                 changed();
             }
             dirty.markDirty();
+            if (generate instanceof RegisteredBake registered && !registered.canWrite()) {
+                queue.noWriter();
+                return;
+            }
             queued = new CompletableFuture<>();
             try {
                 queue.generate(port -> {

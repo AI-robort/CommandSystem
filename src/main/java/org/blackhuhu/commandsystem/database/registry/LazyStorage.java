@@ -17,6 +17,8 @@ import org.blackhuhu.commandsystem.database.file.build;
 import org.blackhuhu.commandsystem.register_list.FileCodecRegister;
 import org.blackhuhu.commandsystem.register_list.StorageDeclaration;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 import java.util.Collections;
@@ -43,9 +45,7 @@ final class LazyStorage implements DatabaseRegistry.Storage {
         this.children = children;
         module = new ModuleHandle<>(declaration.type());
         module.init(children.initData());
-        var functions = new LinkedHashMap<String, BakeFunction>();
-        declaration.bakes().forEach((name, entry) -> functions.put(name, new BoundBake(name, entry)));
-        bakes = Collections.unmodifiableMap(functions);
+        bakes = entries(declaration.bakes(), BoundBake::new);
         defaults = entries(declaration.defaults(), method -> writer -> run(method, Objects.requireNonNull(writer)));
         bridges = entries(declaration.bridges(), RegisteredBridge::new);
     }
@@ -90,12 +90,11 @@ final class LazyStorage implements DatabaseRegistry.Storage {
         if (closed) throw new IllegalStateException("存储已关闭 " + type().getName());
     }
 
-    private void run(MethodHandle method, Object argument) {
+    private Object run(MethodHandle method, Object argument) {
         // 两类同步入口在方法返回时即解除占用，不等待端口提交的后台工作。
-        invoke(storage -> {
+        return invoke(storage -> {
             try {
-                method.invoke(storage, argument);
-                return CompletableFuture.completedFuture(null);
+                return CompletableFuture.completedFuture(method.invoke(storage, argument));
             } catch (RuntimeException | Error e) {
                 throw e;
             } catch (Throwable failure) {
@@ -109,9 +108,9 @@ final class LazyStorage implements DatabaseRegistry.Storage {
         private final StorageDeclaration.Baking entry;
         private final boolean contract;
 
-        BoundBake(String name, StorageDeclaration.Baking entry) {
+        BoundBake(StorageDeclaration.Baking entry) {
             this.entry = entry;
-            contract = name.equals("bake") && BakeFunction.class.isAssignableFrom(type());
+            contract = entry.product() == null;
         }
 
         private BakeFunction target() { return (BakeFunction) get(); }
@@ -125,13 +124,31 @@ final class LazyStorage implements DatabaseRegistry.Storage {
         @Override public boolean isValid() { return !contract || target().isValid(); }
         @Override public DataFileReader.Reader reader(Path product) {
             requireOpen();
-            var binding = entry.reader() == null ? FileCodecRegister.productReader(product) : entry.reader();
-            return binding.apply(children.side());
+            return contract ? FileCodecRegister.productReader(product, children.side())
+                    : entry.codecs().reader().apply(children.side());
+        }
+        @Override public boolean canWrite() {
+            requireOpen();
+            return contract || entry.codecs().writer().apply(children.side()) != null;
         }
         @Override public void bake(BakePort port) {
             Objects.requireNonNull(port);
-            if (contract) target().bake(port);
-            else run(entry.method(), port);
+            if (contract) {
+                target().bake(port);
+                return;
+            }
+            var path = getTarget().orElseThrow();
+            var writer = entry.codecs().writer().apply(children.side());
+            if (writer == null) throw new IllegalStateException("NO_WRITER " + path);
+            // 后端已锁定并备份成品。只有成功的数据才交给本端写入器，异常交回后端回滚。
+            var value = (DataObject) run(entry.method(), port);
+            if (value == null || value.get("errorCode").isPresent())
+                throw new IllegalStateException("烘焙方法没有返回有效成品 " + path);
+            try {
+                writer.write(path, value);
+            } catch (IOException failure) {
+                throw new UncheckedIOException("烘焙成品写入失败 " + path, failure);
+            }
         }
     }
 

@@ -56,6 +56,12 @@ public final class DataFileReaderImpl implements DataFileReader {
         return factory == null ? null : factory.get();
     }
 
+    /** 取出已安装的写入句柄。注解登记的写入器只在调用 write 时才创建。 */
+    @ApiStatus.Internal
+    public Writer writerFor(String suffix) {
+        return writers.get(suffix);
+    }
+
     @Override
     public void registerWriter(String extension, Writer writer) {
         writers.put(key(extension), writer);
@@ -125,7 +131,7 @@ public final class DataFileReaderImpl implements DataFileReader {
 
     @Override
     public boolean write(Path file, DataObject data) {
-        Writer writer = writers.get(extension(file));
+        Writer writer = writerFor(extension(file));
         if (writer == null) return false;
         try {
             writer.write(file, data);

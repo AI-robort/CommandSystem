@@ -69,7 +69,7 @@ final class BakeQueue implements AutoCloseable {
             try {
                 boolean scan = requests.contains("*");
                 var missing = new HashSet<>(requests);
-                // 存储名和方法名优先。只有剩余的文件路径需要解析各存储的文件描述。
+                // 存储名和烘焙键优先。只有剩余的文件路径需要解析各存储的文件描述。
                 var filenames = new HashSet<>(requests);
                 if (!scan) snapshot.forEach((path, storage) -> {
                     String name = String.join("/", path);
@@ -105,7 +105,7 @@ final class BakeQueue implements AutoCloseable {
                         }
                     }
                 }
-                if (!scan && !missing.isEmpty() && round.failure.get() == null)
+                if (!scan && !missing.isEmpty() && round.failure.get() == null && round.answer.get("errorCode").isEmpty())
                     round.answer = CommandResults.error("UNKNOWN_BAKE");
             } finally {
                 round.finish();
@@ -162,6 +162,9 @@ final class BakeQueue implements AutoCloseable {
     Origin origin() { return onWorker() ? current : null; }
 
     void follow(CompletionStage<?> generation) { current.round.follow(generation); }
+
+    /** 当前成品缺少写入器时仍让本轮其他登记项完成。 */
+    void noWriter() { current.round.answer = CommandResults.error("NO_WRITER"); }
 
     CompletionStage<DataObject> readBaked(RegisteredBake generate, DirtyMarkTransfer dirty) {
         // 先在本端线程检查。等待指令和生成期间交还线程，其他桥可加入同一次生成。

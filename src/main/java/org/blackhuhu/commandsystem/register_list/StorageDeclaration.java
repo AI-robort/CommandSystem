@@ -1,12 +1,11 @@
 package org.blackhuhu.commandsystem.register_list;
 
 import com.google.common.reflect.TypeToken;
-import org.blackhuhu.commandsystem.api.database.annotation.Bake;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.Bake;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataBridge;
 import org.blackhuhu.commandsystem.api.database.annotation.RegisterDefaultFile;
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
 import org.blackhuhu.commandsystem.api.database.cache.BakePort;
-import org.blackhuhu.commandsystem.api.database.file.DataFileReader;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.subsystem.file_save.Config;
@@ -32,7 +31,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
-import java.util.function.Function;
 
 /** 只收集未绑定的方法。装配时向逻辑端交付只读声明，实例由本端管理。 */
 public final class StorageDeclaration {
@@ -43,9 +41,9 @@ public final class StorageDeclaration {
     public record Bridge(MethodHandle method, boolean needsDirtyMark) {}
 
     /** 注解入口在扫描时就固定相对路径。接口入口仍可在本端初始化后提供目标。 */
-    public record Baking(MethodHandle method, Path product, Function<Side, DataFileReader.Reader> reader) {
+    public record Baking(MethodHandle method, Path product, FileCodecRegister.ProductCodecs codecs) {
         Baking(MethodHandle method, Path product) {
-            this(method, product, product == null ? null : FileCodecRegister.productReader(product));
+            this(method, product, product == null ? null : FileCodecRegister.productCodecs(product));
         }
     }
 
@@ -108,11 +106,17 @@ public final class StorageDeclaration {
 
         var call = MethodHandles.privateLookupIn(type, MethodHandles.lookup()).unreflect(method);
         if (annotation == Bake.class) {
-            checkVoid(method, BakePort.class);
-            String product = method.getDeclaredAnnotation(Bake.class).product();
+            if (!DataObject.class.isAssignableFrom(method.getReturnType()) || method.getParameterCount() != 1
+                    || method.getParameterTypes()[0] != BakePort.class)
+                throw new IllegalArgumentException("烘焙方法须接收 BakePort 并同步返回 DataObject " + method);
+            var bake = method.getDeclaredAnnotation(Bake.class);
+            String key = registrationKey(method, bake.value());
+            if (key.equals("bake") && BakeFunction.class.isAssignableFrom(type))
+                throw new IllegalArgumentException("烘焙键 bake 与 BakeFunction 接口冲突 " + method);
+            String product = bake.product();
             if (!BuildFiles.bakeProduct(product, side))
                 throw new IllegalArgumentException("无效的 " + side + " 烘焙成品路径 " + product + " / " + method);
-            add(bakes, method.getName(), new Baking(call, Path.of(product)), method);
+            add(bakes, key, new Baking(call, Path.of(product)), method);
         } else if (annotation == RegisterDefaultFile.class) {
             checkVoid(method, ConfigWriter.class);
             add(defaults, method.getName(), call, method);
@@ -125,13 +129,19 @@ public final class StorageDeclaration {
                             .resolveType(CompletionStage.class.getTypeParameters()[0]).getRawType()))
                 throw new IllegalArgumentException("数据桥须接收 (DataTable, DataObject[, DirtyMarkTransfer])"
                         + " 并返回 CompletionStage<DataObject> " + method);
-            var alias = method.getDeclaredAnnotation(RegisterDataBridge.class).value();
-            var key = alias.isEmpty() ? method.getName() : alias;
-            if (key.isBlank()) throw new IllegalArgumentException("数据桥键为空 " + method);
+            var key = registrationKey(method, method.getDeclaredAnnotation(RegisterDataBridge.class).value());
             boolean marked = params.length == 3;
             if (!marked) call = MethodHandles.dropArguments(call, 3, DirtyMarkTransfer.class);
             add(bridges, key, new Bridge(call, marked), method);
         }
+    }
+
+    /** Bake.value 保留数组签名。烘焙和数据桥的每个方法都只登记一个键。 */
+    private static String registrationKey(Method method, String... values) {
+        if (values.length > 1) throw new IllegalArgumentException("一个下属方法只能指定一个注册键 " + method);
+        if (values.length == 0 || values[0].isEmpty()) return method.getName();
+        if (values[0].isBlank()) throw new IllegalArgumentException("下属方法注册键不能全为空白 " + method);
+        return values[0];
     }
 
     private <T> void add(Map<String, T> target, String key, T value, Method method) {

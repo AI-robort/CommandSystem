@@ -50,6 +50,11 @@ public final class FileWatchEvents {
         return services(side).files().readerFor(suffix);
     }
 
+    @ApiStatus.Internal
+    public static DataFileReader.Writer writer(Side side, String suffix) {
+        return services(side).files().writerFor(suffix);
+    }
+
     private static Services services(Side side) {
         Services services = ACTIVE.get(side);
         if (services == null) throw new IllegalStateException(side + " 文件服务未运行");
