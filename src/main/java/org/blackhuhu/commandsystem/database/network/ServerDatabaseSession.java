@@ -5,6 +5,7 @@ import org.blackhuhu.commandsystem.api.database.handle.CrossSideHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 import org.blackhuhu.commandsystem.database.ServerAccountManager;
+import org.blackhuhu.commandsystem.database.chunk.TerrainStream;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
 import org.blackhuhu.commandsystem.database.handle.BusinessData;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
@@ -29,6 +30,7 @@ public final class ServerDatabaseSession extends DatabaseSession {
     private final UUID player;
     private CrossSideHandle issuer;
     private boolean bound;
+    private TerrainStream.Server terrain;
     private final Map<Long, Binding> bridges = new LinkedHashMap<>();
     private final Set<Long> recent = new HashSet<>();
     private long highest;
@@ -75,9 +77,18 @@ public final class ServerDatabaseSession extends DatabaseSession {
         if (binding.pack() != null) notice.put(ControlPack.SELECTION, binding.pack());
         if (firstAccount) notice.put("firstAccount", true);
         send(notice);
+        if (bound && main instanceof net.minecraft.server.MinecraftServer server) {
+            terrain = new TerrainStream.Server(player, server, data -> {
+                var update = message("terrain", 1, 0);
+                update.put("data", data);
+                return send(update);
+            });
+        }
     }
 
     private void reset() {
+        if (terrain != null) terrain.close();
+        terrain = null;
         bridges.values().forEach(Binding::detach);
         bridges.clear();
         recent.clear();
@@ -168,6 +179,11 @@ public final class ServerDatabaseSession extends DatabaseSession {
         var reply = message("result", id, seq);
         reply.put("result", IssuedHandle.error(code));
         send(reply);
+    }
+
+    @Override public void tick() {
+        super.tick();
+        if (terrain != null && live()) terrain.tick();
     }
 
     @Override public void close() {

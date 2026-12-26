@@ -6,7 +6,7 @@ import org.blackhuhu.commandsystem.api.subsystem.lua.RegisterLuaHost;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
+import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.LuaValueProbe;
 

@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.api.database.registry;
 
 import org.blackhuhu.commandsystem.api.database.cache.BakeFunction;
+import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataHandle.Caller;
 import org.blackhuhu.commandsystem.api.database.handle.CrossSideHandle;
 import org.blackhuhu.commandsystem.api.database.handle.DataHandleProvider;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
@@ -40,6 +41,9 @@ public interface DatabaseRegistry extends ModuleChildren {
     /** 手动登记句柄签发方法，直接替换本端同键句柄。自动注册由句柄类独立选版。 */
     void registerHandle(String key, DataHandleProvider provider);
 
+    /** 手动登记调用方限制，与注解注册使用同一签发检查。 */
+    void registerHandle(String key, Caller caller, DataHandleProvider provider);
+
     /**
      * 按键查找签发方法，传入本次申请已选定的数据表、原键和申请参数，同步返回句柄。
      *
@@ -60,7 +64,9 @@ public interface DatabaseRegistry extends ModuleChildren {
     /** 客户端取得玩家跨端入口。服务端无此入口。 */
     CrossSideHandle remote();
 
-    record Handle(DataHandleProvider provider, boolean localOnly) {}
+    record Handle(DataHandleProvider provider, boolean localOnly, Caller caller) {
+        public Handle(DataHandleProvider provider, boolean localOnly) { this(provider, localOnly, Caller.BOTH); }
+    }
 
     /** 单条存储声明。children 只查询该路径下一层，不创建当前存储。 */
     interface Storage extends ModuleChildren {

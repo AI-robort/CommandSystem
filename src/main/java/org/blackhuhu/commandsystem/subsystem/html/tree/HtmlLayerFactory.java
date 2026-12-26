@@ -6,7 +6,7 @@ import org.blackhuhu.commandsystem.api.gui_vm.RegisterRenderLayer;
 import org.blackhuhu.commandsystem.api.subsystem.html.HtmlRegistry;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
+import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.subsystem.html.HtmlRef;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.ClientManager;

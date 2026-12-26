@@ -7,6 +7,7 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHand
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DirtyMarkTransfer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.PermissionBridge;
 import org.blackhuhu.commandsystem.database.ClientManager;
+import org.blackhuhu.commandsystem.database.chunk.TerrainStream;
 import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
 import org.blackhuhu.commandsystem.database.bridge.ChangeSignal;
 import org.blackhuhu.commandsystem.database.handle.BusinessData;
@@ -36,6 +37,7 @@ public final class ClientDatabaseSession extends DatabaseSession implements Cros
     private final LongSupplier clock;
     private final AtomicLong ids = new AtomicLong();
     private final UUID playerId;
+    private TerrainStream.Client terrain;
     private final Map<Long, WeakReference<Mirror>> bridges = new LinkedHashMap<>();
     private final Map<Call, Waiting> pending = new LinkedHashMap<>();
 
@@ -83,6 +85,8 @@ public final class ClientDatabaseSession extends DatabaseSession implements Cros
 
     /** 先摘除旧代次，再发布同步值。置脏回调里发起的新查询不能被这次重置误删。 */
     private Runnable detach(String code) {
+        if (terrain != null) terrain.close();
+        terrain = null;
         var old = List.copyOf(pending.values());
         pending.clear();
         var refs = List.copyOf(bridges.values());
@@ -185,6 +189,11 @@ public final class ClientDatabaseSession extends DatabaseSession implements Cros
     }
 
     @Override void receive(String kind, long id, long seq, DataObject data) {
+        if (kind.equals("terrain")) {
+            if (terrain == null) terrain = new TerrainStream.Client(main);
+            terrain.receive(field(data, "data", DataObject.class));
+            return;
+        }
         if (kind.equals("dirty")) {
             var ref = bridges.get(id);
             var bridge = ref == null ? null : ref.get();

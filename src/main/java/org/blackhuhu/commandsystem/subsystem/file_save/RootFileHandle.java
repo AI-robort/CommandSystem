@@ -1,6 +1,6 @@
 package org.blackhuhu.commandsystem.subsystem.file_save;
 
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.annotation.RegisterDataHandle;
+import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataHandle;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.database.file.AccountFileModule;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;

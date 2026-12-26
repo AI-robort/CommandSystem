@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.database.handle;
 
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
+import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataHandle.Caller;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
@@ -39,7 +40,7 @@ public final class IssuedHandle implements DataHandle {
         try {
             var entry = registry.handles().get(key);
             if (entry == null) return reject("UNKNOWN_HANDLE");
-            if (remote && entry.localOnly()) return reject("FORBIDDEN");
+            if (remote && (entry.localOnly() || entry.caller() == Caller.SYSTEM)) return reject("FORBIDDEN");
             var handle = entry.provider().getHandle(table, key, request == null ? null : request.copy());
             if (handle == null) return reject("FORBIDDEN");
             LOG.log(System.Logger.Level.DEBUG, "申请数据库句柄 {0}，状态 {1}", key, handle.key().orElse(errorKey));

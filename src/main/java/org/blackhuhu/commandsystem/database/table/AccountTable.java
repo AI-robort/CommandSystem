@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.database.table;
 
 import org.blackhuhu.commandsystem.api.database.bridge.BridgeFactory;
+import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataHandle.Caller;
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.database.table.DataNode;
@@ -18,6 +19,7 @@ import org.blackhuhu.commandsystem.database.bridge.GuardedBridge;
 import org.blackhuhu.commandsystem.database.handle.IssuedHandle;
 import org.blackhuhu.commandsystem.database.registry.DatabaseRegistryImpl;
 import org.blackhuhu.commandsystem.subsystem.control_pack.ControlPackHandle.Approval;
+import org.blackhuhu.commandsystem.util.Side;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.lang.ref.WeakReference;
@@ -98,6 +100,16 @@ public final class AccountTable implements DataTable {
     @Override public UUID getAccount() { require(); return state.account; }
     /** 客户端的本地表也没有账号 UUID，但仍持有自己的动态数据。 */
     public boolean publicOnly() { return state.publicOnly; }
+
+    /** 身份来自选表时建立的签发视图。客户端固定 player 表没有服务端账号 UUID。 */
+    public boolean allows(Caller caller) {
+        requireIssuer();
+        return switch (caller) {
+            case BOTH -> true;
+            case SYSTEM -> state.system && binding == state.lifetime;
+            case PLAYER -> !state.system && (binding.player != null || state.registry.side() == Side.CLIENT);
+        };
+    }
 
     /** 客户端仅在构造跨端声明时使用未签名的 player 表，本地玩家句柄没有换绑操作。 */
     public boolean canRequestBindingChange() {

@@ -1,6 +1,7 @@
 package org.blackhuhu.commandsystem.database;
 
 import org.blackhuhu.commandsystem.api.database.SystemAccount;
+import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataHandle.Caller;
 import org.blackhuhu.commandsystem.api.database.cache.BakeService;
 import org.blackhuhu.commandsystem.api.database.handle.CrossSideHandle;
 import org.blackhuhu.commandsystem.api.database.handle.DataHandleProvider;
@@ -69,6 +70,10 @@ abstract sealed class AbstractDatabaseManager implements DatabaseRegistry, Syste
 
     @Override public final void registerHandle(String key, DataHandleProvider provider) {
         registry.registerHandle(key, provider);
+    }
+
+    @Override public final void registerHandle(String key, Caller caller, DataHandleProvider provider) {
+        registry.registerHandle(key, caller, provider);
     }
 
     @Override public final CompletionStage<DataStorage> get(String key) { return registry.get(key); }

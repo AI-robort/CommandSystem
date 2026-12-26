@@ -4,6 +4,8 @@
   "package": "org.blackhuhu.commandsystem.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "chunk.LevelChunkMixin",
+    "chunk.ServerChunkCacheMixin",
     "lua.LuaStateMixin",
     "lua.LuaThreadMixin",
     "lua.AccessMixin"

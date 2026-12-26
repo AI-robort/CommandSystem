@@ -1,0 +1,42 @@
+// gradle --offline --no-configuration-cache -I src/test/gradle/chunk-game-check.gradle runChunkServerCheck runChunkClientCheck
+// 每次使用独立测试目录。游戏内验证账号存档、真实区域票、客户端同步和撤权。
+allprojects {
+    afterEvaluate {
+        def output = layout.buildDirectory.dir("chunk-check/${System.currentTimeMillis()}").get().asFile
+        def fixture = sourceSets.create('chunkGameCheck') {
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.runtimeClasspath
+        }
+        neoForge.mods.named(project.mod_id) { sourceSet(fixture) }
+        ['Client', 'Server'].each { target ->
+            def isClient = target == 'Client'
+            def game = new File(output, target.toLowerCase(Locale.ROOT))
+            def report = new File(game, 'chunks.txt')
+            neoForge.runs.register("chunk${target}Check") {
+                if (isClient) client()
+                else type = 'gameTestServer'
+                sourceSet = fixture
+                gameDirectory = game
+                systemProperty 'commandsystem.chunkCheck', report.absolutePath
+                logLevel = org.slf4j.event.Level.INFO
+            }
+            tasks.named("runChunk${target}Check") {
+                timeout = java.time.Duration.ofMinutes(5)
+                doFirst {
+                    game.mkdirs()
+                    def defaults = new File(game, 'defaultconfigs')
+                    defaults.mkdirs()
+                    new File(defaults, 'commandsystem-server.toml').setText("worldAccountLimit = 2\n", 'UTF-8')
+                    if (isClient) new File(game, 'options.txt').setText('onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:3\nsimulationDistance:5\nmaxFps:60\n', 'UTF-8')
+                    else new File(game, 'server.properties').createNewFile()
+                    logger.lifecycle("Chunk check {}", report)
+                }
+                doLast {
+                    if (!report.isFile() || report.readLines('UTF-8').last() != 'PASS')
+                        throw new GradleException("Chunk check failed ${report}")
+                    logger.lifecycle("Chunk check passed {}", report)
+                }
+            }
+        }
+    }
+}

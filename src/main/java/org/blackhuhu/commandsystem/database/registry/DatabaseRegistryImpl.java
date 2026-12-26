@@ -2,6 +2,8 @@ package org.blackhuhu.commandsystem.database.registry;
 
 import org.blackhuhu.commandsystem.api.database.handle.CrossSideHandle;
 import org.blackhuhu.commandsystem.api.database.handle.DataHandleProvider;
+import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataHandle.Caller;
+import org.blackhuhu.commandsystem.database.table.AccountTable;
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.storage.DataStorage;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
@@ -68,7 +70,7 @@ public final class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseab
         this.remote = Objects.requireNonNull(remote);
         DatabaseRegistration.install(side,
                 (path, declaration) -> storages.put(path, new LazyStorage(declaration, new RegisteredChildren(this, path))),
-                (key, entry) -> putHandle(key, entry.provider(), entry.localOnly()));
+                (key, entry) -> putHandle(key, entry.provider(), entry.localOnly(), entry.caller()));
     }
 
     synchronized void publish(Side origin, BuildReaderImpl.Sources next) {
@@ -147,17 +149,23 @@ public final class DatabaseRegistryImpl implements DatabaseRegistry, AutoCloseab
     }
 
     @Override public synchronized void registerHandle(String key, DataHandleProvider provider) {
-        requireOpen();
-        if (key.isBlank()) throw new IllegalArgumentException("句柄注册键为空");
-        putHandle(key, Objects.requireNonNull(provider), false);
+        registerHandle(key, Caller.BOTH, provider);
     }
 
-    private void putHandle(String key, DataHandleProvider provider, boolean localOnly) {
+    @Override public synchronized void registerHandle(String key, Caller caller, DataHandleProvider provider) {
+        requireOpen();
+        if (key.isBlank()) throw new IllegalArgumentException("句柄注册键为空");
+        putHandle(key, Objects.requireNonNull(provider), false, Objects.requireNonNull(caller));
+    }
+
+    private void putHandle(String key, DataHandleProvider provider, boolean localOnly, Caller caller) {
         handleSnapshot = null;
         handles.put(key, new Handle((table, name, data) -> {
             requireOpen();
+            if (caller != Caller.BOTH && (!(table instanceof AccountTable selected) || !selected.allows(caller)))
+                return IssuedHandle.reject("FORBIDDEN");
             return provider.getHandle(table, name, data);
-        }, localOnly));
+        }, localOnly, caller));
     }
 
     @Override public synchronized void registerFactory(String key, Supplier<? extends DataStorage> factory) {

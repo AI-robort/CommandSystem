@@ -1,6 +1,8 @@
 package org.blackhuhu.commandsystem.register_list;
 
 import net.neoforged.neoforgespi.language.ModFileScanData;
+import net.neoforged.fml.loading.modscan.ModAnnotation;
+import org.blackhuhu.commandsystem.api.database.annotation.RegisterDataHandle.Caller;
 import org.blackhuhu.commandsystem.api.database.registry.DatabaseRegistry;
 import org.blackhuhu.commandsystem.api.database.table.DataTable;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
@@ -20,8 +22,9 @@ import java.util.Map;
 
 /** 单端句柄声明独立选版。只解析胜出类的静态签发入口，不持有账号、存储或已签发的桥。 */
 final class DataHandleRegister {
-    private final Map<String, Entry<Boolean>> handles = new LinkedHashMap<>();
-    private final VersionManager<String, Boolean> versions;
+    private record Access(boolean localOnly, Caller caller) {}
+    private final Map<String, Entry<Access>> handles = new LinkedHashMap<>();
+    private final VersionManager<String, Access> versions;
 
     DataHandleRegister(Side side) {
         versions = new VersionManager<>(side.directory() + "/database/handle", handles);
@@ -29,8 +32,10 @@ final class DataHandleRegister {
 
     void onScan(ModFileScanData.AnnotationData data, String modId, String version) {
         var spec = data.annotationData();
+        var caller = spec.get("caller") instanceof ModAnnotation.EnumHolder value
+                ? Caller.valueOf(value.value()) : Caller.BOTH;
         versions.register((String) spec.get("value"), new Entry<>(version, modId,
-                data.clazz().getClassName(), Boolean.TRUE.equals(spec.get("localOnly"))));
+                data.clazz().getClassName(), new Access(Boolean.TRUE.equals(spec.get("localOnly")), caller)));
     }
 
     Map<String, DatabaseRegistry.Handle> resolve(MemberScan scan) {
@@ -43,7 +48,7 @@ final class DataHandleRegister {
             DataTable.class, String.class, DataObject.class);
     private static final MethodType SHORT_HANDLE = HANDLE.dropParameterTypes(1, 2);
 
-    private static DatabaseRegistry.Handle resolveHandle(MemberScan scan, Entry<Boolean> entry) {
+    private static DatabaseRegistry.Handle resolveHandle(MemberScan scan, Entry<Access> entry) {
         var owner = DatabaseRegistration.load(entry.member());
         MethodHandle target = null;
         for (var method : scan.read(entry.member()).methods) {
@@ -69,6 +74,6 @@ final class DataHandleRegister {
             } catch (Throwable failure) {
                 throw new IllegalStateException("句柄调用失败 " + entry.member(), failure);
             }
-        }, entry.declaration());
+        }, entry.declaration().localOnly(), entry.declaration().caller());
     }
 }
