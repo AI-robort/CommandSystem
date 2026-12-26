@@ -34,6 +34,10 @@ allprojects {
                         new File(scripts, 'move.lua').setText('''
                             function lift() return command.exec("drone move 0 2 0 120") end
                             function fly() return command.exec("drone move 96 0 0 320") end
+                            function turn() return command.exec("drone rotate 15.5 -5") end
+                            function point() return command.exec("drone look -10 20") end
+                            function shortArc() return command.exec("drone look 10 90 750") end
+                            function pan() return command.exec("drone rotate -115 -25 300") end
                             function enter() return command.exec("drone enter") end
                             function exit() return command.exec("drone exit") end
                         '''.stripIndent(), 'UTF-8')

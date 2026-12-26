@@ -15,9 +15,9 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.backend.CommandFrame;
 import org.blackhuhu.commandsystem.api.subsystem.chunk.ChunkInfo;
-import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.subsystem.drone.DroneState;
 import org.blackhuhu.commandsystem.api.subsystem.drone.DroneView;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterBackend;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.backend.annotation.RegisterCommand.Caller;
@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Predicate;
 
 import static org.blackhuhu.commandsystem.backend.command.CommandResults.error;
 import static org.blackhuhu.commandsystem.backend.command.CommandResults.reject;
@@ -60,9 +61,12 @@ public final class DroneBackend implements DroneView {
         return current == null || !current.valid() ? Phase.OFF : current.phase;
     }
 
-    @Override public Optional<Vec3> position() {
-        return phase() == Phase.ACTIVE ? Optional.of(flight.reached) : Optional.empty();
+    @Override public Optional<Pose> pose() {
+        return phase() == Phase.ACTIVE ? Optional.of(flight.pose()) : Optional.empty();
     }
+
+    @Override public Optional<Vec3> position() { return pose().map(Pose::position); }
+
     @Override public boolean has(String key, Class<?> type, Class<?>... required) { return false; }
     @Override public boolean release(String key) { return false; }
 
@@ -94,8 +98,7 @@ public final class DroneBackend implements DroneView {
         return next.result();
     }
 
-    @RegisterCommand(template = MOVE, side = Side.CLIENT, caller = Caller.PLAYER)
-    private CompletionStage<DataObject> move(CommandFrame frame, DataObject args) {
+    private CompletionStage<DataObject> control(CommandFrame frame, Predicate<Flight> operation) {
         if (!player(frame, Minecraft.getInstance())) return reject("FORBIDDEN");
         var current = flight;
         if (current == null || current.phase != Phase.ACTIVE) return reject("NOT_ACTIVE");
@@ -103,13 +106,44 @@ public final class DroneBackend implements DroneView {
             current.abort("REAPPLY");
             return reject("REAPPLY");
         }
-        var delta = new Vec3(args.get("dx").orElseThrow().toJava(Double.class),
-                args.get("dy").orElseThrow().toJava(Double.class), args.get("dz").orElseThrow().toJava(Double.class));
-        var start = current.pending == null ? current.reached : current.pending;
-        if (!current.motion.move(current.world, start, delta, args.get("millis").orElseThrow().toJava(Long.class)))
-            return reject("INVALID_ARGUMENT");
+        if (!operation.test(current)) return reject("INVALID_ARGUMENT");
         return CompletableFuture.completedStage(new org.blackhuhu.commandsystem.util.data_object.DataObject(
                 Map.of("accepted", true, "id", current.id)));
+    }
+
+    @RegisterCommand(template = MOVE, side = Side.CLIENT, caller = Caller.PLAYER)
+    private CompletionStage<DataObject> move(CommandFrame frame, DataObject args) {
+        return control(frame, current -> {
+            var delta = new Vec3(args.get("dx").orElseThrow().toJava(Double.class),
+                    args.get("dy").orElseThrow().toJava(Double.class), args.get("dz").orElseThrow().toJava(Double.class));
+            var start = current.pending == null ? current.reached : current.pending;
+            return current.motion.move(current.world, start, delta, args.get("millis").orElseThrow().toJava(Long.class));
+        });
+    }
+
+    @RegisterCommand(template = ROTATE, side = Side.CLIENT, caller = Caller.PLAYER)
+    private CompletionStage<DataObject> rotate(CommandFrame frame, DataObject args) {
+        return control(frame, current -> current.turn(true, args, 0));
+    }
+
+    @RegisterCommand(template = ROTATE + " <millis:long>", side = Side.CLIENT, caller = Caller.PLAYER)
+    private CompletionStage<DataObject> rotateOverTime(CommandFrame frame, DataObject args) {
+        return timedTurn(frame, args, true);
+    }
+
+    @RegisterCommand(template = LOOK, side = Side.CLIENT, caller = Caller.PLAYER)
+    private CompletionStage<DataObject> look(CommandFrame frame, DataObject args) {
+        return control(frame, current -> current.turn(false, args, 0));
+    }
+
+    @RegisterCommand(template = LOOK + " <millis:long>", side = Side.CLIENT, caller = Caller.PLAYER)
+    private CompletionStage<DataObject> lookOverTime(CommandFrame frame, DataObject args) {
+        return timedTurn(frame, args, false);
+    }
+
+    private CompletionStage<DataObject> timedTurn(CommandFrame frame, DataObject args, boolean relative) {
+        long millis = args.get("millis").orElseThrow().toJava(Long.class);
+        return control(frame, current -> millis > 0 && current.turn(relative, args, millis));
     }
 
     @RegisterCommand(template = EXIT, side = Side.CLIENT, caller = Caller.PLAYER)
@@ -169,6 +203,7 @@ public final class DroneBackend implements DroneView {
         final CompletableFuture<DataObject> exited = new CompletableFuture<>();
         final CompletableFuture<DroneState> loading = DroneStorage.position().toCompletableFuture();
         final DroneMotion motion = new DroneMotion();
+        final DroneRotation rotation = new DroneRotation();
         DroneState memory;
         Vec3 reached, pending;
         Phase phase = Phase.PREPARING;
@@ -189,11 +224,23 @@ public final class DroneBackend implements DroneView {
             return entered.thenApply(DataObject::copy);
         }
 
+        Pose pose() { return rotation.pose(reached); }
+
+        boolean turn(boolean relative, DataObject args, long millis) {
+            double yaw = args.get("yaw").orElseThrow().toJava(Double.class);
+            double pitch = args.get("pitch").orElseThrow().toJava(Double.class);
+            if (!rotation.turn(relative, yaw, pitch, millis, System.nanoTime())) return false;
+            if (millis == 0) memory.publish(player, generation, pose());
+            return true;
+        }
+
         DataObject snapshot() {
             var area = DroneMotion.chunk(reached);
+            var current = pose();
             return new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of(
                     "active", true, "id", id, "dimension", world.dimension().location().toString(),
-                    "chunkX", (long) area.x, "chunkZ", (long) area.z, "x", reached.x, "y", reached.y, "z", reached.z));
+                    "chunkX", (long) area.x, "chunkZ", (long) area.z, "x", reached.x, "y", reached.y, "z", reached.z,
+                    "yaw", current.yaw(), "pitch", current.pitch()));
         }
 
         boolean valid() {
@@ -222,7 +269,9 @@ public final class DroneBackend implements DroneView {
                 if (!loading.isDone()) return;
                 if (loading.isCompletedExceptionally()) { finish("LOAD_FAILED"); return; }
                 memory = loading.getNow(null);
-                pending = memory.last(player, generation).orElse(null);
+                var saved = memory.lastPose(player, generation);
+                saved.ifPresent(rotation::restore);
+                pending = saved.map(Pose::position).orElse(null);
                 var action = pending == null ? Action.OPEN : Action.RESUME;
                 if (pending == null) pending = player.getEyePosition();
                 if (!send(action)) finish("DISCONNECTED");
@@ -232,6 +281,9 @@ public final class DroneBackend implements DroneView {
                 finish("DISCONNECTED");
                 return;
             }
+            // 区块未就绪只冻结平移。旋转围绕当前眼位推进，不触发 FOCUS 或重置平移计时。
+            if (phase == Phase.ACTIVE && rotation.advance(System.nanoTime()))
+                memory.publish(player, generation, pose());
             if (pending == null) {
                 Vec3 next = motion.next(reached);
                 if (next == null) return;
@@ -269,7 +321,7 @@ public final class DroneBackend implements DroneView {
         void arrive(Vec3 position) {
             reached = position;
             motion.arrived(reached);
-            memory.arrive(player, generation, reached);
+            memory.publish(player, generation, pose());
         }
 
         /** 服务端已发出仍可能早于客户端装入。九格全部通过本地只读句柄后才结束准备。 */
