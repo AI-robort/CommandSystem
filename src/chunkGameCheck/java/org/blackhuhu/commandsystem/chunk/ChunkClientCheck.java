@@ -32,6 +32,7 @@ import static org.blackhuhu.commandsystem.chunk.ChunkChecks.*;
 @EventBusSubscriber(modid = Commandsystem.MODID, value = Dist.CLIENT)
 public final class ChunkClientCheck {
     private static final String WORLD = "ChunkRequests";
+    private static final boolean LANDSCAPE = Boolean.getBoolean("commandsystem.droneLandscape");
     private static final long START = System.nanoTime();
     private static boolean opening, leaving, finished;
     private static int round;
@@ -54,7 +55,7 @@ public final class ChunkClientCheck {
                 if (!work.isDone()) return;
                 work.join();
                 work = null;
-                if (++round == 3) {
+                if (LANDSCAPE || ++round == 3) {
                     finished = true;
                     log("PASS");
                     mc.stop();
@@ -75,7 +76,8 @@ public final class ChunkClientCheck {
                 var settings = new LevelSettings(WORLD, GameType.CREATIVE, false, Difficulty.PEACEFUL,
                         true, rules, WorldDataConfiguration.DEFAULT);
                 mc.createWorldOpenFlows().createFreshLevel(WORLD, settings, new WorldOptions(100, false, false),
-                        registries -> registries.registryOrThrow(Registries.WORLD_PRESET).getHolderOrThrow(WorldPresets.FLAT)
+                        registries -> registries.registryOrThrow(Registries.WORLD_PRESET).getHolderOrThrow(
+                                LANDSCAPE ? WorldPresets.NORMAL : WorldPresets.FLAT)
                                 .value().createWorldDimensions(), mc.screen);
             } else if (mc.level != null && mc.player != null && mc.screen == null && mc.getSingleplayerServer() != null) {
                 if (remote("terrain").getBridges().isEmpty()) return;
@@ -100,6 +102,11 @@ public final class ChunkClientCheck {
     }
 
     private static void run(MinecraftServer server, UUID player) {
+        if (LANDSCAPE) {
+            select(remote("control_pack"));
+            new DroneScenario(player).landscape(server);
+            return;
+        }
         if (round == 0) {
             check(read(remote("terrain")).values().isEmpty(), "guest read");
             var drone = new DroneScenario(player);
@@ -150,14 +157,21 @@ public final class ChunkClientCheck {
             var last = new org.blackhuhu.commandsystem.util.data_object.DataObject(
                     java.util.Map.of("dimension", DIM, "x", 115L, "z", -80L));
             until("last of 12", () -> flag(ok(waitFor(same.get("read", last))), "loaded"));
-            check(release(player, "group"), "batch release");
+            var empty = ok(command(request(player, "group", "FULL", true, true, true)
+                    .replace(CELL + "," + CELL, "")));
+            check(flag(empty, "active") && number(empty, "version") == 2, "empty batch lost source");
             until("other recipient retained", () -> size(visible(same), "chunks") == 1
                     && waitFor(same.get("read", last)).values().isEmpty() && flag(ok(read(same)), "loaded"));
-            log("12 cross-view chunks in batches with overlapping sources and precise revocation");
+            log("12 cross-view chunks cleared, active empty source retained alongside other owners");
         } else if (round == 1) {
             var bound = local();
             until("persistent ticket before first status", () -> inWorld(server));
             until("restored stream", () -> flag(ok(read(bound)), "loaded"));
+            var empty = status(player, "group");
+            check(flag(empty, "active") && number(empty, "version") == 2 && size(empty, "chunks") == 0
+                    && size(empty, "ready") == 0 && size(empty, "sent") == 0, "empty source lost on restart");
+            check(release(player, "group") && !flag(status(player, "group"), "active"), "empty batch release");
+            log("World reopen restored active empty source with version 2, explicit release removed it");
             var drone = new DroneScenario(player);
             drone.reopened(server);
             until("drone releases only its own area", () -> size(visible(bound), "chunks") == 1);

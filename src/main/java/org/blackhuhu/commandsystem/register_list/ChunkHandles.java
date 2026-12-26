@@ -7,7 +7,7 @@ import org.blackhuhu.commandsystem.api.subsystem.chunk.ChunkRequest;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
-import org.blackhuhu.commandsystem.backend.chunk.ChunkCommands.Grant;
+import org.blackhuhu.commandsystem.subsystem.chunk.ChunkCommands.Grant;
 import org.blackhuhu.commandsystem.database.chunk.TerrainStorage;
 import org.blackhuhu.commandsystem.util.Side;
 

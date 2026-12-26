@@ -21,7 +21,7 @@ public interface DroneView extends BackendMethod {
     /** 客户端已到达的姿态。偏航按 [0, 360) 表示，正俯角朝下，范围为 20° 到 90°。 */
     record Pose(Vec3 position, double yaw, double pitch) {
         public static final double INITIAL_YAW = 180;
-        public static final double INITIAL_PITCH = 65;
+        public static final double INITIAL_PITCH = 25;
         public static final double MIN_PITCH = 20;
         public static final double MAX_PITCH = 90;
     }
@@ -33,6 +33,6 @@ public interface DroneView extends BackendMethod {
     /** 位置与朝向取自同一时刻。只在激活期间可用。 */
     Optional<Pose> pose();
 
-    /** 当前实际到达的位置。未激活时为空，等待新区块期间保留上次有效位置。 */
+    /** 当前实际到达的位置。未激活时为空，飞行中的区块同步不阻塞位置推进。 */
     Optional<Vec3> position();
 }

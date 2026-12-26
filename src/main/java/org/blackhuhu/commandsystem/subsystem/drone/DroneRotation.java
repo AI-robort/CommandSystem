@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.backend.drone;
+package org.blackhuhu.commandsystem.subsystem.drone;
 
 import net.minecraft.world.phys.Vec3;
 import org.blackhuhu.commandsystem.api.subsystem.drone.DroneView.Pose;

@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.backend.drone;
+package org.blackhuhu.commandsystem.subsystem.drone;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -11,6 +11,9 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
+import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
+import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.blackhuhu.commandsystem.Commandsystem;
 import org.blackhuhu.commandsystem.api.backend.CommandFrame;
@@ -25,8 +28,12 @@ import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIden
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.DataHandle;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.util.version.Version;
 import org.blackhuhu.commandsystem.database.ClientManager;
+import org.blackhuhu.commandsystem.database.chunk.TerrainFrame;
 import org.blackhuhu.commandsystem.database.drone.DroneStorage;
+import org.blackhuhu.commandsystem.dashboard.drone.DroneCamera;
+import org.blackhuhu.commandsystem.dashboard.drone.DroneScreen;
 import org.blackhuhu.commandsystem.event.data_base.DatabaseConnections;
+import org.blackhuhu.commandsystem.register_list.DroneKeyRegister;
 import org.blackhuhu.commandsystem.register_list.DronePayloadRegister.Action;
 import org.blackhuhu.commandsystem.register_list.DronePayloadRegister.Intent;
 import org.blackhuhu.commandsystem.register_list.DronePayloadRegister.Reply;
@@ -43,7 +50,7 @@ import java.util.function.Predicate;
 import static org.blackhuhu.commandsystem.backend.command.CommandResults.error;
 import static org.blackhuhu.commandsystem.backend.command.CommandResults.reject;
 
-/** 本端玩家的一次观察。只建立区块和会话，暂不接管相机或打开界面。 */
+/** 本端玩家的一次观察。两端的中心区域就绪后才接管相机并打开透明操作屏。 */
 @ApiStatus.Internal
 @Version("1.0")
 @RegisterBackend(key = DroneView.KEY, side = Side.CLIENT)
@@ -116,8 +123,7 @@ public final class DroneBackend implements DroneView {
         return control(frame, current -> {
             var delta = new Vec3(args.get("dx").orElseThrow().toJava(Double.class),
                     args.get("dy").orElseThrow().toJava(Double.class), args.get("dz").orElseThrow().toJava(Double.class));
-            var start = current.pending == null ? current.reached : current.pending;
-            return current.motion.move(current.world, start, delta, args.get("millis").orElseThrow().toJava(Long.class));
+            return current.motion.move(current.world, current.reached, delta, args.get("millis").orElseThrow().toJava(Long.class));
         });
     }
 
@@ -154,6 +160,7 @@ public final class DroneBackend implements DroneView {
         if (current.phase != Phase.CLOSING) {
             current.phase = Phase.CLOSING;
             current.age = 0;
+            current.closeCamera();
             current.entered.complete(error("CANCELLED"));
             if (current.memory == null) current.finish("CLOSED");
             else if (!current.send(Action.CLOSE)) current.finish("DISCONNECTED");
@@ -167,12 +174,38 @@ public final class DroneBackend implements DroneView {
 
     @SubscribeEvent
     private static void tick(ClientTickEvent.Post event) {
+        if (DroneKeyRegister.clicked(Minecraft.getInstance())) DroneScreen.command(attached == null ? ENTER : EXIT);
         var owner = attached;
-        if (owner != null && owner.flight != null) owner.flight.tick();
+        if (owner == null || owner.flight == null) return;
+        var current = owner.flight;
+        current.tick();
+        if (current.camera != null && current.phase == Phase.ACTIVE) {
+            var frame = current.capture(current.reached);
+            if (!current.camera.update(current.pose(), frame)) current.abort("CAMERA_LOST");
+            else if (current.phase == Phase.ACTIVE) {
+                current.syncView();
+                if (current.camera != null) current.camera.drive(current.pose(), current.motion.idle());
+            }
+        }
+    }
+
+    @SubscribeEvent
+    private static void beforeRender(RenderFrameEvent.Pre event) {
+        // 换绑和世界切换可能发生在两个游戏刻之间。不能再绘制上一绑定的区块。
+        var current = attached == null ? null : attached.flight;
+        if (current != null && current.camera != null && (!current.valid() || DroneCamera.active() != current.camera))
+            current.abort("REAPPLY");
+    }
+
+    @SubscribeEvent
+    private static void hideCrosshair(RenderGuiLayerEvent.Pre event) {
+        if (event.getName().equals(VanillaGuiLayers.CROSSHAIR) && DroneCamera.active() != null)
+            event.setCanceled(true);
     }
 
     @SubscribeEvent
     private static void logout(ClientPlayerNetworkEvent.LoggingOut event) {
+        DroneKeyRegister.release();
         var old = attached == null ? null : attached.flight;
         if (old != null && (event.getConnection() == null || event.getConnection() == old.connection))
             old.finish("DISCONNECTED");
@@ -184,11 +217,8 @@ public final class DroneBackend implements DroneView {
                 || reply.generation() != current.generation) return;
         if (!current.valid()) current.abort("REAPPLY");
         else if (!reply.code().equals("READY")) current.finish(reply.code());
-        else if (current.phase != Phase.CLOSING && current.pending != null
-                && current.step == reply.step() && current.ready == null) {
+        else if (current.phase == Phase.PREPARING && current.step == reply.step()) {
             if (!reply.dimension().equals(current.world.dimension().location())) current.abort("REAPPLY");
-            else if (current.step != 0 && !DroneMotion.chunk(current.pending).equals(reply.center()))
-                current.abort("INVALID_RESULT");
             else current.ready = reply;
         }
     }
@@ -202,14 +232,17 @@ public final class DroneBackend implements DroneView {
         final CompletableFuture<DataObject> entered = new CompletableFuture<>();
         final CompletableFuture<DataObject> exited = new CompletableFuture<>();
         final CompletableFuture<DroneState> loading = DroneStorage.position().toCompletableFuture();
+        final CompletableFuture<TerrainFrame.Source> source = TerrainFrame.open().toCompletableFuture();
         final DroneMotion motion = new DroneMotion();
         final DroneRotation rotation = new DroneRotation();
         DroneState memory;
-        Vec3 reached, pending;
+        Vec3 reached, launch;
+        ChunkPos submittedCenter;
         Phase phase = Phase.PREPARING;
         int age, step;
         Reply ready;
         DataHandle terrain;
+        DroneCamera camera;
         CompletableFuture<Boolean> check;
 
         Flight(LocalPlayer player, Connection connection, long generation) {
@@ -249,9 +282,7 @@ public final class DroneBackend implements DroneView {
                     && DatabaseConnections.Client.generation(connection) == generation;
         }
 
-        boolean send(Action action) {
-            return send(action, 0, 0);
-        }
+        boolean send(Action action) { return send(action, 0, 0); }
 
         boolean send(Action action, int dx, int dz) {
             var listener = Minecraft.getInstance().getConnection();
@@ -263,7 +294,7 @@ public final class DroneBackend implements DroneView {
 
         void tick() {
             if (!valid()) { abort("REAPPLY"); return; }
-            if (++age >= TIMEOUT && (phase != Phase.ACTIVE || pending != null)) { abort("TIMEOUT"); return; }
+            if (++age >= TIMEOUT && phase != Phase.ACTIVE) { abort("TIMEOUT"); return; }
             if (phase == Phase.CLOSING) return;
             if (memory == null) {
                 if (!loading.isDone()) return;
@@ -271,9 +302,8 @@ public final class DroneBackend implements DroneView {
                 memory = loading.getNow(null);
                 var saved = memory.lastPose(player, generation);
                 saved.ifPresent(rotation::restore);
-                pending = saved.map(Pose::position).orElse(null);
-                var action = pending == null ? Action.OPEN : Action.RESUME;
-                if (pending == null) pending = player.getEyePosition();
+                launch = saved.map(Pose::position).orElseGet(() -> DroneArea.initial(player));
+                var action = saved.isPresent() ? Action.RESUME : Action.OPEN;
                 if (!send(action)) finish("DISCONNECTED");
                 return;
             }
@@ -281,21 +311,8 @@ public final class DroneBackend implements DroneView {
                 finish("DISCONNECTED");
                 return;
             }
-            // 区块未就绪只冻结平移。旋转围绕当前眼位推进，不触发 FOCUS 或重置平移计时。
-            if (phase == Phase.ACTIVE && rotation.advance(System.nanoTime()))
-                memory.publish(player, generation, pose());
-            if (pending == null) {
-                Vec3 next = motion.next(reached);
-                if (next == null) return;
-                ChunkPos from = DroneMotion.chunk(reached), to = DroneMotion.chunk(next);
-                if (from.equals(to)) {
-                    arrive(next);
-                    return;
-                }
-                pending = next;
-                step++;
-                age = 0;
-                if (!send(Action.FOCUS, to.x - from.x, to.z - from.z)) finish("DISCONNECTED");
+            if (phase == Phase.ACTIVE) {
+                advance();
                 return;
             }
             if (ready == null) return;
@@ -303,19 +320,42 @@ public final class DroneBackend implements DroneView {
             if (!check.isDone()) return;
             if (check.isCompletedExceptionally()) { abort("TERRAIN_UNAVAILABLE"); return; }
             if (!check.getNow(false)) { check = null; return; }
-            if (!DroneMotion.chunk(pending).equals(ready.center())) {
+            if (!DroneMotion.chunk(launch).equals(ready.center())) {
                 // 首次进入期间玩家可能走过区块边界。只接受服务端已确认的本体位置。
-                pending = player.getEyePosition();
-                if (!DroneMotion.chunk(pending).equals(ready.center())) { abort("PLAYER_MOVED"); return; }
+                launch = DroneArea.initial(player);
+                if (!DroneMotion.chunk(launch).equals(ready.center())) { abort("PLAYER_MOVED"); return; }
             }
+            var game = Minecraft.getInstance();
+            if (game.screen != null || game.getOverlay() != null || !source.isDone()) return;
+            if (source.isCompletedExceptionally()) { abort("TERRAIN_UNAVAILABLE"); return; }
+            var frame = capture(launch);
+            if (frame == null) { abort("REAPPLY"); return; }
+            camera = new DroneCamera(game.level, rotation.pose(launch), frame);
+            if (!camera.open()) { abort("CAMERA_UNAVAILABLE"); return; }
             if (!send(Action.ARRIVED)) { finish("DISCONNECTED"); return; }
-            arrive(pending);
-            pending = null;
+            submittedCenter = ready.center();
+            arrive(launch);
+            launch = null;
             ready = null;
             check = null;
             age = 0;
             phase = Phase.ACTIVE;
             if (!entered.isDone()) entered.complete(snapshot());
+        }
+
+        /** 只在越过区块边界时发送相邻步进，转向、升降和网格完成都不触发订阅。 */
+        void advance() {
+            if (rotation.advance(System.nanoTime())) memory.publish(player, generation, pose());
+            var next = motion.next(reached);
+            if (next != null) arrive(next);
+        }
+
+        void syncView() {
+            var to = DroneMotion.chunk(reached);
+            if (to.equals(submittedCenter)) return;
+            step++;
+            if (!send(Action.FOCUS, to.x - submittedCenter.x, to.z - submittedCenter.z)) finish("DISCONNECTED");
+            submittedCenter = to;
         }
 
         void arrive(Vec3 position) {
@@ -324,11 +364,22 @@ public final class DroneBackend implements DroneView {
             memory.publish(player, generation, pose());
         }
 
-        /** 服务端已发出仍可能早于客户端装入。九格全部通过本地只读句柄后才结束准备。 */
+        TerrainFrame capture(Vec3 position) {
+            return source.getNow(null).capture(world, DroneMotion.chunk(position), Minecraft.getInstance().options.getEffectiveRenderDistance());
+        }
+
+        void closeCamera() {
+            if (camera == null) return;
+            camera.close();
+            camera = null;
+        }
+
+        /** 首次进入核对实际收块。原版已有的列直接复用，缺少的列检查账号获准的只读句柄。 */
         CompletableFuture<Boolean> localChunks() {
             if (terrain == null) terrain = ClientManager.getInstance().call(ChunkInfo.HANDLE, null);
             var reads = new ArrayList<CompletableFuture<DataObject>>(9);
             for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+                if (world.getChunkSource().getChunkNow(ready.center().x + dx, ready.center().z + dz) != null) continue;
                 var query = new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of(
                         "dimension", ready.dimension().toString(), "x", (long) ready.center().x + dx,
                         "z", (long) ready.center().z + dz));
@@ -349,6 +400,7 @@ public final class DroneBackend implements DroneView {
             if (flight != this) return;
             flight = null;
             if (attached == DroneBackend.this) attached = null;
+            closeCamera();
             boolean closed = reason.equals("CLOSED");
             if (!entered.isDone()) entered.complete(error(closed ? "CANCELLED" : reason));
             if (phase == Phase.CLOSING) exited.complete(closed ? off() : error(reason));

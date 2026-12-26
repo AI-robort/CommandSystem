@@ -1,4 +1,5 @@
 // gradle --offline --no-configuration-cache -I src/test/gradle/chunk-game-check.gradle runChunkServerCheck runChunkClientCheck
+// 客户端加 -PdroneLandscape=true 可在普通世界检查远处地形和持续转向。再加 -PdroneFullRange=true 使用 12 区块视距和 120 帧上限。
 // 每次使用独立测试目录。游戏内验证账号存档、真实区域票、客户端同步和撤权。
 allprojects {
     afterEvaluate {
@@ -10,6 +11,8 @@ allprojects {
         neoForge.mods.named(project.mod_id) { sourceSet(fixture) }
         ['Client', 'Server'].each { target ->
             def isClient = target == 'Client'
+            def landscape = isClient && project.findProperty('droneLandscape') == 'true'
+            def fullRange = landscape && project.findProperty('droneFullRange') == 'true'
             def game = new File(output, target.toLowerCase(Locale.ROOT))
             def report = new File(game, 'chunks.txt')
             neoForge.runs.register("chunk${target}Check") {
@@ -18,6 +21,7 @@ allprojects {
                 sourceSet = fixture
                 gameDirectory = game
                 systemProperty 'commandsystem.chunkCheck', report.absolutePath
+                systemProperty 'commandsystem.droneLandscape', landscape.toString()
                 logLevel = org.slf4j.event.Level.INFO
             }
             tasks.named("runChunk${target}Check") {
@@ -28,12 +32,13 @@ allprojects {
                     defaults.mkdirs()
                     new File(defaults, 'commandsystem-server.toml').setText("worldAccountLimit = 2\n", 'UTF-8')
                     if (isClient) {
-                        new File(game, 'options.txt').setText('onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:3\nsimulationDistance:5\nmaxFps:60\n', 'UTF-8')
+                        def distance = fullRange ? 12 : (landscape ? 6 : 3)
+                        new File(game, 'options.txt').setText("onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:${distance}\nsimulationDistance:${fullRange ? 12 : 5}\nmaxFps:${fullRange ? 120 : 60}\n", 'UTF-8')
                         def scripts = new File(game, 'config/command_system/drone-check')
                         scripts.mkdirs()
                         new File(scripts, 'move.lua').setText('''
                             function lift() return command.exec("drone move 0 2 0 120") end
-                            function fly() return command.exec("drone move 96 0 0 320") end
+                            function fly() return command.exec("drone move 160 0 0 500") end
                             function turn() return command.exec("drone rotate 15.5 -5") end
                             function point() return command.exec("drone look -10 20") end
                             function shortArc() return command.exec("drone look 10 90 750") end

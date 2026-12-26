@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.backend.chunk;
+package org.blackhuhu.commandsystem.subsystem.chunk;
 
 import org.blackhuhu.commandsystem.api.backend.CommandFrame;
 import org.blackhuhu.commandsystem.api.subsystem.chunk.ChunkInfo;

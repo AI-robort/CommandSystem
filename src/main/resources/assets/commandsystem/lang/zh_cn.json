@@ -1,5 +1,9 @@
 {
   "key.categories.commandsystem": "指令系统",
+  "key.commandsystem.drone": "切换无人机视角",
+  "screen.commandsystem.drone": "无人机指挥视角",
+  "screen.commandsystem.drone.choose": "请先在控制包选择器中确认选包",
+  "screen.commandsystem.drone.failed": "无人机无法进入（%s）",
   "key.commandsystem.html_preview": "打开控制包选择器",
   "screen.commandsystem.html_preview": "控制包选择",
   "screen.commandsystem.html.invalid": "HTML 页面加载失败，请检查页面和样式文件",

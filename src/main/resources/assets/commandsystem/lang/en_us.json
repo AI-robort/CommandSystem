@@ -1,5 +1,9 @@
 {
   "key.categories.commandsystem": "Command System",
+  "key.commandsystem.drone": "Toggle drone view",
+  "screen.commandsystem.drone": "Drone view",
+  "screen.commandsystem.drone.choose": "Select a control pack before entering drone view",
+  "screen.commandsystem.drone.failed": "Cannot enter drone view (%s)",
   "key.commandsystem.html_preview": "Open control pack selector",
   "screen.commandsystem.html_preview": "Control packs",
   "screen.commandsystem.html.invalid": "Could not load the HTML page. Check its template and stylesheet.",

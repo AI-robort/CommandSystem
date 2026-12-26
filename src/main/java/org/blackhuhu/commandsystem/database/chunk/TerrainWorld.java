@@ -149,6 +149,11 @@ public final class TerrainWorld {
 
     /** getChunkNow 从不创建票据。也能补登记首次使用前已加载的区块和客户端缓存替换。 */
     ChunkInfo find(ChunkPos pos) {
+        return find(pos, true);
+    }
+
+    /** 渲染可复用本体已有的区块。只有账号仍可见时才能取额外同步的副本。 */
+    ChunkInfo find(ChunkPos pos, boolean allowRemote) {
         var actual = world.getChunkSource().getChunkNow(pos.x, pos.z);
         var known = loaded.get(pos);
         if (actual != null && actual.getPos().equals(pos) && actual.getFullStatus() != FullChunkStatus.INACCESSIBLE) {
@@ -166,7 +171,7 @@ public final class TerrainWorld {
             return new View(actual, status, known.revision);
         }
         if (known != null && (world.isClientSide || known.get() == null)) loaded.remove(pos);
-        var extra = remote.get(pos);
+        var extra = allowRemote ? remote.get(pos) : null;
         return extra == null ? null : extra.view;
     }
 
@@ -201,4 +206,10 @@ public final class TerrainWorld {
 
     void forget(ChunkPos pos) { remote.remove(pos); }
     void clearRemote() { remote.clear(); }
+
+    /** 原版视距内沿用世界光照。只给同一个远处区块副本配套的光照，不能串用旧包。 */
+    ClientboundLightUpdatePacketData remoteLight(LevelChunk chunk) {
+        var entry = remote.get(chunk.getPos());
+        return entry != null && entry.view.chunk() == chunk ? entry.light : null;
+    }
 }

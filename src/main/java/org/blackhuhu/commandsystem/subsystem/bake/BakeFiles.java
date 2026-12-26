@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.backend.bake;
+package org.blackhuhu.commandsystem.subsystem.bake;
 
 import com.google.common.hash.HashCode;
 import com.google.common.hash.Hashing;

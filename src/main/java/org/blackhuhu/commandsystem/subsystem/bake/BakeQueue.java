@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.backend.bake;
+package org.blackhuhu.commandsystem.subsystem.bake;
 
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.fml.util.thread.SidedThreadGroups;

@@ -4,6 +4,7 @@
   "package": "org.blackhuhu.commandsystem.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "chunk.ChunkMapMixin",
     "chunk.LevelChunkMixin",
     "chunk.ServerChunkCacheMixin",
     "lua.LuaStateMixin",
@@ -11,6 +12,12 @@
     "lua.AccessMixin"
   ],
   "client": [
+    "drone.CameraMixin",
+    "drone.GameRendererMixin",
+    "drone.LevelRendererMixin",
+    "drone.RenderRegionCacheMixin",
+    "drone.RenderChunkRegionMixin",
+    "drone.RenderSectionMixin"
   ],
   "injectors": {
     "defaultRequire": 1

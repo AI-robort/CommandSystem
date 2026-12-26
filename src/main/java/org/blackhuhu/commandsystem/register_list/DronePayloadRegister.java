@@ -10,8 +10,8 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import org.blackhuhu.commandsystem.Commandsystem;
-import org.blackhuhu.commandsystem.backend.drone.DroneBackend;
 import org.blackhuhu.commandsystem.event.backend.DroneServerEvents;
+import org.blackhuhu.commandsystem.subsystem.drone.DroneBackend;
 import org.jetbrains.annotations.ApiStatus;
 
 /** 仅传观察意图和应答。真实身份由收包连接提供，区块坐标只允许从服务端下发。 */
@@ -22,7 +22,8 @@ public final class DronePayloadRegister {
 
     public enum Action { OPEN, RESUME, FOCUS, ARRIVED, KEEP, CLOSE }
 
-    public record Intent(long generation, long id, int step, Action action, int dx, int dz) implements CustomPacketPayload {
+    public record Intent(long generation, long id, int step, Action action, int dx, int dz)
+            implements CustomPacketPayload {
         private static final Type<Intent> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(Commandsystem.MODID, "drone_intent"));
         private static final StreamCodec<FriendlyByteBuf, Intent> CODEC = StreamCodec.of(
                 (buf, msg) -> buf.writeVarLong(msg.generation).writeVarLong(msg.id).writeVarInt(msg.step)
@@ -45,7 +46,7 @@ public final class DronePayloadRegister {
 
     @SubscribeEvent
     private static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("1");
+        var registrar = event.registrar("3");
         registrar.playToServer(Intent.TYPE, Intent.CODEC, (message, context) -> {
             if (context.player() instanceof ServerPlayer player)
                 DroneServerEvents.receive(player, context.connection(), message);

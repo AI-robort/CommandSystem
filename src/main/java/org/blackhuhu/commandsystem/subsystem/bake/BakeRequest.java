@@ -1,4 +1,4 @@
-package org.blackhuhu.commandsystem.backend.bake;
+package org.blackhuhu.commandsystem.subsystem.bake;
 
 import com.google.gson.JsonObject;
 import org.blackhuhu.commandsystem.api.database.cache.BakeBackend;

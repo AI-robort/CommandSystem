@@ -224,7 +224,7 @@ private CompletionStage<DataObject> summary(DataTable table, DataObject input, D
 
 ## 烘焙成品目录
 
-数据库登记通用生成函数。启动事件与 `getBake().bake()` 通过无参系统指令 `bake` 发起全表检查。文件通知和动态提交通过定向指令 `bake {file}` 交给[烘焙后端](../backend/bake/BakeBackendImpl.java)。`submit` 与 `submitAsync` 接收普通函数和结果函数。成品只允许直接放在 `config/command_system/cache/` 或本端一级目录 `client/`、`server/`。登录、切号和账号创建不触发全表检查。控制包文件的读取和传输不写入烘焙目录。
+数据库登记通用生成函数。启动事件与 `getBake().bake()` 通过无参系统指令 `bake` 发起全表检查。文件通知和动态提交通过定向指令 `bake {file}` 交给[烘焙后端](../subsystem/bake/BakeBackendImpl.java)。`submit` 与 `submitAsync` 接收普通函数和结果函数。成品只允许直接放在 `config/command_system/cache/` 或本端一级目录 `client/`、`server/`。登录、切号和账号创建不触发全表检查。控制包文件的读取和传输不写入烘焙目录。
 
 底层 `BakeFunction.bake(BakePort)` 保持 `void`，不要给这个接口方法加 `@Bake`。需要自定义来源和业务校验时，继续使用 `getSources()`、`isValid()` 或 `watchBake`。同一个存储也可以另用独立的方法名声明返回数据的 `@Bake` 方法。
 

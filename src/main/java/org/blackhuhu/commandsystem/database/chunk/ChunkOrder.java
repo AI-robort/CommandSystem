@@ -65,7 +65,7 @@ record ChunkOrder(String key, ResourceLocation dimension, Set<ChunkPos> chunks, 
             if (point.values().size() != 2) throw new IllegalArgumentException("需要 x、z 坐标");
             points.add(pos(point));
         }
-        if (points.isEmpty()) throw new IllegalArgumentException("需要非空区块列表");
+        // 空集合保留来源和版本，撤回其区块占用。只有 release 才删除来源。
         boolean sync = flag(data, "sync");
         if (sync && player == null) throw new IllegalArgumentException("同步必须指定接收玩家");
         return new ChunkOrder(key(key), dimension(data), Collections.unmodifiableSet(points), flag(data, "force"),

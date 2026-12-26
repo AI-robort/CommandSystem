@@ -1,13 +1,15 @@
-package org.blackhuhu.commandsystem.backend.drone;
+package org.blackhuhu.commandsystem.subsystem.drone;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.network.Connection;
+import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.DataObject;
+import org.blackhuhu.commandsystem.api.zzz_read_only_interface.data.ValueContainer;
 import org.blackhuhu.commandsystem.api.zzz_read_only_interface.database.CallIdentity;
 import org.blackhuhu.commandsystem.backend.ServerBackend;
 import org.blackhuhu.commandsystem.database.ServerAccountManager;
@@ -27,7 +29,7 @@ import java.util.function.Consumer;
 /** 一名玩家的一次观察。服务端主线程核验来源，所有区块管理都走现有系统指令。 */
 @ApiStatus.Internal
 public final class DroneObservation {
-    private enum Stage { NEW, SELECTING, FOCUS, REQUESTING, CHECKING, ACTIVE, RELEASING }
+    private enum Stage { NEW, SELECTING, REQUESTING, CHECKING, ACTIVE, RELEASING }
     private static final CallIdentity.SystemIdentity SYSTEM = new CallIdentity.SystemIdentity() {};
     private static final System.Logger LOG = System.getLogger(DroneObservation.class.getName());
 
@@ -41,6 +43,8 @@ public final class DroneObservation {
     private final Consumer<ChunkPos> arrived;
     private UUID account;
     private ChunkPos center;
+    private ChunkTrackingView body, window;
+    private ChunkPos submittedCenter;
     private Stage stage = Stage.NEW;
     private CompletableFuture<DataObject> work;
     private int age, silent, retry, step;
@@ -76,10 +80,15 @@ public final class DroneObservation {
             if (stage != Stage.ACTIVE || !confirmed || intent.step() != step + 1) return;
             int dx = intent.dx(), dz = intent.dz();
             if (Math.abs(dx) > 1 || Math.abs(dz) > 1 || dx == 0 && dz == 0) return;
-            center = new ChunkPos(center.x + dx, center.z + dz);
+            var next = new ChunkPos(center.x + dx, center.z + dz);
+            // 只允许走到上次已批准的范围，实际发块和网格编译可在到达之后继续。
+            if (!ChunkPos.rangeClosed(next, 1).allMatch(pos -> window.contains(pos) && level.getWorldBorder().isWithinBounds(pos))) {
+                close("INVALID_AREA");
+                return;
+            }
+            center = next;
+            arrived.accept(center);
             step++;
-            stage = Stage.FOCUS;
-            confirmed = false;
             age = silent = 0;
         } else if (intent.step() == step) {
             silent = 0;
@@ -128,30 +137,35 @@ public final class DroneObservation {
                         return finish();
                     }
                     // 新连接始终从玩家身边开始。在本连接中只恢复最后一次已确认的观察范围。
-                    center = resume == null ? player.chunkPosition() : resume;
-                    request();
+                    center = resume == null ? DroneMotion.chunk(DroneArea.initial(player)) : resume;
+                    request(Stage.REQUESTING);
                 }
-                case FOCUS -> request();
                 case REQUESTING -> {
-                    stage = Stage.CHECKING;
-                    work = command("status", source());
+                    if (changed()) request(Stage.REQUESTING);
+                    else if (ChunkPos.rangeClosed(center, 1).allMatch(body::contains)) ready();
+                    else {
+                        stage = Stage.CHECKING;
+                        work = command("status", source());
+                    }
                 }
                 case CHECKING -> {
+                    if (changed()) { request(Stage.REQUESTING); return false; }
                     if (data != null) {
                         if (!data.get("active").orElseThrow().toJava(Boolean.class)) {
                             close("SOURCE_CLOSED");
                             return release();
                         }
-                        if (count(data, "ready") == 9 && count(data, "sent") == 9) {
-                            stage = Stage.ACTIVE;
-                            reply("READY");
+                        if (centerReady(data, "ready") && centerReady(data, "sent")) {
+                            ready();
                             return false;
                         }
                         retry = 3;
                     }
                     if (--retry <= 0) work = command("status", source());
                 }
-                case ACTIVE -> { }
+                case ACTIVE -> {
+                    if (changed()) request(Stage.ACTIVE);
+                }
                 case RELEASING -> throw new IllegalStateException("已在回收观察");
             }
             return false;
@@ -173,25 +187,55 @@ public final class DroneObservation {
         work = manager.call(identity, ControlPack.KEY, null).get("current", null).toCompletableFuture();
     }
 
-    private static int count(DataObject data, String field) {
-        return data.get(field).orElseThrow().toJava(List.class).size();
+    private void ready() {
+        stage = Stage.ACTIVE;
+        reply("READY");
     }
 
-    private void request() {
+    /** 原版跟踪范围包含玩家中心和实际视距。玩家移走、调整设置或服务端限距时也会变化。 */
+    private boolean changed() {
+        return !center.equals(submittedCenter) || !player.getChunkTrackingView().equals(body);
+    }
+
+    private boolean centerReady(DataObject data, String field) {
+        int mask = 0;
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
+            if (body.contains(center.x + dx, center.z + dz)) mask |= 1 << ((dz + 1) * 3 + dx + 1);
+        for (var value : data.get(field).orElseThrow().toJava(List.class)) {
+            var entry = ((ValueContainer) value).toJava(DataObject.class);
+            int dx = entry.get("x").orElseThrow().toJava(Long.class).intValue() - center.x;
+            int dz = entry.get("z").orElseThrow().toJava(Long.class).intValue() - center.z;
+            if (Math.abs(dx) <= 1 && Math.abs(dz) <= 1) mask |= 1 << ((dz + 1) * 3 + dx + 1);
+            if (mask == 0x1ff) return true;
+        }
+        return false;
+    }
+
+    private void request(Stage next) {
         // 换绑通知可能正从另一个线程投递。在签发玩家请求前再次确认原账号。
         if (!account.equals(ServerAccountManager.getInstance().getAccountUuid(player::getUUID))) {
             close("REAPPLY");
             return;
         }
+        body = player.getChunkTrackingView();
+        window = DroneArea.drone(player, center);
+        if (!ChunkPos.rangeClosed(center, 1).allMatch(level.getWorldBorder()::isWithinBounds)) {
+            close("INVALID_AREA");
+            return;
+        }
+        submittedCenter = center;
+        stage = next;
+        var columns = DroneArea.missing(player, center, window);
+        // 完全重叠同样提交空列表。保留原键，清除该来源上次的票据和远端副本。
         var data = new JsonObject();
         data.addProperty("player", player.getUUID().toString());
         data.addProperty("key", key);
         data.addProperty("dimension", level.dimension().location().toString());
         var chunks = new JsonArray();
-        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+        for (var pos : columns) {
             var point = new JsonObject();
-            point.addProperty("x", center.x + dx);
-            point.addProperty("z", center.z + dz);
+            point.addProperty("x", pos.x);
+            point.addProperty("z", pos.z);
             chunks.add(point);
         }
         data.add("chunks", chunks);
@@ -200,7 +244,6 @@ public final class DroneObservation {
         data.addProperty("visible", true);
         data.addProperty("sync", true);
         claimed = true;
-        stage = Stage.REQUESTING;
         work = command("request", data);
     }
 
