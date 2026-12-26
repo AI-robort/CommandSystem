@@ -102,9 +102,12 @@ public final class ChunkClientCheck {
     private static void run(MinecraftServer server, UUID player) {
         if (round == 0) {
             check(read(remote("terrain")).values().isEmpty(), "guest read");
+            var drone = new DroneScenario(player);
+            drone.guest();
             check(ClientManager.getInstance().call("chunk_request", null).getBridges().isEmpty(), "local managed");
             check(remote("chunk_request").getBridges().isEmpty(), "remote managed");
             select(remote("control_pack"));
+            drone.observe(server);
             check("FORBIDDEN".equals(error(waitFor(ServerBackend.getInstance().function(
                     (CallIdentity.PlayerIdentity) () -> player, request(player, "bad", "FULL", true, true, true))))),
                     "player ran system command");
@@ -155,15 +158,20 @@ public final class ChunkClientCheck {
             var bound = local();
             until("persistent ticket before first status", () -> inWorld(server));
             until("restored stream", () -> flag(ok(read(bound)), "loaded"));
+            var drone = new DroneScenario(player);
+            drone.reopened(server);
+            until("drone releases only its own area", () -> size(visible(bound), "chunks") == 1);
             var old = remote("terrain");
             check(size(visible(old), "chunks") == 1 && "BLOCK_TICKING".equals(text(status(player, "load"), "level")),
                     "restored wrong request");
+            drone.beforeReselect();
             log("World reopen restored force, level, coordinates and synchronization without resubmission");
             select(remote("control_pack"));
             check("REAPPLY".equals(error(read(old))), "old binding still valid");
             until("switched", () -> read(bound).values().isEmpty() && size(visible(bound), "chunks") == 0);
             check(!flag(status(player, "load"), "active") && inWorld(server), "old owner was deleted early or leaked");
             log("Switch clears client mirror, old account keeps its own force");
+            drone.reselected(server);
             select(remote("control_pack"));
             until("evicted account released ticket", () -> !inWorld(server));
             check(size(visible(remote("terrain")), "chunks") == 0, "visibility after eviction");

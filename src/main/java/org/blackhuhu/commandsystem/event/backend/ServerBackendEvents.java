@@ -57,6 +57,7 @@ public final class ServerBackendEvents {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     private static void stop(ServerStoppingEvent event) {
+        DroneServerEvents.stop(event.getServer());
         ServerBackend.Lifecycle.stop();
         ONLINE.clear();
         dispatcher = null;

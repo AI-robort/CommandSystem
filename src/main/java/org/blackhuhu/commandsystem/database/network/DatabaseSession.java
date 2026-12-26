@@ -36,6 +36,9 @@ abstract class DatabaseSession implements DatabaseChannel {
 
     final boolean live() { return !closed && connected.getAsBoolean(); }
 
+    /** 仅用于本连接的请求过期检查。建号、同包重选和切号都会改变代次。 */
+    public final long generation() { return live() ? epoch : 0; }
+
     final DataObject message(String kind, long bridge, long sequence) {
         return new org.blackhuhu.commandsystem.util.data_object.DataObject(Map.of(
                 "kind", kind, "session", session, "epoch", epoch, "bridge", bridge, "seq", sequence));

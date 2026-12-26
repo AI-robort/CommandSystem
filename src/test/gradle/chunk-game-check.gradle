@@ -27,8 +27,17 @@ allprojects {
                     def defaults = new File(game, 'defaultconfigs')
                     defaults.mkdirs()
                     new File(defaults, 'commandsystem-server.toml').setText("worldAccountLimit = 2\n", 'UTF-8')
-                    if (isClient) new File(game, 'options.txt').setText('onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:3\nsimulationDistance:5\nmaxFps:60\n', 'UTF-8')
-                    else new File(game, 'server.properties').createNewFile()
+                    if (isClient) {
+                        new File(game, 'options.txt').setText('onboardAccessibility:false\npauseOnLostFocus:false\nrenderDistance:3\nsimulationDistance:5\nmaxFps:60\n', 'UTF-8')
+                        def scripts = new File(game, 'config/command_system/drone-check')
+                        scripts.mkdirs()
+                        new File(scripts, 'move.lua').setText('''
+                            function lift() return command.exec("drone move 0 2 0 120") end
+                            function fly() return command.exec("drone move 96 0 0 320") end
+                            function enter() return command.exec("drone enter") end
+                            function exit() return command.exec("drone exit") end
+                        '''.stripIndent(), 'UTF-8')
+                    } else new File(game, 'server.properties').createNewFile()
                     logger.lifecycle("Chunk check {}", report)
                 }
                 doLast {

@@ -51,6 +51,12 @@ public final class DatabaseConnections {
         for (var channel : online.values()) if (channel.player().equals(player)) channel.bind();
     }
 
+    /** 只在对应端主线程核对当前绑定，不向客户端交付服务端账号标识。 */
+    public static long generation(Connection source) {
+        var channel = online.get(source);
+        return channel == null ? 0 : channel.generation();
+    }
+
     public static void receive(Connection source, Part part) {
         var channel = online.get(source);
         if (channel != null) channel.receive(part);
@@ -82,6 +88,10 @@ public final class DatabaseConnections {
         private static Connection connection;
         private static ClientDatabaseSession channel;
         private Client() {}
+
+        public static long generation(Connection source) {
+            return source == connection && channel != null ? channel.generation() : 0;
+        }
 
         @SubscribeEvent(priority = EventPriority.HIGH)
         private static void login(ClientPlayerNetworkEvent.LoggingIn event) {
